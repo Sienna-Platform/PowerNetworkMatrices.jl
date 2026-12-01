@@ -100,6 +100,7 @@ export TopologySequence
 export get_topology_index
 export get_topology_ptdf_rows
 export get_network_modification
+export has_network_modification
 export get_islands
 export is_arc_out
 export get_in_service_members

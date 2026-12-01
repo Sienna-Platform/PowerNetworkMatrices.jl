@@ -35,7 +35,11 @@ end
     ts = TopologySequence(vmodf, sys, removed)
     @test get_topology_index(ts, 1) == 0
     @test get_topology_index(ts, 5) == 0
-    @test isnothing(get_network_modification(ts, 1))
+    @test !has_network_modification(ts, 1)
+    @test has_network_modification(ts, 2)
+    @test get_network_modification(ts, 2) isa NetworkModification
+    err = @test_throws ArgumentError get_network_modification(ts, 1)
+    @test occursin("step 1", sprint(showerror, err.value))
     @test get_topology_index(ts, 2) == get_topology_index(ts, 3)
     @test get_topology_index(ts, 2) != get_topology_index(ts, 4)
     @test length(unique(get_topology_index(ts, t) for t in 1:5)) == 3
@@ -324,7 +328,10 @@ end
     nr = get_network_reduction_data(vmodf)
     @test get_in_service_entry(ts, arc, 1) === PNM.get_parallel_branch_map(nr)[arc]
     @test get_in_service_entry(ts, arc, 2) === base
-    @test isnothing(get_in_service_entry(ts, arc, 3))
+    @test is_arc_out(ts, arc, 3)
+    err = @test_throws ArgumentError get_in_service_entry(ts, arc, 3)
+    @test occursin("step 3", sprint(showerror, err.value))
+    @test occursin(string(arc), sprint(showerror, err.value))
     other = _arc_numbers(
         sort!(collect(PSY.get_components(PSY.Line, sys)); by = PSY.get_name)[2],
     )
@@ -333,7 +340,6 @@ end
 end
 
 function _reference_in_service_entry(ts, arc, t)
-    PNM.is_arc_out(ts, arc, t) && return nothing
     nr = get_network_reduction_data(ts.vmodf)
     entry, _ = PNM._resolve_arc_entry(nr, arc)
     k = get_topology_index(ts, t)
@@ -345,7 +351,6 @@ function _reference_in_service_entry(ts, arc, t)
 end
 
 function _same_entry(a, b)
-    (isnothing(a) || isnothing(b)) && return a === b
     a === b && return true
     typeof(a) == typeof(b) || return false
     return a isa PNM.AbstractBranchesParallel &&
@@ -373,10 +378,14 @@ end
     ]
     ts = TopologySequence(vmodf, sys, removed)
     for arc in PNM.get_arc_axis(vmodf), t in eachindex(removed)
-        @test _same_entry(
-            get_in_service_entry(ts, arc, t),
-            _reference_in_service_entry(ts, arc, t),
-        )
+        if is_arc_out(ts, arc, t)
+            @test_throws ArgumentError get_in_service_entry(ts, arc, t)
+        else
+            @test _same_entry(
+                get_in_service_entry(ts, arc, t),
+                _reference_in_service_entry(ts, arc, t),
+            )
+        end
     end
     touched = Set([_arc_numbers(base), _arc_numbers(other)])
     free = first(a for a in PNM.get_arc_axis(vmodf) if a ∉ touched)
@@ -522,7 +531,7 @@ end
         [Set{PSY.Component}([dup]), Set{PSY.Component}([base, dup])],
     )
     @test get_in_service_entry(ts, rev, 1) === base
-    @test isnothing(get_in_service_entry(ts, rev, 2))
+    @test_throws ArgumentError get_in_service_entry(ts, rev, 2)
     @test !is_arc_out(ts, rev, 1)
     @test is_arc_out(ts, rev, 2)
     @test get_in_service_members(ts, rev, 1) == PSY.ACTransmission[base]
