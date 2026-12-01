@@ -892,8 +892,7 @@ function _window_in_use(vmodf, sys, removed, contingency_id)
     ts = TopologySequence(vmodf, sys, removed)
     in_use = Set{Union{NetworkModification, PostContingencyNetwork}}()
     for t in eachindex(removed)
-        mod = get_network_modification(ts, t)
-        isnothing(mod) || push!(in_use, mod)
+        has_network_modification(ts, t) && push!(in_use, get_network_modification(ts, t))
         net = get_post_contingency_network(ts, t, contingency_id)
         isnothing(net) || push!(in_use, net)
     end
@@ -931,7 +930,7 @@ end
         _query_window!(vmodf, ts, contingency_id, arcs, length(removed))
         topologies = Set(
             get_network_modification(ts, t) for t in eachindex(removed) if
-            !isnothing(get_network_modification(ts, t))
+            has_network_modification(ts, t)
         )
         networks = Set(n for n in in_use if n isa PostContingencyNetwork)
         base_tier2 = Set(n.tier2 for n in networks if PNM._on_base_topology(n))
