@@ -90,15 +90,15 @@ _bus_type_rank(bustype::Union{Nothing, ACBusTypes.Value}) =
         1
     end
 
-# A skip caused by schedule pins is expected: the scheduled branch must stay an arc so it can
-# be switched. Anything else means user-supplied pins blocked a merge, which deserves a warning.
+# A skip between irreducible-branch buses is expected: the branch must stay an arc. Anything
+# else means user-supplied pins blocked a merge, which deserves a warning.
 function _log_skipped_zero_impedance_merge(
     from_no::Int,
     to_no::Int,
-    schedule_pinned::Set{Int},
+    irreducible_branch_buses::Set{Int},
 )
-    if from_no in schedule_pinned && to_no in schedule_pinned
-        @debug "Zero-impedance branch between schedule-pinned buses $from_no and $to_no kept as an arc."
+    if from_no in irreducible_branch_buses && to_no in irreducible_branch_buses
+        @debug "Zero-impedance branch between irreducible-branch buses $from_no and $to_no kept as an arc."
     else
         @warn "Zero-impedance branch between two irreducible buses $from_no and $to_no; skipping merge."
     end
@@ -121,7 +121,7 @@ function _zero_impedance_merges(
 )
     nr = NetworkReductionData()
     exempt = get_reduction_exempt_buses(get_reductions(nrd))
-    schedule_pinned = get_schedule_pinned_buses(get_reductions(nrd))
+    irreducible_branch_buses = get_irreducible_branch_buses(get_reductions(nrd))
     hvdc_terminals = [
         (PSY.get_number(PSY.get_from(arc)), PSY.get_number(PSY.get_to(arc))) for
         arc in PSY.get_arc.(PSY.get_components(PSY.TwoTerminalHVDC, sys))
@@ -153,7 +153,7 @@ function _zero_impedance_merges(
                 push!(nr.removed_arcs, arc_key)
                 continue
             elseif from_irred && to_irred
-                _log_skipped_zero_impedance_merge(from_no, to_no, schedule_pinned)
+                _log_skipped_zero_impedance_merge(from_no, to_no, irreducible_branch_buses)
                 continue
             elseif _joins_hvdc_terminals(nr, hvdc_terminals, from_no, to_no)
                 throw(

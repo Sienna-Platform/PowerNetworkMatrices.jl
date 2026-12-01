@@ -736,7 +736,7 @@ function _resolve_antiparallel_adjacency!(
     return
 end
 
-# Closed switches are recorded and matched by name, and scheduled branches protect the bus
+# Closed switches are recorded and matched by name, and irreducible branches protect the bus
 # numbers of their arcs, so a component from another system would silently act on whichever
 # component or buses of `sys` share its name or numbers.
 function _validate_system_components(
@@ -762,32 +762,32 @@ _validate_closed_switches(
     closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch},
 ) = _validate_system_components(sys, closed_switches, "Closed switch")
 
-_validate_scheduled_branches(
+_validate_irreducible_branches(
     sys::PSY.System,
-    scheduled_branches::AbstractVector{<:PSY.ACTransmission},
-) = _validate_system_components(sys, scheduled_branches, "Scheduled branch")
+    irreducible_branches::AbstractVector{<:PSY.ACTransmission},
+) = _validate_system_components(sys, irreducible_branches, "Irreducible branch")
 
-# A scheduled topology change opens the branch at some steps, so the reductions must keep it
-# as an arc: its buses are protected like an outaged branch's.
-function _pin_scheduled_component!(buses::Set{Int}, branch::PSY.ACTransmission)
+# The reductions keep an irreducible branch as an arc, for example when a topology schedule
+# opens it at some steps: its buses are protected like an outaged branch's.
+function _add_irreducible_branch_buses!(buses::Set{Int}, branch::PSY.ACTransmission)
     PSY.get_available(branch) || return
     _accumulate_protected_buses!(buses, branch)
     return
 end
 
-# The buses every reduction keeps for the schedule: those of each available scheduled branch
+# The buses every reduction keeps for irreducible branches: those of each available one
 # and of each switch forced closed. A closed switch protects its buses even when it is not
-# listed as scheduled, so the reductions never remove a switch the build closed.
-function _schedule_protected_buses(
-    scheduled_branches::AbstractVector{<:PSY.ACTransmission},
+# listed as irreducible, so the reductions never remove a switch the build closed.
+function _irreducible_branch_buses(
+    irreducible_branches::AbstractVector{<:PSY.ACTransmission},
     closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch},
 )
     buses = Set{Int}()
-    for branch in scheduled_branches
-        _pin_scheduled_component!(buses, branch)
+    for branch in irreducible_branches
+        _add_irreducible_branch_buses!(buses, branch)
     end
     for switch in closed_switches
-        _pin_scheduled_component!(buses, switch)
+        _add_irreducible_branch_buses!(buses, switch)
     end
     return buses
 end
@@ -818,16 +818,16 @@ and network reductions while maintaining connectivity analysis.
 - `irreducible_buses::IS.ComponentSelector=IS.make_selector()`: Components whose buses the network
   reductions must keep. See [`get_irreducible_bus_numbers`](@ref) for the buses that each selected
   component type keeps.
-- `scheduled_branches::AbstractVector{<:PSY.ACTransmission}`: branches that a scheduled
-  topology change opens at some steps. The reductions keep the buses of each available one,
-  so the branch stays an arc. Each must be a component of `sys`.
+- `irreducible_branches::AbstractVector{<:PSY.ACTransmission}`: branches the network reductions
+  keep as arcs, for example because a topology schedule opens them at some steps. The
+  reductions keep the buses of each available one. Each must be a component of `sys`.
 - `closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch}`: switches included as
   closed regardless of `branch_status`, provided they are available; their names are
   recorded in the reduction container (`get_closed_switches`). The reductions keep their
   buses too. Each must be a component of `sys`.
 
-The buses kept for `scheduled_branches` and `closed_switches` are recorded apart from
-`irreducible_buses` (`get_schedule_pinned_buses`).
+The buses kept for `irreducible_branches` and `closed_switches` are recorded apart from
+`irreducible_buses` (`get_irreducible_branch_buses`).
 
 # Returns
 - `Ybus`: Constructed Y-bus matrix with network topology and electrical parameters
@@ -853,12 +853,12 @@ function _build_ybus(
     make_arc_admittance_matrices::Bool = false,
     network_reductions::Vector{NetworkReduction} = NetworkReduction[],
     include_constant_impedance_loads = true,
-    scheduled_branches::AbstractVector{<:PSY.ACTransmission} = PSY.ACTransmission[],
+    irreducible_branches::AbstractVector{<:PSY.ACTransmission} = PSY.ACTransmission[],
     closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch} = PSY.DiscreteControlledACBranch[],
 )
     network_reductions, zero_impedance_reduction =
         _split_zero_impedance_reduction(network_reductions)
-    _validate_scheduled_branches(sys, scheduled_branches)
+    _validate_irreducible_branches(sys, irreducible_branches)
     _validate_closed_switches(sys, closed_switches)
     forced_closed = Set{String}()
     for switch in closed_switches
@@ -873,8 +873,8 @@ function _build_ybus(
     nr = NetworkReductionData(;
         reductions = ReductionContainer(;
             user_irreducible_buses = user_irreducible,
-            schedule_pinned_buses = _schedule_protected_buses(
-                scheduled_branches,
+            irreducible_branch_buses = _irreducible_branch_buses(
+                irreducible_branches,
                 closed_switches,
             ),
             closed_switches = forced_closed,
@@ -2509,24 +2509,24 @@ function _validate_study_buses(ybus::Ybus, study_buses::Vector{Int})
     return nothing
 end
 
-# A Ward equivalent replaces the external network wholesale, so it cannot keep a scheduled
+# A Ward equivalent replaces the external network wholesale, so it cannot keep an irreducible
 # branch whose buses lie outside the study area.
-function _validate_schedule_pinned_in_study_area(ybus::Ybus, study_buses::Vector{Int})
-    pinned = get_schedule_pinned_buses(get_reductions(get_network_reduction_data(ybus)))
-    outside = sort!(collect(setdiff(pinned, study_buses)))
+function _validate_irreducible_branches_in_study_area(ybus::Ybus, study_buses::Vector{Int})
+    kept = get_irreducible_branch_buses(get_reductions(get_network_reduction_data(ybus)))
+    outside = sort!(collect(setdiff(kept, study_buses)))
     isempty(outside) && return
     throw(
         IS.DataFormatError(
-            "WardReduction study_buses exclude the buses $(outside), which scheduled \
-            branches or closed switches keep. Add them to study_buses or drop their \
-            schedule.",
+            "WardReduction study_buses exclude the buses $(outside), which irreducible \
+            branches or closed switches keep. Add them to study_buses or remove those \
+            branches from irreducible_branches and closed_switches.",
         ),
     )
 end
 
 function get_reduction(ybus::Ybus, ::PSY.System, reduction::WardReduction)
     study_buses = get_study_buses(reduction)
-    _validate_schedule_pinned_in_study_area(ybus, study_buses)
+    _validate_irreducible_branches_in_study_area(ybus, study_buses)
     ref_bus_key = _validate_study_buses(ybus, study_buses)
     subnetwork_bus_axis = ybus.subnetwork_axes[ref_bus_key][1]
     bus_lookup = get_bus_lookup(ybus)
