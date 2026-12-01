@@ -104,6 +104,20 @@ end
     @test hash(base_step) == hash(PostContingencyNetwork(vmodf, ids["Line3"]))
 end
 
+@testset "get_tier2_modification returns the network's tier-2 modification" begin
+    sys, vmodf, ids = _two_tier_system(["Line1", "Line3"])
+    ts = TopologySequence(
+        vmodf,
+        sys,
+        [Set{PSY.Component}([_two_tier_line(sys, "Line7")])],
+    )
+    network = get_post_contingency_network(ts, 1, ids["Line3"])
+    @test get_tier2_modification(network) === network.tier2
+    @test get_tier2_modification(network) isa NetworkModification
+    base = PostContingencyNetwork(vmodf, ids["Line3"])
+    @test get_tier2_modification(base) === base.tier2
+end
+
 @testset "a network hashes by value without walking its modifications" begin
     sys, vmodf, ids = _two_tier_system(["Line1", "Line3"])
     line7 = _two_tier_line(sys, "Line7")

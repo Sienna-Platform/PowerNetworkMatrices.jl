@@ -39,6 +39,7 @@ const POM_PNM_NAMES = Symbol[
     :get_series_susceptance,
     :get_sum_of_max_rating,
     :get_tier2_factor_cache,
+    :get_tier2_modification,
     :get_tier2_row_caches,
     :get_topology_index,
     :get_topology_ptdf_rows,

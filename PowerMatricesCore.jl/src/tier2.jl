@@ -57,6 +57,14 @@ Base.:(==)(a::PostContingencyNetwork, b::PostContingencyNetwork) =
     (a.topology === b.topology || a.topology == b.topology) &&
     (a.tier2 === b.tier2 || a.tier2 == b.tier2)
 
+"""
+    get_tier2_modification(net::PostContingencyNetwork) -> NetworkModification
+
+The tier-2 modification Δ of `net`: the change that takes its topology K to K ∪ c, with
+entries that are zero in every field dropped.
+"""
+get_tier2_modification(net::PostContingencyNetwork) = net.tier2
+
 # Whether `net` is a contingency on the base network, whose rows and factors are those of its
 # tier-2 modification from the base network.
 _on_base_topology(net::PostContingencyNetwork) = net.topology == _BASE_NETWORK

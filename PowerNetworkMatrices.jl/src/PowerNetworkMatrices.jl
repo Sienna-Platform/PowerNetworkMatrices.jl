@@ -112,6 +112,7 @@ export get_in_service_entry
 export get_arc_shift_injection
 export get_post_contingency_network
 export get_post_contingency_ptdf_rows
+export get_tier2_modification
 
 using DocStringExtensions
 import InfrastructureSystems as IS
@@ -316,6 +317,7 @@ import PowerMatricesCore:
     _tier2_modification,
     Tier2Cache,
     get_tier2_factor_cache,
+    get_tier2_modification,
     get_tier2_row_caches,
     get_max_column_cache_bytes,
     _tier1_factors!,

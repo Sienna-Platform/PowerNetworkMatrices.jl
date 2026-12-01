@@ -20,6 +20,7 @@ Filter = t -> t in (
     PowerMatricesCore.ContingencySpec,
     PowerMatricesCore.NetworkModification,
     PowerMatricesCore.PostContingencyNetwork,
+    PowerMatricesCore.get_tier2_modification,
     PowerMatricesCore.cache_statistics,
     PowerMatricesCore.clear_caches!,
     PowerMatricesCore.retain_modifications!,
