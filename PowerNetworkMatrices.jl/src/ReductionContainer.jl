@@ -12,7 +12,7 @@ The zero-impedance, radial and degree-two reductions exempt the union of the use
 irreducible-branch sets (see `get_reduction_exempt_buses`); per-step
 `NetworkReductionData.irreducible_buses` adds each reduction's system-derived complement on
 top. A Ward reduction keeps only its study buses, so it rejects a study area that leaves out
-a irreducible-branch bus.
+an irreducible-branch bus.
 """
 @kwdef mutable struct ReductionContainer
     user_irreducible_buses::Set{Int} = Set{Int}()
