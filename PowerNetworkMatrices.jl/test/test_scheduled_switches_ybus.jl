@@ -67,8 +67,8 @@ function _has_arc(ybus, arc)
            haskey(PNM.get_parallel_branch_map(nrd), arc)
 end
 
-_schedule_pinned(ybus) =
-    PNM.get_schedule_pinned_buses(PNM.get_reductions(PNM.get_network_reduction_data(ybus)))
+_irreducible_branch_buses(ybus) =
+    PNM.get_irreducible_branch_buses(PNM.get_reductions(PNM.get_network_reduction_data(ybus)))
 
 _arc_bus_numbers(branch) = (
     PSY.get_number(PSY.get_from(PSY.get_arc(branch))),
@@ -99,13 +99,13 @@ end
     pins = Set(collect(arc))
     for kwargs in (
         (closed_switches = [switch],),
-        (closed_switches = [switch], scheduled_branches = [switch]),
+        (closed_switches = [switch], irreducible_branches = [switch]),
     )
         ybus = @test_logs min_level = Logging.Warn PNM.Ybus(sys; kwargs...)
         @test _has_arc(ybus, arc)
-        @test _schedule_pinned(ybus) == pins
+        @test _irreducible_branch_buses(ybus) == pins
 
-        @test_logs (:debug, r"between schedule-pinned buses") match_mode = :any min_level =
+        @test_logs (:debug, r"between irreducible-branch buses") match_mode = :any min_level =
             Logging.Debug PNM.Ybus(sys; kwargs...)
     end
 
@@ -120,13 +120,13 @@ end
     @test_throws IS.ConflictingInputsError PNM.Ybus(sys; closed_switches = [foreign_switch])
 end
 
-@testset "scheduled_branches rejects a branch that is not in the system" begin
+@testset "irreducible_branches rejects a branch that is not in the system" begin
     sys, _, _ = _sys_with_open_switch()
     foreign_sys, _, _ = _sys_with_open_switch()
     foreign_line = first(PSY.get_components(PSY.Line, foreign_sys))
     @test_throws IS.ConflictingInputsError PNM.Ybus(
         sys;
-        scheduled_branches = [foreign_line],
+        irreducible_branches = [foreign_line],
     )
 end
 
@@ -145,29 +145,29 @@ end
     rc = PNM.get_reductions(PNM.get_network_reduction_data(ybus))
     @test PNM.get_closed_switches(rc) == Set(["tie_switch"])
     @test PNM.get_user_irreducible_buses(rc) == Set([other])
-    @test PNM.get_schedule_pinned_buses(rc) == pins
+    @test PNM.get_irreducible_branch_buses(rc) == pins
     @test PNM.get_reduction_exempt_buses(rc) == union(pins, Set([other]))
 
     @test rc != PNM.ReductionContainer(;
         user_irreducible_buses = Set([other]),
-        schedule_pinned_buses = pins,
+        irreducible_branch_buses = pins,
     )
     empty!(rc)
     @test isempty(PNM.get_closed_switches(rc))
-    @test isempty(PNM.get_schedule_pinned_buses(rc))
+    @test isempty(PNM.get_irreducible_branch_buses(rc))
     @test rc == PNM.ReductionContainer()
 
     PSY.set_available!(switch, false)
     rc_unavailable = PNM.get_reductions(
         PNM.get_network_reduction_data(
-            PNM.Ybus(sys; closed_switches = [switch], scheduled_branches = [switch]),
+            PNM.Ybus(sys; closed_switches = [switch], irreducible_branches = [switch]),
         ),
     )
     @test isempty(PNM.get_closed_switches(rc_unavailable))
-    @test isempty(PNM.get_schedule_pinned_buses(rc_unavailable))
+    @test isempty(PNM.get_irreducible_branch_buses(rc_unavailable))
 end
 
-@testset "Reductions keep the buses of scheduled branches" begin
+@testset "Reductions keep the buses of irreducible branches" begin
     sys = PSB.build_system(PSB.PSITestSystems, "case10_radial_series_reductions")
     for reduction in (RadialReduction(), DegreeTwoReduction())
         reduced = PNM.get_bus_axis(
@@ -191,16 +191,16 @@ end
         ybus = PNM.Ybus(
             sys;
             network_reductions = NetworkReduction[reduction],
-            scheduled_branches = [branch],
+            irreducible_branches = [branch],
         )
         @test issubset(ends, PNM.get_bus_axis(ybus))
         rc = PNM.get_reductions(PNM.get_network_reduction_data(ybus))
         @test isempty(PNM.get_user_irreducible_buses(rc))
-        @test PNM.get_schedule_pinned_buses(rc) == ends
+        @test PNM.get_irreducible_branch_buses(rc) == ends
     end
 end
 
-@testset "Ward reduction rejects a study area that drops a scheduled branch" begin
+@testset "Ward reduction rejects a study area that drops an irreducible branch" begin
     sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
     study = [1, 2, 3, 4, 5]
     branches = sort!(
@@ -213,7 +213,7 @@ end
     outside = only(setdiff(_arc_bus_numbers(crossing), study))
     reductions = NetworkReduction[WardReduction(study)]
     err = try
-        PNM.Ybus(sys; network_reductions = reductions, scheduled_branches = [crossing])
+        PNM.Ybus(sys; network_reductions = reductions, irreducible_branches = [crossing])
         nothing
     catch e
         e
@@ -222,7 +222,7 @@ end
     @test occursin("[$(outside)]", sprint(showerror, err))
 
     inside = first(br for br in branches if all(in(study), _arc_bus_numbers(br)))
-    ybus = PNM.Ybus(sys; network_reductions = reductions, scheduled_branches = [inside])
+    ybus = PNM.Ybus(sys; network_reductions = reductions, irreducible_branches = [inside])
     @test issubset(_arc_bus_numbers(inside), PNM.get_bus_axis(ybus))
 end
 
@@ -240,7 +240,7 @@ end
     @test branch_reduction(table, IS.get_id(switch)) == BRANCH_REDUCTION_HAS_ARC
 end
 
-@testset "A closed switch keeps its buses without being listed as scheduled" begin
+@testset "A closed switch keeps its buses without being listed as irreducible" begin
     reductions = NetworkReduction[RadialReduction(), DegreeTwoReduction()]
     closed_sys, closed_switch = _sys_with_open_stub_switch()
     closed_switch.branch_status = PSY.DiscreteControlledBranchStatus.CLOSED
@@ -249,7 +249,7 @@ end
 
     sys, switch = _sys_with_open_stub_switch()
     ybus = PNM.Ybus(sys; closed_switches = [switch], network_reductions = reductions)
-    buses = PNM.get_schedule_pinned_buses(
+    buses = PNM.get_irreducible_branch_buses(
         PNM.get_reductions(PNM.get_network_reduction_data(ybus)),
     )
     from_bus, to_bus = _arc_bus_numbers(switch)
@@ -291,15 +291,15 @@ function _sys_with_isolated_winding_bus()
     return sys, trf
 end
 
-@testset "A scheduled 3WT does not pin the isolated bus of an unavailable winding" begin
+@testset "An irreducible 3WT does not keep the isolated bus of an unavailable winding" begin
     sys, trf = _sys_with_isolated_winding_bus()
     for reduction in (RadialReduction(), DegreeTwoReduction())
         ybus = PNM.Ybus(
             sys;
             network_reductions = NetworkReduction[reduction],
-            scheduled_branches = [trf],
+            irreducible_branches = [trf],
         )
-        pins = PNM.get_schedule_pinned_buses(
+        pins = PNM.get_irreducible_branch_buses(
             PNM.get_reductions(PNM.get_network_reduction_data(ybus)),
         )
         @test 103 ∉ pins
