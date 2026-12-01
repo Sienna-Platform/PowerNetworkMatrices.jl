@@ -135,14 +135,29 @@ share an index; `0` is the base network.
 get_topology_index(ts::TopologySequence, t::Int) = ts.step_topology[t]
 
 """
-    get_network_modification(ts::TopologySequence, t::Int) -> Union{NetworkModification, Nothing}
+    has_network_modification(ts::TopologySequence, t::Int) -> Bool
+
+Whether step `t` runs on a modified topology. `false` when the base network is in effect, in
+which case [`get_network_modification`](@ref) throws.
+"""
+has_network_modification(ts::TopologySequence, t::Int) = !iszero(get_topology_index(ts, t))
+
+"""
+    get_network_modification(ts::TopologySequence, t::Int) -> NetworkModification
 
 The [`NetworkModification`](@ref) that takes the base network to the topology at step `t`.
-Returns `nothing` when the base network is in effect.
+Throws an `ArgumentError` when the base network is in effect: check
+[`has_network_modification`](@ref) first.
 """
 function get_network_modification(ts::TopologySequence, t::Int)
     k = get_topology_index(ts, t)
-    k == 0 && return nothing
+    if iszero(k)
+        throw(
+            ArgumentError(
+                "step $t runs on the base network and has no network modification",
+            ),
+        )
+    end
     return ts.modifications[k]
 end
 
@@ -225,10 +240,11 @@ function _in_service_member(
 end
 
 """
-    get_in_service_entry(ts::TopologySequence, arc::Tuple{Int, Int}, t::Int) -> Union{PSY.ACTransmission, Nothing}
+    get_in_service_entry(ts::TopologySequence, arc::Tuple{Int, Int}, t::Int) -> PSY.ACTransmission
 
-The branch entry conducting on `arc` at step `t`. Returns `nothing` when the arc is out,
-and the arc's reduction entry when none of its members is out. Otherwise returns the member
+The branch entry conducting on `arc` at step `t`. Throws an `ArgumentError` when the arc is
+out: check [`is_arc_out`](@ref) first. Returns the arc's reduction entry when none of its
+members is out. Otherwise returns the member
 still in service, a parallel group of the members still in service framed on the original
 group's arc, or the Ward equivalent filed on the arc when it is all that remains. A series
 chain, or a group member, that loses part of a parallel segment without opening is rebuilt
@@ -238,7 +254,9 @@ reverse of a series or parallel arc resolves to the arc's stored key.
 function get_in_service_entry(ts::TopologySequence, arc::Tuple{Int, Int}, t::Int)
     nr = get_network_reduction_data(ts.vmodf)
     key = _stored_arc_key(nr, arc)
-    _is_key_out(ts, key, t) && return nothing
+    if _is_key_out(ts, key, t)
+        throw(ArgumentError("arc $arc is out of service at step $t and has no entry"))
+    end
     entry = _base_arc_entry(nr, key)
     k = get_topology_index(ts, t)
     k == 0 && return entry
@@ -329,18 +347,18 @@ The DC phase-shift injection `b·α` of `arc` at step `t`, in system base and in
 frame: the value [`arc_dc_shift_injection`](@ref) returns on a network holding only the
 arc's in-service members. Zero when the arc is out.
 """
-get_arc_shift_injection(ts::TopologySequence, arc::Tuple{Int, Int}, t::Int) =
-    get_arc_shift_injection(ts, arc, get_in_service_entry(ts, arc, t))
+function get_arc_shift_injection(ts::TopologySequence, arc::Tuple{Int, Int}, t::Int)
+    is_arc_out(ts, arc, t) && return 0.0
+    return get_arc_shift_injection(ts, arc, get_in_service_entry(ts, arc, t))
+end
 
 """
     get_arc_shift_injection(ts::TopologySequence, arc::Tuple{Int, Int}, entry) -> Float64
 
 The DC phase-shift injection `b·α` of `arc` when `entry`, as
-[`get_in_service_entry`](@ref) returns it for some step, conducts on it; zero for
-`nothing`. Lets a caller that already resolved the entry skip resolving it again.
+[`get_in_service_entry`](@ref) returns it for some step, conducts on it.
+Lets a caller that already resolved the entry skip resolving it again.
 """
-get_arc_shift_injection(::TopologySequence, ::Tuple{Int, Int}, ::Nothing) = 0.0
-
 function get_arc_shift_injection(
     ts::TopologySequence,
     arc::Tuple{Int, Int},
@@ -385,9 +403,8 @@ function _orient_to_arc(
 end
 
 function Base.getindex(ts::TopologySequence, arc::Tuple{Int, Int}, t::Int)
-    mod = get_network_modification(ts, t)
-    isnothing(mod) && return get_ptdf_row(ts.vmodf, arc)
-    return ts.vmodf[arc, mod]
+    has_network_modification(ts, t) || return get_ptdf_row(ts.vmodf, arc)
+    return ts.vmodf[arc, get_network_modification(ts, t)]
 end
 
 """
