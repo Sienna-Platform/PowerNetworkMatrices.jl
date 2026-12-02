@@ -198,7 +198,8 @@ function VirtualMODF(
     # never merges away a monitored/outaged branch endpoint in the first place.
     # Registering an outage with previously-unseen monitored components after
     # construction shifts this set and requires rebuilding the MODF.
-    protected_buses = _collect_protected_buses(sys)
+    protected_buses =
+        _restrict_to_study_areas!(_collect_protected_buses(sys), network_reductions)
     applied_irreducible = union(user_irreducible, protected_buses)
 
     # Build the base Ybus with the combined irreducible set (zero-impedance reduction

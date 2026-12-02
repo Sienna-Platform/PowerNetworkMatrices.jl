@@ -86,6 +86,15 @@ end
 _is_ward(::WardReduction) = true
 _is_ward(::NetworkReduction) = false
 
+# A Ward reduction keeps only its study buses, so outage protection outside them protects
+# nothing; the Ward contingency coverage check rejects the branch contingencies it would lose.
+function _restrict_to_study_areas!(buses::Set{Int}, reductions::Vector{NetworkReduction})
+    for ward in filter(_is_ward, reductions)
+        intersect!(buses, get_study_buses(ward))
+    end
+    return buses
+end
+
 """
 Reject a `WardReduction` whose study area does not contain every branch the MODF needs.
 

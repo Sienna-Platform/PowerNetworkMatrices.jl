@@ -107,7 +107,8 @@ function _log_skipped_zero_impedance_merge(
     if _is_closed_switch(br, closed_switches)
         @debug "Zero-impedance closed switch between buses $from_no and $to_no kept as an arc."
     else
-        @warn "Zero-impedance branch between two irreducible buses $from_no and $to_no; skipping merge."
+        @warn "Zero-impedance branch between two irreducible buses $from_no and $to_no; skipping merge." maxlog =
+            1
     end
     return
 end

@@ -802,11 +802,11 @@ function Ybus(
     return _build_ybus(sys, get_irreducible_bus_numbers(sys, irreducible_buses); kwargs...)
 end
 
-# `user_irreducible` holds bus numbers. Internal callers that derive buses (VirtualMODF outage
-# protection) enter here; the public constructor takes a `ComponentSelector`.
+# `irreducible_buses` holds bus numbers. Internal callers that derive buses (VirtualMODF
+# outage protection) enter here; the public constructor takes a `ComponentSelector`.
 function _build_ybus(
     sys::PSY.System,
-    user_irreducible::Set{Int};
+    irreducible_buses::Set{Int};
     make_arc_admittance_matrices::Bool = false,
     network_reductions::Vector{NetworkReduction} = NetworkReduction[],
     include_constant_impedance_loads = true,
@@ -817,12 +817,12 @@ function _build_ybus(
     _validate_closed_switches(sys, closed_switches)
     # The reductions never remove a switch the build closed, so its buses join the
     # irreducible buses.
-    irreducible = copy(user_irreducible)
+    exempt = copy(irreducible_buses)
     forced_closed = Set{String}()
     for switch in closed_switches
         PSY.get_available(switch) || continue
         push!(forced_closed, PSY.get_name(switch))
-        _add_component_buses!(irreducible, switch)
+        _add_component_buses!(exempt, switch)
     end
     ref_bus_numbers = Set{Int}()
     # Stored angles of the swing (REF) buses, used to pick the smallest-angle swing as the
@@ -832,7 +832,7 @@ function _build_ybus(
     # step and the assembly path can read them.
     nr = NetworkReductionData(;
         reductions = ReductionContainer(;
-            user_irreducible_buses = irreducible,
+            exempt_buses = exempt,
             closed_switches = forced_closed,
             zero_impedance_reduction = zero_impedance_reduction,
         ),
@@ -2474,8 +2474,8 @@ function _validate_exempt_buses_in_study_area(ybus::Ybus, study_buses::Vector{In
     throw(
         IS.DataFormatError(
             "WardReduction study_buses exclude the buses $(outside), which the reductions \
-            must keep for irreducible_buses, closed_switches or VirtualMODF contingencies. \
-            Add them to study_buses or remove the components that keep them.",
+            must keep for irreducible_buses or closed_switches. Add them to study_buses or \
+            remove the components that keep them.",
         ),
     )
 end
