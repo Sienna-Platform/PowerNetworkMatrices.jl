@@ -329,6 +329,53 @@ end
     @test Set(PNM.get_bus_axis(ybus)) == Set(study)
 end
 
+# The first component of type `T` in `sys` that touches no bus in `study`.
+function _component_outside(::Type{T}, sys, study) where {T}
+    for component in PSY.get_components(T, sys)
+        buses = PNM.get_irreducible_bus_numbers(
+            sys,
+            make_selector(T, PSY.get_name(component)),
+        )
+        isdisjoint(buses, study) && return component
+    end
+    error("no $(T) outside the study area")
+end
+
+@testset "Ward: an outaged generator outside the study area builds" begin
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    study = [1, 2, 3, 4, 5]
+    generator = _component_outside(PSY.ThermalStandard, sys, study)
+    PSY.add_supplemental_attribute!(
+        sys, generator, PSY.FixedForcedOutage(; outage_status = 1.0),
+    )
+    reductions = NetworkReduction[WardReduction(study)]
+    vmodf = VirtualMODF(sys; network_reductions = reductions)
+    nrd = PNM.get_network_reduction_data(vmodf)
+    @test Set(keys(PNM.get_bus_reduction_map(nrd))) == Set(study)
+
+    @test_throws IS.DataFormatError VirtualMODF(
+        sys;
+        network_reductions = reductions,
+        irreducible_buses = bus_number_selector([9]),
+    )
+end
+
+@testset "Ward: an unregistered outaged branch outside the study area builds" begin
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    study = [1, 2, 3, 4, 5]
+    branch = _component_outside(PSY.Line, sys, study)
+    PSY.add_supplemental_attribute!(
+        sys, branch, PSY.FixedForcedOutage(; outage_status = 1.0),
+    )
+    vmodf = VirtualMODF(
+        sys;
+        network_reductions = NetworkReduction[WardReduction(study)],
+        automatically_register_outages = false,
+    )
+    nrd = PNM.get_network_reduction_data(vmodf)
+    @test Set(keys(PNM.get_bus_reduction_map(nrd))) == Set(study)
+end
+
 @testset "Ward: an outaged branch inside the study area is accepted" begin
     # The complement of the case above: a contingency wholly inside the study area
     # survives the reduction, so the specification is consistent and the build proceeds.

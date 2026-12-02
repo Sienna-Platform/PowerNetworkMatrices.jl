@@ -114,6 +114,17 @@ end
     switch.branch_status = PSY.DiscreteControlledBranchStatus.CLOSED
     @test_logs (:warn, r"Zero-impedance branch between two irreducible buses") match_mode =
         :any PNM.Ybus(sys; irreducible_buses = bus_number_selector(pins))
+
+    # Rebuilding the same network, as a model does every window, warns once.
+    logs, _ = Test.collect_test_logs() do
+        PNM.Ybus(sys; irreducible_buses = bus_number_selector(pins))
+        PNM.Ybus(sys; irreducible_buses = bus_number_selector(pins))
+    end
+    @test count(
+        l ->
+            l.level == Logging.Warn && occursin("between two irreducible buses", l.message),
+        logs,
+    ) == 1
 end
 
 @testset "closed_switches rejects a switch that is not in the system" begin
@@ -136,10 +147,9 @@ end
     )
     rc = PNM.get_reductions(PNM.get_network_reduction_data(ybus))
     @test PNM.get_closed_switches(rc) == Set(["tie_switch"])
-    @test PNM.get_user_irreducible_buses(rc) == union(pins, Set([other]))
     @test PNM.get_reduction_exempt_buses(rc) == union(pins, Set([other]))
 
-    @test rc != PNM.ReductionContainer(; user_irreducible_buses = Set([other]))
+    @test rc != PNM.ReductionContainer(; exempt_buses = Set([other]))
     empty!(rc)
     @test isempty(PNM.get_closed_switches(rc))
     @test isempty(PNM.get_reduction_exempt_buses(rc))
