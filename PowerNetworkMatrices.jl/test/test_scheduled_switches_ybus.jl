@@ -67,8 +67,10 @@ function _has_arc(ybus, arc)
            haskey(PNM.get_parallel_branch_map(nrd), arc)
 end
 
-_irreducible_branch_buses(ybus) =
-    PNM.get_irreducible_branch_buses(PNM.get_reductions(PNM.get_network_reduction_data(ybus)))
+_exempt_buses(ybus) =
+    PNM.get_reduction_exempt_buses(PNM.get_reductions(PNM.get_network_reduction_data(ybus)))
+
+_branch_selector(branch) = make_selector(typeof(branch), PSY.get_name(branch))
 
 _arc_bus_numbers(branch) = (
     PSY.get_number(PSY.get_from(PSY.get_arc(branch))),
@@ -99,13 +101,13 @@ end
     pins = Set(collect(arc))
     for kwargs in (
         (closed_switches = [switch],),
-        (closed_switches = [switch], irreducible_branches = [switch]),
+        (closed_switches = [switch], irreducible_buses = _branch_selector(switch)),
     )
         ybus = @test_logs min_level = Logging.Warn PNM.Ybus(sys; kwargs...)
         @test _has_arc(ybus, arc)
-        @test _irreducible_branch_buses(ybus) == pins
+        @test _exempt_buses(ybus) == pins
 
-        @test_logs (:debug, r"between irreducible-branch buses") match_mode = :any min_level =
+        @test_logs (:debug, r"Zero-impedance closed switch") match_mode = :any min_level =
             Logging.Debug PNM.Ybus(sys; kwargs...)
     end
 
@@ -120,17 +122,7 @@ end
     @test_throws IS.ConflictingInputsError PNM.Ybus(sys; closed_switches = [foreign_switch])
 end
 
-@testset "irreducible_branches rejects a branch that is not in the system" begin
-    sys, _, _ = _sys_with_open_switch()
-    foreign_sys, _, _ = _sys_with_open_switch()
-    foreign_line = first(PSY.get_components(PSY.Line, foreign_sys))
-    @test_throws IS.ConflictingInputsError PNM.Ybus(
-        sys;
-        irreducible_branches = [foreign_line],
-    )
-end
-
-@testset "ReductionContainer records closed switches and protected buses apart from the user set" begin
+@testset "ReductionContainer records closed switches and folds their buses into the irreducible set" begin
     sys, switch, arc = _sys_with_open_switch()
     pins = Set(collect(arc))
     other = first(
@@ -144,30 +136,30 @@ end
     )
     rc = PNM.get_reductions(PNM.get_network_reduction_data(ybus))
     @test PNM.get_closed_switches(rc) == Set(["tie_switch"])
-    @test PNM.get_user_irreducible_buses(rc) == Set([other])
-    @test PNM.get_irreducible_branch_buses(rc) == pins
+    @test PNM.get_user_irreducible_buses(rc) == union(pins, Set([other]))
     @test PNM.get_reduction_exempt_buses(rc) == union(pins, Set([other]))
 
-    @test rc != PNM.ReductionContainer(;
-        user_irreducible_buses = Set([other]),
-        irreducible_branch_buses = pins,
-    )
+    @test rc != PNM.ReductionContainer(; user_irreducible_buses = Set([other]))
     empty!(rc)
     @test isempty(PNM.get_closed_switches(rc))
-    @test isempty(PNM.get_irreducible_branch_buses(rc))
+    @test isempty(PNM.get_reduction_exempt_buses(rc))
     @test rc == PNM.ReductionContainer()
 
     PSY.set_available!(switch, false)
     rc_unavailable = PNM.get_reductions(
         PNM.get_network_reduction_data(
-            PNM.Ybus(sys; closed_switches = [switch], irreducible_branches = [switch]),
+            PNM.Ybus(
+                sys;
+                closed_switches = [switch],
+                irreducible_buses = _branch_selector(switch),
+            ),
         ),
     )
     @test isempty(PNM.get_closed_switches(rc_unavailable))
-    @test isempty(PNM.get_irreducible_branch_buses(rc_unavailable))
+    @test isempty(PNM.get_reduction_exempt_buses(rc_unavailable))
 end
 
-@testset "Reductions keep the buses of irreducible branches" begin
+@testset "Reductions keep the buses of branches selected as irreducible" begin
     sys = PSB.build_system(PSB.PSITestSystems, "case10_radial_series_reductions")
     for reduction in (RadialReduction(), DegreeTwoReduction())
         reduced = PNM.get_bus_axis(
@@ -191,16 +183,14 @@ end
         ybus = PNM.Ybus(
             sys;
             network_reductions = NetworkReduction[reduction],
-            irreducible_branches = [branch],
+            irreducible_buses = _branch_selector(branch),
         )
         @test issubset(ends, PNM.get_bus_axis(ybus))
-        rc = PNM.get_reductions(PNM.get_network_reduction_data(ybus))
-        @test isempty(PNM.get_user_irreducible_buses(rc))
-        @test PNM.get_irreducible_branch_buses(rc) == ends
+        @test _exempt_buses(ybus) == ends
     end
 end
 
-@testset "Ward reduction rejects a study area that drops an irreducible branch" begin
+@testset "Ward reduction rejects a study area that drops a branch selected as irreducible" begin
     sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
     study = [1, 2, 3, 4, 5]
     branches = sort!(
@@ -213,7 +203,11 @@ end
     outside = only(setdiff(_arc_bus_numbers(crossing), study))
     reductions = NetworkReduction[WardReduction(study)]
     err = try
-        PNM.Ybus(sys; network_reductions = reductions, irreducible_branches = [crossing])
+        PNM.Ybus(
+            sys;
+            network_reductions = reductions,
+            irreducible_buses = _branch_selector(crossing),
+        )
         nothing
     catch e
         e
@@ -222,7 +216,11 @@ end
     @test occursin("[$(outside)]", sprint(showerror, err))
 
     inside = first(br for br in branches if all(in(study), _arc_bus_numbers(br)))
-    ybus = PNM.Ybus(sys; network_reductions = reductions, irreducible_branches = [inside])
+    ybus = PNM.Ybus(
+        sys;
+        network_reductions = reductions,
+        irreducible_buses = _branch_selector(inside),
+    )
     @test issubset(_arc_bus_numbers(inside), PNM.get_bus_axis(ybus))
 end
 
@@ -249,9 +247,7 @@ end
 
     sys, switch = _sys_with_open_stub_switch()
     ybus = PNM.Ybus(sys; closed_switches = [switch], network_reductions = reductions)
-    buses = PNM.get_irreducible_branch_buses(
-        PNM.get_reductions(PNM.get_network_reduction_data(ybus)),
-    )
+    buses = _exempt_buses(ybus)
     from_bus, to_bus = _arc_bus_numbers(switch)
     @test from_bus in buses
     @test to_bus in buses
@@ -297,11 +293,9 @@ end
         ybus = PNM.Ybus(
             sys;
             network_reductions = NetworkReduction[reduction],
-            irreducible_branches = [trf],
+            irreducible_buses = _branch_selector(trf),
         )
-        pins = PNM.get_irreducible_branch_buses(
-            PNM.get_reductions(PNM.get_network_reduction_data(ybus)),
-        )
+        pins = _exempt_buses(ybus)
         @test 103 ∉ pins
         @test issubset((101, 102), pins)
         @test issubset(pins, PNM.get_bus_axis(ybus))

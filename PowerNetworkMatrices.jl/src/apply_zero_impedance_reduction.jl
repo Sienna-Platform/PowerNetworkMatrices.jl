@@ -90,15 +90,22 @@ _bus_type_rank(bustype::Union{Nothing, ACBusTypes.Value}) =
         1
     end
 
-# A skip between irreducible-branch buses is expected: the branch must stay an arc. Anything
-# else means user-supplied pins blocked a merge, which deserves a warning.
+_is_closed_switch(switch::PSY.DiscreteControlledACBranch, closed_switches::Set{String}) =
+    PSY.get_name(switch) in closed_switches
+_is_closed_switch(::PSY.ACTransmission, ::Set{String}) = false
+_is_closed_switch(parallel_br::AbstractBranchesParallel, closed_switches::Set{String}) =
+    any(br -> _is_closed_switch(br, closed_switches), parallel_br)
+
+# A closed switch keeps its buses so that it stays an arc, so skipping its merge is expected.
+# Any other skip means irreducible buses blocked a merge, which deserves a warning.
 function _log_skipped_zero_impedance_merge(
+    br::Union{PSY.ACTransmission, AbstractBranchesParallel},
     from_no::Int,
     to_no::Int,
-    irreducible_branch_buses::Set{Int},
+    closed_switches::Set{String},
 )
-    if from_no in irreducible_branch_buses && to_no in irreducible_branch_buses
-        @debug "Zero-impedance branch between irreducible-branch buses $from_no and $to_no kept as an arc."
+    if _is_closed_switch(br, closed_switches)
+        @debug "Zero-impedance closed switch between buses $from_no and $to_no kept as an arc."
     else
         @warn "Zero-impedance branch between two irreducible buses $from_no and $to_no; skipping merge."
     end
@@ -121,7 +128,7 @@ function _zero_impedance_merges(
 )
     nr = NetworkReductionData()
     exempt = get_reduction_exempt_buses(get_reductions(nrd))
-    irreducible_branch_buses = get_irreducible_branch_buses(get_reductions(nrd))
+    closed_switches = get_closed_switches(get_reductions(nrd))
     hvdc_terminals = [
         (PSY.get_number(PSY.get_from(arc)), PSY.get_number(PSY.get_to(arc))) for
         arc in PSY.get_arc.(PSY.get_components(PSY.TwoTerminalHVDC, sys))
@@ -153,7 +160,7 @@ function _zero_impedance_merges(
                 push!(nr.removed_arcs, arc_key)
                 continue
             elseif from_irred && to_irred
-                _log_skipped_zero_impedance_merge(from_no, to_no, irreducible_branch_buses)
+                _log_skipped_zero_impedance_merge(br, from_no, to_no, closed_switches)
                 continue
             elseif _joins_hvdc_terminals(nr, hvdc_terminals, from_no, to_no)
                 throw(

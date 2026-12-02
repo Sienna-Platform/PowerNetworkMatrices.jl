@@ -8,8 +8,8 @@ are computed.
 
 # Fields
 - `study_buses::Vector{Int}`: bus numbers to retain in the reduced network. They must
-  include every bus that `Ybus(sys; irreducible_branches, closed_switches)` keeps (see
-  `get_irreducible_branch_buses`); the reduction throws otherwise.
+  include every bus that `Ybus(sys; irreducible_buses, closed_switches)` keeps (see
+  `get_reduction_exempt_buses`); the reduction throws otherwise.
 
 # Examples
 ```julia

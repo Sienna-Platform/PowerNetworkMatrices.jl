@@ -171,8 +171,8 @@ auto-applied during `Ybus` construction.
 - `irreducible_buses::IS.ComponentSelector`: Components whose buses the network reductions must
         keep (see [`get_irreducible_bus_numbers`](@ref)). Default: `IS.make_selector()`
 - `automatically_register_outages::Bool`: Register all system `PSY.UnplannedOutage` attributes (default: true)
-- `irreducible_branches`, `closed_switches`: passed to [`Ybus`](@ref), which keeps the buses of
-        both lists out of the reductions and includes the closed switches as closed
+- `closed_switches`: passed to [`Ybus`](@ref), which includes the switches as closed and
+        keeps their buses out of the reductions
 """
 function VirtualMODF(
     sys::PSY.System;
