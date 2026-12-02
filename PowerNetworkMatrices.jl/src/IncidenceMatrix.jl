@@ -45,7 +45,7 @@ function get_reduction(
     ::PSY.System,
     reduction::RadialReduction,
 )
-    # Radial uses only the user and irreducible-branch sets; no system-derived complement.
+    # Radial uses only the configured irreducible set; no system-derived complement.
     exempt = get_reduction_exempt_buses(get_reductions(get_network_reduction_data(A)))
     # Fail fast with a clear message if an exempt bus is not in the matrix, rather than
     # throwing a raw KeyError on the lookup below.

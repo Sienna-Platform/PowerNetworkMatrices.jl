@@ -304,6 +304,31 @@ end
     )
 end
 
+@testset "Ward: an irreducible bus outside the study area is rejected" begin
+    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    study = [1, 2, 3, 4, 5]
+    reductions = NetworkReduction[WardReduction(study)]
+    err = try
+        Ybus(
+            sys;
+            network_reductions = reductions,
+            irreducible_buses = bus_number_selector([2, 9]),
+        )
+        nothing
+    catch e
+        e
+    end
+    @test err isa IS.DataFormatError
+    @test occursin("[9]", sprint(showerror, err))
+
+    ybus = Ybus(
+        sys;
+        network_reductions = reductions,
+        irreducible_buses = bus_number_selector([2]),
+    )
+    @test Set(PNM.get_bus_axis(ybus)) == Set(study)
+end
+
 @testset "Ward: an outaged branch inside the study area is accepted" begin
     # The complement of the case above: a contingency wholly inside the study area
     # survives the reduction, so the specification is consistent and the build proceeds.
