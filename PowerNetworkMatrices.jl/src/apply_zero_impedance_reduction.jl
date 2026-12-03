@@ -105,7 +105,6 @@ function _zero_impedance_merges(
     reduction::ZeroImpedanceBranchReduction,
 )
     nr = NetworkReductionData()
-    user_irreducible = get_user_irreducible_buses(get_reductions(nrd))
     hvdc_terminals = [
         (PSY.get_number(PSY.get_from(arc)), PSY.get_number(PSY.get_to(arc))) for
         arc in PSY.get_arc.(PSY.get_components(PSY.TwoTerminalHVDC, sys))
@@ -114,55 +113,181 @@ function _zero_impedance_merges(
         PSY.get_number(b) => _bus_type_rank(PSY.get_bustype(b)) for
         b in PSY.get_components(PSY.ACBus, sys)
     )
+    zero_impedance_arcs = _zero_impedance_arc_keys(nrd, reduction)
+    kept_arcs = get_user_kept_arcs(get_reductions(nrd))
+    guard = _KeptArcGuard(zero_impedance_arcs, kept_arcs)
+    for arc_key in zero_impedance_arcs
+        from_no = get(nr.reverse_bus_search_map, arc_key[1], arc_key[1])
+        to_no = get(nr.reverse_bus_search_map, arc_key[2], arc_key[2])
+        if from_no == to_no
+            # Both endpoints already resolve into the same merged group: the arc is a
+            # self-loop, not a skipped merge, so it still has to be dropped.
+            push!(nr.removed_arcs, arc_key)
+            continue
+        end
+        if _joins_kept_arc(guard, nr, from_no, to_no)
+            _log_kept_arc_skip(
+                arc_key, _blocking_kept_arc(guard, nr, from_no, to_no), kept_arcs)
+            continue
+        elseif _joins_hvdc_terminals(nr, hvdc_terminals, from_no, to_no)
+            throw(
+                IS.DataFormatError(
+                    "Zero-impedance branch $arc_key is parallel to a two-terminal HVDC line between buses $from_no and $to_no. Fix the system data.",
+                ),
+            )
+        elseif bus_type_rank[to_no] > bus_type_rank[from_no]
+            # Flip so the stronger bus type survives. Both ends are merged-group roots,
+            # so a chain of merges ends on its strongest bus.
+            from_no, to_no = to_no, from_no
+        end
+
+        _update_bus_maps!(
+            nr.reverse_bus_search_map,
+            nr.bus_reduction_map,
+            to_no,
+            from_no,
+        )
+        _merge_watch_lists!(guard, from_no, to_no)
+        push!(nr.removed_arcs, arc_key)
+    end
+    nr.merged_bus_pairs = copy(nr.reverse_bus_search_map)
+    return nr
+end
+
+# ZIBR is the first reduction applied, so only the direct and parallel branch maps are
+# populated; series/3W arcs do not exist yet (3W arcs are transformers anyway). Iterating
+# the maps gives the merge granularity directly (one entry per arc) and lets us examine
+# each branch, matching PSS(e), instead of the summed Ybus entry.
+function _zero_impedance_arc_keys(
+    nrd::NetworkReductionData,
+    reduction::ZeroImpedanceBranchReduction,
+)
     susceptance_threshold = get_susceptance_threshold(reduction)
     # Match the substitute reactance used for `r == x == 0` branches during assembly,
     # so a branch's merge eligibility is judged against the admittance it contributed.
     min_x_eps = get_minimum_retained_impedance(reduction)
     resistance_tolerance = get_resistance_tolerance(reduction)
-    # ZIBR is the first reduction applied, so only the direct and parallel branch maps
-    # are populated; series/3W arcs do not exist yet (3W arcs are transformers anyway).
-    # Iterating the maps gives the merge granularity directly (one entry per arc) and
-    # lets us examine each branch, matching PSS(e), instead of the summed Ybus entry.
+    arc_keys = Tuple{Int, Int}[]
     for branch_map in (get_direct_branch_map(nrd), get_parallel_branch_map(nrd))
         for (arc_key, br) in branch_map
             _is_zero_impedance_arc(
                 br, susceptance_threshold, min_x_eps, resistance_tolerance) || continue
-            from_no = get(nr.reverse_bus_search_map, arc_key[1], arc_key[1])
-            to_no = get(nr.reverse_bus_search_map, arc_key[2], arc_key[2])
-            from_irred = from_no ∈ user_irreducible
-            to_irred = to_no ∈ user_irreducible
-            if from_no == to_no
-                # Both endpoints already resolve into the same merged group: the arc is a
-                # self-loop, not a skipped merge, so it still has to be dropped.
-                push!(nr.removed_arcs, arc_key)
-                continue
-            elseif from_irred && to_irred
-                @warn "Zero-impedance branch between two irreducible buses $from_no and $to_no; skipping merge."
-                continue
-            elseif _joins_hvdc_terminals(nr, hvdc_terminals, from_no, to_no)
-                throw(
-                    IS.DataFormatError(
-                        "Zero-impedance branch $arc_key is parallel to a two-terminal HVDC line between buses $from_no and $to_no. Fix the system data.",
-                    ),
-                )
-            elseif to_irred ||
-                   (!from_irred && bus_type_rank[to_no] > bus_type_rank[from_no])
-                # Flip so the irreducible bus, else the stronger bus type, survives. Both
-                # ends are merged-group roots, so a chain of merges ends on its strongest bus.
-                from_no, to_no = to_no, from_no
-            end
-
-            _update_bus_maps!(
-                nr.reverse_bus_search_map,
-                nr.bus_reduction_map,
-                to_no,
-                from_no,
-            )
-            push!(nr.removed_arcs, arc_key)
+            push!(arc_keys, arc_key)
         end
     end
-    nr.merged_bus_pairs = copy(nr.reverse_bus_search_map)
-    return nr
+    return arc_keys
+end
+
+# Keeps the merge from joining the two ends of a kept arc. Only kept arcs with both ends in
+# one zero-impedance group can be violated, so `pairs` holds just those. `watch` maps each
+# merge root to the indices of the pairs with an end under it; a join checks the shorter
+# of its two roots' lists, since a pair spanning both roots appears in both.
+struct _KeptArcGuard
+    pairs::Vector{Tuple{Int, Int}}
+    watch::Dict{Int, Vector{Int}}
+end
+
+function _KeptArcGuard(
+    zero_impedance_arcs::Vector{Tuple{Int, Int}},
+    kept_arcs::Set{Tuple{Int, Int}},
+)
+    pairs = Tuple{Int, Int}[]
+    watch = Dict{Int, Vector{Int}}()
+    isempty(kept_arcs) && return _KeptArcGuard(pairs, watch)
+    parent = Dict{Int, Int}()
+    for (a, b) in zero_impedance_arcs
+        ra = _find_root!(parent, a)
+        rb = _find_root!(parent, b)
+        ra != rb && (parent[ra] = rb)
+    end
+    for (a, b) in kept_arcs
+        a == b && continue
+        (haskey(parent, a) && haskey(parent, b)) || continue
+        _find_root!(parent, a) == _find_root!(parent, b) || continue
+        push!(pairs, (a, b))
+        push!(get!(Vector{Int}, watch, a), length(pairs))
+        push!(get!(Vector{Int}, watch, b), length(pairs))
+    end
+    return _KeptArcGuard(pairs, watch)
+end
+
+function _find_root!(parent::Dict{Int, Int}, x::Int)
+    root = get!(parent, x, x)
+    while root != parent[root]
+        root = parent[root]
+    end
+    while x != root
+        x, parent[x] = parent[x], root
+    end
+    return root
+end
+
+const _NO_WATCH = Int[]
+
+_joins_kept_arc(guard::_KeptArcGuard, nr::NetworkReductionData, a::Int, b::Int) =
+    _blocking_pair_index(guard, nr, a, b) > 0
+
+# The kept arc that joining roots `a` and `b` would collapse; only valid when
+# `_joins_kept_arc` holds.
+function _blocking_kept_arc(
+    guard::_KeptArcGuard,
+    nr::NetworkReductionData,
+    a::Int,
+    b::Int,
+)
+    ix = _blocking_pair_index(guard, nr, a, b)
+    ix > 0 || error("Joining buses $a and $b collapses no kept arc.")
+    return guard.pairs[ix]
+end
+
+function _blocking_pair_index(
+    guard::_KeptArcGuard,
+    nr::NetworkReductionData,
+    a::Int,
+    b::Int,
+)
+    watch_a = get(guard.watch, a, _NO_WATCH)
+    watch_b = get(guard.watch, b, _NO_WATCH)
+    shorter = watch_b
+    if length(watch_a) <= length(watch_b)
+        shorter = watch_a
+    end
+    for ix in shorter
+        p, q = guard.pairs[ix]
+        root_p = get(nr.reverse_bus_search_map, p, p)
+        root_q = get(nr.reverse_bus_search_map, q, q)
+        if (root_p == a && root_q == b) || (root_p == b && root_q == a)
+            return ix
+        end
+    end
+    return 0
+end
+
+# After `removed` merged into `survivor`, the survivor's root watches both lists. The
+# longer list absorbs the shorter, so `_NO_WATCH` is never the one appended to.
+function _merge_watch_lists!(guard::_KeptArcGuard, survivor::Int, removed::Int)
+    moving = pop!(guard.watch, removed, _NO_WATCH)
+    isempty(moving) && return
+    staying = get(guard.watch, survivor, _NO_WATCH)
+    if length(staying) < length(moving)
+        staying, moving = moving, staying
+    end
+    guard.watch[survivor] = append!(staying, moving)
+    return
+end
+
+function _log_kept_arc_skip(
+    arc_key::Tuple{Int, Int},
+    kept::Tuple{Int, Int},
+    kept_arcs::Set{Tuple{Int, Int}},
+)
+    if arc_key ∈ kept_arcs || reverse(arc_key) ∈ kept_arcs
+        @debug "Zero-impedance arc $arc_key is a kept arc; not merging its ends."
+    else
+        @info "Zero-impedance arc $arc_key is not merged: merging it would join the ends of kept arc $kept." maxlog =
+            20
+    end
+    return
 end
 
 # A zero-impedance path between both terminals of a two-terminal HVDC line is invalid

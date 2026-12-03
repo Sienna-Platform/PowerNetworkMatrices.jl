@@ -201,12 +201,10 @@ end
 end
 
 @testset "VirtualMODF protects monitored branch endpoint merged by zero-impedance reduction" begin
-    # `psse_14_network_reduction_test_system` has a zero-impedance branch (104, 105);
-    # bus 105 is merged into bus 104 by the auto-applied ZeroImpedanceBranchReduction
-    # when neither bus is irreducible (see "ZeroImpedanceBranchReduction respects
-    # irreducible buses" in test_ybus_reductions.jl). The monitored branch below has
-    # bus 105 as an endpoint, so its (102, 105) arc must survive — bus 105 needs to be
-    # irreducible *before* the base Ybus (and its ZIBR pass) is built, not after.
+    # `psse_14_network_reduction_test_system` has a zero-impedance branch (104, 105), and
+    # the auto-applied ZeroImpedanceBranchReduction merges bus 105 into bus 104 whether or
+    # not either bus is pinned. The monitored branch (102, 105) must keep an arc between
+    # the merged ends of its two buses.
     sys = PSB.build_system(
         PSB.PSSEParsingTestSystems,
         "psse_14_network_reduction_test_system",
@@ -223,7 +221,9 @@ end
     )
     vmodf = VirtualMODF(sys)
 
-    mfb, mtb = _arc_buses(monitored)
+    nrd = PNM.get_network_reduction_data(vmodf)
+    mfb, mtb = (PNM.get_mapped_bus_number(nrd, b) for b in _arc_buses(monitored))
+    @test mfb != mtb
     @test mfb in _retained_buses(vmodf)
     @test mtb in _retained_buses(vmodf)
     arc_lookup = PNM.get_arc_lookup(vmodf)

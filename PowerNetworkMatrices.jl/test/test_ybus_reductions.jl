@@ -563,80 +563,48 @@ end
     @test isapprox(ybus[busD_no, star_no], Y12; atol = 1e-4)
 end
 
-@testset "ZeroImpedanceBranchReduction respects irreducible buses" begin
+@testset "ZeroImpedanceBranchReduction ignores irreducible buses" begin
     # The psse_14_network_reduction_test_system has two ZI branches:
-    #   arc (112, 113) → bus 113 merged into 112 by default
-    #   arc (104, 105) → bus 105 merged into 104 by default
+    #   arc (112, 113) → bus 113 merged into 112
+    #   arc (104, 105) → bus 105 merged into 104
+    # Pinning either or both ends of (112, 113) leaves the merge as it is unpinned.
     sys = PSB.build_system(PSSEParsingTestSystems, "psse_14_network_reduction_test_system")
-
-    # Baseline: confirm default merge direction.
-    ybus_default = Ybus(sys)
-    nrd_default = get_network_reduction_data(ybus_default)
-    @test get(nrd_default.reverse_bus_search_map, 113, nothing) == 112
-    @test 112 ∉ keys(nrd_default.reverse_bus_search_map)
-
-    # Mark bus 113 irreducible via a downstream RadialReduction.
-    # ZIR should flip the (112,113) merge so 113 survives and 112 is removed.
-    ybus_flip = Ybus(
-        sys;
-        network_reductions = NetworkReduction[RadialReduction()],
-        irreducible_buses = bus_number_selector(Set([113])),
-    )
-    nrd_flip = get_network_reduction_data(ybus_flip)
-    @test 113 ∉ keys(nrd_flip.reverse_bus_search_map)   # 113 survived
-    @test get(nrd_flip.reverse_bus_search_map, 112, nothing) == 113  # 112 removed → 113
-    # The other ZI branch (104, 105) is unaffected.
-    @test get(nrd_flip.reverse_bus_search_map, 105, nothing) == 104
-
-    # Mark both sides of the (112, 113) arc irreducible: merge should be skipped.
-    @test_logs (:warn, r"irreducible buses (112 and 113|113 and 112)") match_mode = :any Ybus(
-        sys;
-        network_reductions = NetworkReduction[RadialReduction()],
-        irreducible_buses = bus_number_selector(Set([112, 113])),
-    )
-    ybus_skip = Ybus(
-        sys;
-        network_reductions = NetworkReduction[RadialReduction()],
-        irreducible_buses = bus_number_selector(Set([112, 113])),
-    )
-    nrd_skip = get_network_reduction_data(ybus_skip)
-    @test 112 ∉ keys(nrd_skip.reverse_bus_search_map)   # neither bus removed
-    @test 113 ∉ keys(nrd_skip.reverse_bus_search_map)
-    @test 112 ∈ PNM.get_bus_axis(ybus_skip)
-    @test 113 ∈ PNM.get_bus_axis(ybus_skip)
+    for pins in ([113], [112, 113])
+        ybus = Ybus(
+            sys;
+            network_reductions = NetworkReduction[RadialReduction()],
+            irreducible_buses = bus_number_selector(Set(pins)),
+        )
+        nrd = get_network_reduction_data(ybus)
+        @test get(nrd.reverse_bus_search_map, 113, nothing) == 112
+        @test get(nrd.reverse_bus_search_map, 105, nothing) == 104
+        @test 112 ∈ PNM.get_bus_axis(ybus)
+    end
 end
 
-@testset "ZeroImpedanceBranchReduction: pinned bus survives a chained merge" begin
-    # Zero-impedance chain 2 -> 3 -> 4 (Line3, Line6). Bus 4 is pinned, so whichever
-    # arc the map iteration reaches first, the merged group must collapse onto bus 4.
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
-    for name in ("Line3", "Line6")
+function _zero_lines!(sys::System, names)
+    for name in names
         line = get_component(Line, sys, name)
         set_r!(line, 0.0u"SU")
         set_x!(line, 0.0u"SU")
     end
-    ybus = Ybus(sys; irreducible_buses = bus_number_selector(Set([4])))
-    nrd = get_network_reduction_data(ybus)
-    @test 4 ∈ PNM.get_bus_axis(ybus)
-    @test 4 ∉ keys(nrd.reverse_bus_search_map)
-    @test get(nrd.reverse_bus_search_map, 2, nothing) == 4
-    @test get(nrd.reverse_bus_search_map, 3, nothing) == 4
-    @test get(nrd.bus_reduction_map, 4, nothing) == Set([2, 3])
+    return sys
+end
 
-    # Both ends of the chain pinned: the collision only appears once bus 3 resolves to
-    # bus 2, so the skip must be decided on the resolved roots, not the raw arc numbers.
-    sys2 = PSB.build_system(PSB.PSITestSystems, "c_sys14")
-    for name in ("Line3", "Line6")
-        line = get_component(Line, sys2, name)
-        set_r!(line, 0.0u"SU")
-        set_x!(line, 0.0u"SU")
+@testset "ZeroImpedanceBranchReduction: pins never split a chained merge" begin
+    # Zero-impedance chain 2 -> 3 -> 4 (Line3, Line6). Pins on the chain do not change
+    # which bus the merged group keeps.
+    sys = _zero_lines!(PSB.build_system(PSB.PSITestSystems, "c_sys14"), ("Line3", "Line6"))
+    nrd_unpinned = get_network_reduction_data(Ybus(sys))
+    survivor = PNM.get_mapped_bus_number(nrd_unpinned, 4)
+    for pins in (Set([4]), Set([2, 4]))
+        ybus = Ybus(sys; irreducible_buses = bus_number_selector(pins))
+        nrd = get_network_reduction_data(ybus)
+        @test survivor ∈ PNM.get_bus_axis(ybus)
+        for bus in (2, 3, 4)
+            @test PNM.get_mapped_bus_number(nrd, bus) == survivor
+        end
     end
-    ybus2 = Ybus(sys2; irreducible_buses = bus_number_selector(Set([2, 4])))
-    nrd2 = get_network_reduction_data(ybus2)
-    @test 2 ∈ PNM.get_bus_axis(ybus2)
-    @test 4 ∈ PNM.get_bus_axis(ybus2)
-    @test 2 ∉ keys(nrd2.reverse_bus_search_map)
-    @test 4 ∉ keys(nrd2.reverse_bus_search_map)
 end
 
 @testset "ZeroImpedanceBranchReduction keeps the stronger bus type" begin
@@ -730,6 +698,201 @@ end
             @test bus ∈ bus_ax
         end
     end
+end
+
+@testset "Pinning a PQ bus keeps the PV survivor" begin
+    # Line4 joins bus 2 (PV) to bus 4 (PQ).
+    sys = _zero_lines!(PSB.build_system(PSB.PSITestSystems, "c_sys14"), ("Line4",))
+    @test get_bustype(get_component(ACBus, sys, "Bus 2")) == ACBusTypes.PV
+    @test get_bustype(get_component(ACBus, sys, "Bus 4")) == ACBusTypes.PQ
+    ybus = Ybus(sys; irreducible_buses = bus_number_selector(Set([4])))
+    nrd = get_network_reduction_data(ybus)
+    @test PNM.get_mapped_bus_number(nrd, 4) == 2
+    @test 2 ∈ PNM.get_bus_axis(ybus)
+    @test 4 ∉ PNM.get_bus_axis(ybus)
+end
+
+function _has_arc_between(ybus::Ybus, a::Int, b::Int)
+    lookup = PNM.get_arc_lookup(ybus)
+    return haskey(lookup, (a, b)) || haskey(lookup, (b, a))
+end
+
+_line_arc(sys::System, name) = _line_arc(get_component(ACTransmission, sys, name))
+_line_arc(br) =
+    (get_number(get_from(get_arc(br))), get_number(get_to(get_arc(br))))
+
+_mapped_arc(nrd, arc::Tuple{Int, Int}) =
+    (PNM.get_mapped_bus_number(nrd, arc[1]), PNM.get_mapped_bus_number(nrd, arc[2]))
+
+@testset "A selected zero-impedance branch keeps its arc" begin
+    sys = _zero_lines!(PSB.build_system(PSB.PSITestSystems, "c_sys14"), ("Line3",))
+    ybus = Ybus(sys; irreducible_buses = make_selector(Line, "Line3"))
+    from_no, to_no = _line_arc(sys, "Line3")
+    @test from_no ∈ PNM.get_bus_axis(ybus)
+    @test to_no ∈ PNM.get_bus_axis(ybus)
+    @test _has_arc_between(ybus, from_no, to_no)
+end
+
+@testset "A selected branch in a zero-impedance ring keeps one other ring arc" begin
+    # Line3 (2-3), Line6 (3-4) and Line4 (2-4) form a zero-impedance triangle; Line3 is
+    # selected. One of the other two merges, and the last one would join bus 2 to bus 3,
+    # so it keeps its arc and the merge logs it.
+    ring = ("Line3", "Line6", "Line4")
+    sys = _zero_lines!(PSB.build_system(PSB.PSITestSystems, "c_sys14"), ring)
+    selector = make_selector(Line, "Line3")
+    ybus =
+        @test_logs (:info, r"arc \((3, 4|2, 4)\).*kept arc \(2, 3\)") match_mode = :any Ybus(
+            sys;
+            irreducible_buses = selector,
+        )
+    nrd = get_network_reduction_data(ybus)
+    kept = _mapped_arc(nrd, _line_arc(sys, "Line3"))
+    @test kept[1] != kept[2]
+    @test _has_arc_between(ybus, kept...)
+    others = [_line_arc(sys, name) for name in ("Line6", "Line4")]
+    surviving = filter(arc -> ((a, b) = _mapped_arc(nrd, arc); a != b), others)
+    @test length(surviving) == 1
+    other = only(surviving)
+    @test_logs (:info, Regex("arc \\($(other[1]), $(other[2])\\).*kept arc \\(2, 3\\)")) match_mode =
+        :any Ybus(sys; irreducible_buses = selector)
+end
+
+function _add_jumper!(sys::System, from::ACBus, to::ACBus)
+    arc = Arc(; from = from, to = to)
+    add_component!(sys, arc)
+    add_component!(
+        sys,
+        Line(;
+            name = "jumper",
+            available = true,
+            active_power_flow = 0.0,
+            reactive_power_flow = 0.0,
+            arc = arc,
+            r = 0.0,
+            x = 0.0,
+            b = (from = 0.0, to = 0.0),
+            rating = 10.0,
+            angle_limits = (min = -1.0, max = 1.0),
+            input_basis = u"CU",
+        );
+        skip_validation = true,
+    )
+    return
+end
+
+@testset "A selected line in parallel with a jumper keeps the jumper" begin
+    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    line = get_component(Line, sys, "Line1")
+    from_bus, to_bus = get_from(get_arc(line)), get_to(get_arc(line))
+    # Reuse Line1's own arc so the jumper is a parallel twin, not an anti-parallel one.
+    add_component!(
+        sys,
+        Line(;
+            name = "jumper",
+            available = true,
+            active_power_flow = 0.0,
+            reactive_power_flow = 0.0,
+            arc = get_arc(line),
+            r = 0.0,
+            x = 0.0,
+            b = (from = 0.0, to = 0.0),
+            rating = 10.0,
+            angle_limits = (min = -1.0, max = 1.0),
+            input_basis = u"CU",
+        ),
+    )
+    ybus = Ybus(sys; irreducible_buses = make_selector(Line, "Line1"))
+    @test get_number(from_bus) ∈ PNM.get_bus_axis(ybus)
+    @test get_number(to_bus) ∈ PNM.get_bus_axis(ybus)
+    @test _has_arc_between(ybus, get_number(from_bus), get_number(to_bus))
+end
+
+@testset "An anti-parallel kept arc still keeps the jumper" begin
+    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    line = get_component(Line, sys, "Line1")
+    from_bus, to_bus = get_from(get_arc(line)), get_to(get_arc(line))
+    _add_jumper!(sys, to_bus, from_bus)
+    ybus = Ybus(sys; irreducible_buses = make_selector(Line, "Line1"))
+    @test get_number(from_bus) ∈ PNM.get_bus_axis(ybus)
+    @test get_number(to_bus) ∈ PNM.get_bus_axis(ybus)
+    @test _has_arc_between(ybus, get_number(from_bus), get_number(to_bus))
+end
+
+@testset "A selected three-winding transformer keeps every winding arc" begin
+    # The kept arcs of a three-winding transformer are its terminal-to-star windings. A
+    # jumper between two terminals joins no winding's ends, so it merges the terminals and
+    # their two windings share one arc to the star bus; no winding collapses.
+    sys = PSB.build_system(PSB.PSITestSystems, "case10_radial_series_reductions")
+    xfmr = first(get_components(ThreeWindingTransformer, sys))
+    circuits = PSY.get_circuits(xfmr)
+    terminals = [get_from(get_arc(c)) for c in circuits]
+    _add_jumper!(sys, terminals[1], terminals[2])
+    ybus = Ybus(
+        sys;
+        irreducible_buses = make_selector(ThreeWindingTransformer, get_name(xfmr)),
+    )
+    nrd = get_network_reduction_data(ybus)
+    @test PNM.get_mapped_bus_number(nrd, get_number(terminals[1])) ==
+          PNM.get_mapped_bus_number(nrd, get_number(terminals[2]))
+    for circuit in circuits
+        a, b = _mapped_arc(nrd, _line_arc(circuit))
+        @test a != b
+        @test _has_arc_between(ybus, a, b)
+    end
+end
+
+@testset "Degree-two treats a merged pinned bus as a chain boundary" begin
+    # Line13 joins bus 10 to bus 11 (both PQ, so the from-bus 10 survives). With their
+    # injectors removed, the merged bus 10 has two neighbors, bus 9 and bus 6, so
+    # degree-two folds it unless the pin on bus 11 holds it as a chain boundary.
+    function build()
+        sys = _zero_lines!(PSB.build_system(PSB.PSITestSystems, "c_sys14"), ("Line13",))
+        at_10_or_11 = c -> get_number(get_bus(c)) in (10, 11)
+        for c in collect(get_components(at_10_or_11, StaticInjection, sys))
+            remove_component!(sys, c)
+        end
+        return sys
+    end
+    reductions = NetworkReduction[DegreeTwoReduction()]
+    unpinned = Ybus(build(); network_reductions = reductions)
+    @test PNM.get_mapped_bus_number(get_network_reduction_data(unpinned), 11) == 10
+    @test 10 ∉ PNM.get_bus_axis(unpinned)
+    ybus = Ybus(
+        build();
+        network_reductions = reductions,
+        irreducible_buses = bus_number_selector(Set([11])),
+    )
+    nrd = get_network_reduction_data(ybus)
+    @test PNM.get_mapped_bus_number(nrd, 11) == 10
+    @test 10 ∈ PNM.get_bus_axis(ybus)
+    @test _has_arc_between(ybus, 9, 10)
+    @test _has_arc_between(ybus, 6, 10)
+end
+
+@testset "Many kept arcs: merge result is correct" begin
+    sys = PSB.build_system(PSB.MatpowerTestSystems, "matpower_ACTIVSg10k_sys")
+    lines = sort!(collect(get_components(Line, sys)); by = get_name)
+    ybus = Ybus(sys; irreducible_buses = make_selector(Line))
+    nrd = get_network_reduction_data(ybus)
+    for line in lines
+        a, b = _mapped_arc(nrd, _line_arc(line))
+        @test a != b
+    end
+
+    # Short every seventh line and keep the rest: the merge then joins buses around
+    # many kept arcs, and none of them may collapse.
+    zeroed = Set(get_name(l) for l in lines[1:7:end])
+    _zero_lines!(sys, zeroed)
+    ybus = Ybus(sys; irreducible_buses = make_selector(l -> get_name(l) ∉ zeroed, Line))
+    nrd = get_network_reduction_data(ybus)
+    @test !isempty(nrd.reverse_bus_search_map)
+    collapsed = 0
+    for line in lines
+        get_name(line) ∈ zeroed && continue
+        a, b = _mapped_arc(nrd, _line_arc(line))
+        collapsed += a == b
+    end
+    @test collapsed == 0
 end
 
 @testset "ZeroImpedanceBranchReduction: custom susceptance_threshold" begin
@@ -1838,12 +2001,13 @@ end
     @test (4, 7) ∉ arcs
     _test_arc_subnetwork_axis_partitions(ybus)
 
+    # A pin on a merged bus does not move the labels off the surviving bus.
     ybus =
         Ybus(_zero_c_sys14_lines(zeroed); irreducible_buses = bus_number_selector(Set([4])))
-    @test 4 ∈ PNM.get_bus_axis(ybus)
+    @test 4 ∉ PNM.get_bus_axis(ybus)
     arcs = reduce(vcat, values(ybus.arc_subnetwork_axis))
-    @test (4, 5) ∈ arcs
-    @test (2, 5) ∉ arcs
+    @test (2, 5) ∈ arcs
+    @test (4, 5) ∉ arcs
     _test_arc_subnetwork_axis_partitions(ybus)
 
     _test_arc_subnetwork_axis_partitions(
@@ -1853,17 +2017,18 @@ end
         ),
     )
 
-    # Line 1-2 merges the reference bus 1 into bus 2, so the island key moves to bus 2.
+    # Line 1-2 merges bus 2 into the reference bus 1, even with bus 2 pinned, so the
+    # island keeps its key and bus 2's arcs move to bus 1.
     @test only(keys(Ybus(_zero_c_sys14_lines(())).subnetwork_axes)) == 1
     ybus = Ybus(
         _zero_c_sys14_lines(("Line1",));
         irreducible_buses = bus_number_selector(Set([2])),
     )
-    @test 1 ∉ PNM.get_bus_axis(ybus)
-    @test only(keys(ybus.subnetwork_axes)) == 2
+    @test 2 ∉ PNM.get_bus_axis(ybus)
+    @test only(keys(ybus.subnetwork_axes)) == 1
     arcs = reduce(vcat, values(ybus.arc_subnetwork_axis))
-    @test (2, 5) ∈ arcs
-    @test (1, 5) ∉ arcs
+    @test (1, 5) ∈ arcs
+    @test (2, 5) ∉ arcs
     _test_arc_subnetwork_axis_partitions(ybus)
 end
 
