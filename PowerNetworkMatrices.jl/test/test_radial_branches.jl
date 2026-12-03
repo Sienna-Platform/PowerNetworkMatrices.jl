@@ -226,3 +226,24 @@ end
     @test (3, 4) in radial_arcs
     @test (2, 3) in radial_arcs
 end
+
+@testset "RadialReduction keeps a pinned bus that a prior merge absorbed" begin
+    sys = build_system(PSITestSystems, "c_sys14"; add_forecasts = false)
+    line = get_component(Line, sys, "Line3")
+    set_r!(line, 0.0u"SU")
+    set_x!(line, 0.0u"SU")
+    ybus = Ybus(sys)
+    nrd = get_network_reduction_data(ybus)
+    merged_bus = first(keys(nrd.reverse_bus_search_map))
+    surviving_bus = nrd.reverse_bus_search_map[merged_bus]
+    @test merged_bus ∉ PNM.get_bus_axis(ybus)
+
+    push!(
+        PNM.get_user_irreducible_buses(PNM.get_reductions(nrd)),
+        merged_bus,
+    )
+    reduction = PNM.get_reduction(ybus, sys, RadialReduction())
+    @test surviving_bus ∈ PNM.get_bus_axis(ybus)
+    @test reduction.irreducible_buses == Set([merged_bus])
+    @test surviving_bus ∉ keys(reduction.reverse_bus_search_map)
+end
