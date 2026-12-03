@@ -128,7 +128,8 @@ end
     contingency_id = IS.get_id(outage)
     vmodf = VirtualMODF(VirtualPTDF(sys), sys)
     other = first(
-        l for l in sort!(collect(PSY.get_components(PSY.Line, sys)); by = PSY.get_name) if
+        l for
+        l in sort!(collect(PSY.get_components(PSY.Line, sys)); by = PSY.get_name) if
         l !== bridge
     )
     ts = TopologySequence(vmodf, sys, [Set{PSY.Component}(), Set{PSY.Component}([other])])
