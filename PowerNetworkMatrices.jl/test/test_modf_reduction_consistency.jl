@@ -60,7 +60,7 @@ _retained_buses(vmodf) =
         PSY.add_supplemental_attribute!(sys, line, _fixed_outage())
     end
 
-    protected = PNM._collect_protected_buses(sys)
+    protected = first(PNM._collect_protected_set(sys))
     for line in outaged
         fb, tb = _arc_buses(line)
         @test fb in protected
@@ -79,7 +79,7 @@ end
         _fixed_outage(; monitored = [monitored]),
     )
 
-    protected = PNM._collect_protected_buses(sys)
+    protected = first(PNM._collect_protected_set(sys))
     # Both the outaged branch and its monitored branch contribute their buses.
     for branch in (outaged, monitored)
         fb, tb = _arc_buses(branch)
@@ -99,7 +99,7 @@ end
     # Regression: Transformer3W <: ACTransmission but has no `get_arc`, so the
     # generic ACTransmission path would throw MethodError. It must route to the
     # 3WT-specific method and protect all of the transformer's buses.
-    protected = PNM._collect_protected_buses(sys)
+    protected = first(PNM._collect_protected_set(sys))
     @test !isempty(protected)
     for arc in PSY.get_arc.(PSY.get_circuits(t3w))
         @test PSY.get_number(PSY.get_from(arc)) in protected
@@ -128,13 +128,13 @@ end
     fb, tb = _arc_buses(line)
     planned = _planned_outage()
     PSY.add_supplemental_attribute!(sys, line, planned)
-    protected = PNM._collect_protected_buses(sys)
+    protected = first(PNM._collect_protected_set(sys))
     @test fb ∉ protected
     @test tb ∉ protected
     @test isempty(PNM._contingency_relevant_branches(sys))
 
     PSY.add_supplemental_attribute!(sys, line, _fixed_outage())
-    protected = PNM._collect_protected_buses(sys)
+    protected = first(PNM._collect_protected_set(sys))
     @test fb in protected
     @test tb in protected
     @test line in PNM._contingency_relevant_branches(sys)
@@ -228,6 +228,22 @@ end
     @test mtb in _retained_buses(vmodf)
     arc_lookup = PNM.get_arc_lookup(vmodf)
     @test haskey(arc_lookup, (mfb, mtb)) || haskey(arc_lookup, (mtb, mfb))
+end
+
+@testset "VirtualMODF registers an outage of a zero-impedance branch" begin
+    # Pinned buses no longer stop the zero-impedance merge, so the outaged jumper keeps
+    # its arc only because VirtualMODF keeps the arcs of outaged branches.
+    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    line = PSY.get_component(PSY.Line, sys, "Line3")
+    PSY.set_r!(line, 0.0u"SU")
+    PSY.set_x!(line, 0.0u"SU")
+    outage = PSY.FixedForcedOutage(; outage_status = 1.0)
+    PSY.add_supplemental_attribute!(sys, line, outage)
+    vmodf = VirtualMODF(sys)
+    contingencies = get_registered_contingencies(vmodf)
+    @test haskey(contingencies, IS.get_id(outage))
+    @test length(NetworkModification(contingencies[IS.get_id(outage)]).arc_modifications) ==
+          1
 end
 
 # Minimal capturing logger: keeps every emitted record so the assertion below can be an

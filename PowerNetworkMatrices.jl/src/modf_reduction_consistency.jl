@@ -1,4 +1,4 @@
-# Outage-protection set for VirtualMODF: buses whose loss would make an
+# Outage-protection set for VirtualMODF: buses and arcs whose loss would make an
 # outaged/monitored component non-queryable in the reduced network.
 
 # Add the buses of an outaged or monitored component. The bus rules are the
@@ -36,28 +36,31 @@ function _foreach_monitored_component(f, sys::PSY.System, outage::PSY.Outage)
 end
 
 """
-    _collect_protected_buses(sys) -> Set{Int}
+    _collect_protected_set(sys) -> Tuple{Set{Int}, Set{Tuple{Int, Int}}}
 
-Buses to protect so every `PSY.UnplannedOutage`'s outaged and monitored components
-remain queryable as arcs after reduction. Computed from `sys` alone (no `Ybus`
-needed) so the result can be folded into `irreducible_buses` *before* the base
-`Ybus` (and its auto-applied zero-impedance reduction) is built — otherwise a
-monitored/outaged branch endpoint could be merged away by ZIBR before it is
-known to need protecting. Planned outages are not contingencies and protect nothing.
+Buses and arcs to protect so every `PSY.UnplannedOutage`'s outaged and monitored
+components remain queryable after reduction. The buses follow the `irreducible_buses`
+selector rules; the arcs are those of outaged and monitored AC branches and of each
+available winding of an outaged or monitored three-winding transformer, which the
+zero-impedance merge never collapses. Computed from `sys` alone (no `Ybus` needed) so
+both can be folded into the reduction inputs *before* the base `Ybus` (and its
+auto-applied zero-impedance reduction) is built. Planned outages are not contingencies
+and protect nothing.
 """
-function _collect_protected_buses(sys::PSY.System)
+function _collect_protected_set(sys::PSY.System)
     buses = Set{Int}()
+    arcs = Set{Tuple{Int, Int}}()
     for outage in PSY.get_supplemental_attributes(PSY.UnplannedOutage, sys)
         for component in PSY.get_associated_components(sys, outage)
             _accumulate_protected_buses!(buses, component)
+            _add_component_arcs!(arcs, component)
         end
-        _foreach_monitored_component(
-            c -> _accumulate_protected_buses!(buses, c),
-            sys,
-            outage,
-        )
+        _foreach_monitored_component(sys, outage) do c
+            _accumulate_protected_buses!(buses, c)
+            _add_component_arcs!(arcs, c)
+        end
     end
-    return buses
+    return buses, arcs
 end
 
 """

@@ -149,7 +149,9 @@ are not contingencies and are ignored.
 
 The buses of every outaged component and the components each outage declares
 monitored (`get_monitored_components`) are automatically added to the irreducible
-set before the base `Ybus` is built. `WardReduction.study_buses` define the
+set before the base `Ybus` is built, and the arcs of those that are AC branches
+(each available winding, for a three-winding transformer) are kept: the
+zero-impedance reduction never merges the two ends of such an arc into one bus. `WardReduction.study_buses` define the
 retained network rather than exempting buses, so — when outages are
 auto-registered (`automatically_register_outages`) — they are validated against
 the contingencies and a branch outside the study area is an error, not silently
@@ -190,21 +192,21 @@ function VirtualMODF(
     network_reductions, zero_impedance_reduction =
         _split_zero_impedance_reduction(network_reductions)
 
-    # Outage/monitored buses are auto-protected so contingency branches survive
-    # reduction. Collect them from `sys` before building the base Ybus and fold
-    # them into the irreducible set so the auto-applied zero-impedance reduction
-    # never merges away a monitored/outaged branch endpoint in the first place.
-    # Registering an outage with previously-unseen monitored components after
-    # construction shifts this set and requires rebuilding the MODF.
-    protected_buses = _collect_protected_buses(sys)
+    # Outage/monitored buses and arcs are auto-protected so contingency branches survive
+    # reduction. Collect them from `sys` before building the base Ybus so the
+    # auto-applied zero-impedance reduction never merges a monitored/outaged branch's
+    # ends into one bus. Registering an outage with previously-unseen monitored
+    # components after construction shifts this set and requires rebuilding the MODF.
+    protected_buses, protected_arcs = _collect_protected_set(sys)
     applied_irreducible = union(user_irreducible, protected_buses)
+    applied_kept_arcs = union(_kept_arcs(sys, irreducible_buses), protected_arcs)
 
-    # Build the base Ybus with the combined irreducible set (zero-impedance reduction
-    # auto-applied here honors it); this is the starting point for further reductions.
+    # Build the base Ybus with the combined sets; this is the starting point for
+    # further reductions.
     Ymatrix = _build_ybus(
         sys,
         applied_irreducible,
-        _kept_arcs(sys, irreducible_buses);
+        applied_kept_arcs;
         network_reductions = NetworkReduction[zero_impedance_reduction],
         kwargs...,
     )
