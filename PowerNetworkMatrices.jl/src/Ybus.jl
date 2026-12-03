@@ -400,6 +400,7 @@ function add_branch_entries_to_ybus!(
     nr::NetworkReductionData,
 )
     _warn_if_zero_impedance(br, _minimum_retained_impedance(nr))
+    _warn_if_purely_resistive(br)
     Y11, Y12, Y21, Y22 = ybus_branch_entries(br, nr)
     y11[branch_ix] = Y11
     y12[branch_ix] = Y12
@@ -544,6 +545,7 @@ function _ybus!(
         tb[offset_ix + ix + n_entries] = star_ix
         winding = ThreeWindingTransformerCircuit(br, circuit, i)
         _warn_if_zero_impedance(winding, _minimum_retained_impedance(nr))
+        _warn_if_purely_resistive(winding)
         (Y11, Y12, Y21, Y22) = ybus_branch_entries(winding, nr)
         y11[offset_ix + ix + n_entries] = Y11
         y12[offset_ix + ix + n_entries] = Y12

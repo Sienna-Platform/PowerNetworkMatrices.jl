@@ -79,7 +79,7 @@ susceptance. `units` selects the reactance base, as in the sibling methods — u
 aggregation must sum on a common base.
 
 Throws if the star-leg reactance is zero (susceptance is non-finite). A consumer that needs
-the value the matrices actually use should call `get_effective_series_susceptance` instead.
+the DC value the matrices actually use should call `get_dc_arc_susceptance` instead.
 """
 function get_series_susceptance(
     segment::ThreeWindingTransformerCircuit,
