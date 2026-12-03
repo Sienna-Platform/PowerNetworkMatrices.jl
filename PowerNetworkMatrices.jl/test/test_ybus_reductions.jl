@@ -607,6 +607,23 @@ end
     end
 end
 
+@testset "get_zero_impedance_merge_map maps every merged bus to its group's survivor" begin
+    # Zero-impedance chain 2 -> 3 -> 4 (Line3, Line6): both merged buses map to the one
+    # survivor, not to the next bus along the chain.
+    sys = _zero_lines!(PSB.build_system(PSB.PSITestSystems, "c_sys14"), ("Line3", "Line6"))
+    nrd = get_network_reduction_data(Ybus(sys))
+    survivor = PNM.get_mapped_bus_number(nrd, 4)
+    merge_map = PNM.get_zero_impedance_merge_map(nrd)
+    @test merge_map == Dict(b => survivor for b in (2, 3, 4) if b != survivor)
+
+    # A later reduction leaves the zero-impedance merges as they were.
+    radial = get_network_reduction_data(
+        Ybus(sys; network_reductions = NetworkReduction[RadialReduction()]),
+    )
+    @test PNM.get_zero_impedance_merge_map(radial) == merge_map
+    @test any(b -> !haskey(merge_map, b), keys(PNM.get_reverse_bus_search_map(radial)))
+end
+
 @testset "ZeroImpedanceBranchReduction keeps the stronger bus type" begin
     # Bus 1 is REF, bus 2 is PV. The power flow types a merged bus from its survivor
     # alone, so the merge must keep REF over PV over PQ regardless of arc direction.

@@ -41,6 +41,7 @@ export get_applied_reductions
 export get_irreducible_bus_numbers
 export get_user_kept_arcs
 export get_user_kept_branches
+export get_zero_impedance_merge_map
 export DC_ABA_Matrix_Factorized
 export DC_ABA_Matrix_Unfactorized
 export DC_PTDF_Matrix
