@@ -372,8 +372,8 @@ _ba_entry_susceptance(entry, added::PSY.GenericArcImpedance, nr::NetworkReductio
 """
     get_effective_series_susceptance(segment, nr::NetworkReductionData) -> Float64
 
-Series susceptance of `segment` as the assembled matrices see it: the stored `1/(tap*x)`,
-or the reduction's minimum retained impedance substituted whenever `x == 0`.
+Series susceptance of `segment` from its component data: the stored `1/(tap*x)`, or the
+reduction's minimum retained impedance substituted whenever `x == 0`.
 
 `get_series_susceptance` returns the stored value instead, and throws rather than returning
 a non-finite result.
@@ -386,21 +386,23 @@ get_effective_series_susceptance(segment::PSY.ACTransmission, nr::NetworkReducti
 """
     get_dc_arc_susceptance(segment, nr::NetworkReductionData) -> Float64
 
-DC susceptance of `segment` exactly as `BA_Matrix` uses it for the arc `segment` occupies.
+DC susceptance of `segment` as `BA_Matrix` uses it for the arc `segment` occupies, before any
+[`apply_ybus_modification!`](@ref) scaling.
 
 `segment` is any arc entry: a line, transformer, switch or three-winding winding, a
 `GenericArcImpedance` Ward equivalent, a `BranchesSeries` chain, or a parallel group
 (including one built from a subset of a group's members, which need not be registered in `nr`).
 
   - A symmetric branch takes `1/x` of its Ybus two-port, so an impedance correction applies and
-    a purely resistive branch (`r > 0, x == 0`) gets `0.0`: it has no DC coupling.
+    a purely resistive branch (`x == 0`, nonzero `r`) gets `0.0`: it has no DC coupling.
   - A branch with `r == x == 0` takes `nr`'s minimum retained impedance as its reactance.
   - A phase-shifting transformer takes its component susceptance.
   - A parallel group takes the sum of its members' values; a series chain takes the
     series combination of its segments' component susceptances.
 
-An arc on which a Ward equivalent is filed beside a physical entry holds the sum of the two
-entries' values.
+This returns `segment`'s value only. When `get_added_arc_impedance_map(nr)` holds a Ward
+equivalent beside a physical entry on the same arc, `BA_Matrix` uses the sum of
+`get_dc_arc_susceptance` of the two.
 """
 get_dc_arc_susceptance(segment::PSY.ACTransmission, nr::NetworkReductionData)::Float64 =
     _ba_arc_susceptance(segment, nr)

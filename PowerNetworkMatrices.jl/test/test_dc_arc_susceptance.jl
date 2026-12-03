@@ -1,3 +1,5 @@
+import Logging
+
 function _ba_arc_value(ba::BA_Matrix, nr::PNM.NetworkReductionData, arc::Tuple{Int, Int})
     bus_lookup, arc_lookup = PNM.get_lookup(ba)
     return ba.data[PNM.get_bus_index(arc[1], bus_lookup, nr), arc_lookup[arc]]
@@ -27,11 +29,31 @@ function _check_every_arc(ybus::Ybus)
     return kinds
 end
 
+# `_check_every_arc` where building BA warns that an impedance correction applies in DC.
+function _check_every_arc_warning_correction(ybus::Ybus)
+    return @test_logs (:warn, r"impedance correction") match_mode = :any _check_every_arc(
+        ybus,
+    )
+end
+
 @testset "get_dc_arc_susceptance: lines and transformers match BA" begin
     sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     kinds = _check_every_arc(Ybus(sys))
     @test PSY.Line in kinds
     @test PSY.TwoWindingTransformer in kinds
+end
+
+@testset "get_dc_arc_susceptance: a closed switch matches BA" begin
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    buses = sort!(collect(PSY.get_components(PSY.ACBus, sys)); by = PSY.get_number)
+    _add_node_breaker_branches!(sys, buses, [], [("tie_switch", 1, 14)], Dict())
+    switch = PSY.get_component(PSY.DiscreteControlledACBranch, sys, "tie_switch")
+    arc = _arc_numbers(switch)
+    ybus = Ybus(sys; irreducible_buses = bus_number_selector(collect(arc)))
+    nr = get_network_reduction_data(ybus)
+    kinds = _check_every_arc(ybus)
+    @test PSY.DiscreteControlledACBranch in kinds
+    @test get_dc_arc_susceptance(switch, nr) == _ba_arc_value(BA_Matrix(ybus), nr, arc)
 end
 
 @testset "get_dc_arc_susceptance: a parallel pair matches BA" begin
@@ -78,7 +100,7 @@ end
     sys = build_corrected_transformer_chain_system()
     ybus = Ybus(sys; network_reductions = NetworkReduction[DegreeTwoReduction()])
     nr = get_network_reduction_data(ybus)
-    kinds = _check_every_arc(ybus)
+    kinds = _check_every_arc_warning_correction(ybus)
     @test PNM.BranchesSeries in kinds
     tr = PSY.get_component(PSY.TwoWindingTransformer, sys, "T_2_4")
     @test haskey(PNM.get_direct_branch_map(nr), _arc_numbers(tr))
@@ -104,7 +126,7 @@ end
     )
     ybus = Ybus(sys)
     nr = get_network_reduction_data(ybus)
-    _check_every_arc(ybus)
+    _check_every_arc_warning_correction(ybus)
     b = get_dc_arc_susceptance(tr, nr)
     @test b == _ba_arc_value(BA_Matrix(ybus), nr, _arc_numbers(tr))
     @test b ≈ get_effective_series_susceptance(tr, nr) / 1.5
@@ -118,7 +140,8 @@ end
     nr = get_network_reduction_data(ybus)
     bp = PNM.get_parallel_branch_map(nr)[arc]
     @test any(member -> member isa PNM.ThreeWindingTransformerCircuit, bp)
-    plain = PSB.build_system(PSB.PSITestSystems, "case10_radial_series_reductions")
+    plain =
+        deepcopy(PSB.build_system(PSB.PSITestSystems, "case10_radial_series_reductions"))
     @test PNM.ThreeWindingTransformerCircuit in _check_every_arc(Ybus(plain))
 end
 
@@ -161,6 +184,20 @@ end
     @test iszero(get_dc_arc_susceptance(line, nr))
     @test iszero(_ba_arc_value(BA_Matrix(ybus), nr, _arc_numbers(line)))
     _check_every_arc(ybus)
+end
+
+@testset "get_dc_arc_susceptance: a resistive phase shifter is not warned about and matches BA" begin
+    sys = _c_sys14_for_row_batches()
+    shifter = PSY.get_component(PSY.TwoWindingTransformer, sys, "shifter")
+    PSY.set_x!(PSY.get_circuit(shifter), 0.0u"SU")
+    PSY.set_r!(PSY.get_circuit(shifter), 0.02u"SU")
+    logger = Test.TestLogger(; min_level = Logging.Warn)
+    ybus = Logging.with_logger(() -> Ybus(sys), logger)
+    @test !any(r -> occursin("no DC coupling", r.message), logger.logs)
+    nr = get_network_reduction_data(ybus)
+    _check_every_arc(ybus)
+    @test get_dc_arc_susceptance(shifter, nr) ==
+          _ba_arc_value(BA_Matrix(ybus), nr, _arc_numbers(shifter))
 end
 
 @testset "get_dc_arc_susceptance: a zero-impedance tie between irreducible buses matches BA" begin

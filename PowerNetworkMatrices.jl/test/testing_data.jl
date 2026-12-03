@@ -1607,7 +1607,7 @@ end
 # the pair lossy and unequal in r/x, so the group susceptance is not the sum of 1/x;
 # `x_scale` scales the duplicate's reactance, negative for a series-compensated member.
 function _c_sys14_with_parallel_pair(; r_scale = 1.0, x_scale = 1.0)
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     lines = sort!(collect(PSY.get_components(PSY.Line, sys)); by = PSY.get_name)
     return _add_parallel_line!(sys, lines[1], r_scale; x_scale = x_scale)
 end
@@ -1676,7 +1676,7 @@ end
 # transformer parallel to that winding, so the two share an arc. Returns the system, the 3W
 # transformer, the parallel transformer and the shared arc.
 function _case10_with_transformer_beside_winding(; with_three_winding = true)
-    sys = PSB.build_system(PSB.PSITestSystems, "case10_radial_series_reductions")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "case10_radial_series_reductions"))
     trf = only(PSY.get_components(PSY.ThreeWindingTransformer, sys))
     primary = PSY.get_primary_circuit(trf)
     PSY.set_alpha!(primary, 0.1)

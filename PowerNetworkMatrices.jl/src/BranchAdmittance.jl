@@ -185,15 +185,16 @@ end
 end
 
 @noinline function _warn_purely_resistive(b::PSY.ACTransmission)
-    @warn "Branch $(get_name(b)) has x=0.0 and r>0. On its own arc or in a parallel group it has no DC coupling, so it carries no flow in DC models (PTDF, DCP)."
+    @warn "Branch $(get_name(b)) has x=0.0 and nonzero r. On its own arc or in a parallel group it has no DC coupling, so it carries no flow in DC models (PTDF, DCP)."
     return
 end
 
-# Warns when `br` has `r > 0, x == 0`: its Ybus two-port is purely real, so `BA_Matrix` gives it
-# zero susceptance. A `DegreeTwoReduction` chain reads segments from component reactances and
-# substitutes the minimum retained impedance for such a segment instead.
+# Warns when `br` has `x == 0` and nonzero `r`: its Ybus two-port is purely real, so `BA_Matrix`
+# gives it zero susceptance. A phase-shifting branch is skipped because `BA_Matrix` gives it
+# its component susceptance instead. A `DegreeTwoReduction` chain reads segments from
+# component reactances and substitutes the minimum retained impedance for such a segment.
 @inline function _warn_if_purely_resistive(br::PSY.ACTransmission)
-    _is_purely_resistive(br) && _warn_purely_resistive(br)
+    _is_purely_resistive(br) && !_is_phase_shifting(br) && _warn_purely_resistive(br)
     return
 end
 
