@@ -375,18 +375,35 @@ _ba_entry_susceptance(entry, added::PSY.GenericArcImpedance, nr::NetworkReductio
 Series susceptance of `segment` as the assembled matrices see it: the stored `1/(tap*x)`,
 or the reduction's minimum retained impedance substituted whenever `x == 0`.
 
-This agrees with `Ybus` and `BA_Matrix` for any branch with `x != 0`. `get_series_susceptance`
-returns the stored value instead, and throws rather than returning a non-finite result.
+`get_series_susceptance` returns the stored value instead, and throws rather than returning
+a non-finite result.
 
-A purely resistive branch (`r > 0, x == 0`) is outside that agreement: this accessor still
-substitutes here, but `Ybus`'s `equivalent_branch` substitutes only when both `r` and `x`
-are zero, so such a branch has no DC coupling in `BA_Matrix` (susceptance `0.0`) while this
-returns the substituted value. So is a transformer with an active impedance correction:
-this returns the uncorrected component value, while `BA_Matrix` takes the corrected
-Ybus-derived value for a symmetric arc (`_ba_arc_susceptance`).
+DC models should use [`get_dc_arc_susceptance`](@ref), which matches `BA_Matrix`.
 """
 get_effective_series_susceptance(segment::PSY.ACTransmission, nr::NetworkReductionData) =
     _finite_series_susceptance(segment, nr)
+
+"""
+    get_dc_arc_susceptance(segment, nr::NetworkReductionData) -> Float64
+
+DC susceptance of `segment` exactly as `BA_Matrix` uses it for the arc `segment` occupies.
+
+`segment` is any arc entry: a line, transformer, switch or three-winding winding, a
+`GenericArcImpedance` Ward equivalent, a `BranchesSeries` chain, or a parallel group
+(including one built from a subset of a group's members, which need not be registered in `nr`).
+
+  - A symmetric branch takes `1/x` of its Ybus two-port, so an impedance correction applies and
+    a purely resistive branch (`r > 0, x == 0`) gets `0.0`: it has no DC coupling.
+  - A branch with `r == x == 0` takes `nr`'s minimum retained impedance as its reactance.
+  - A phase-shifting transformer takes its component susceptance.
+  - A parallel group takes the sum of its members' values; a series chain takes the
+    series combination of its segments' component susceptances.
+
+An arc on which a Ward equivalent is filed beside a physical entry holds the sum of the two
+entries' values.
+"""
+get_dc_arc_susceptance(segment::PSY.ACTransmission, nr::NetworkReductionData)::Float64 =
+    _ba_arc_susceptance(segment, nr)
 
 """
     compute_parallel_multiplier(bp::AbstractBranchesParallel, branch, nr) -> Float64

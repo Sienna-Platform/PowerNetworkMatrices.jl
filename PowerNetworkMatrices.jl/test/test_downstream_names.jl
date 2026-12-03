@@ -16,6 +16,7 @@ const POM_PNM_NAMES = Symbol[
     :get_bus_axis,
     :get_bus_reduction_map,
     :get_closed_switches,
+    :get_dc_arc_susceptance,
     :get_component_to_reduction_name_map,
     :get_dist_slack,
     :get_equivalent_emergency_rating,

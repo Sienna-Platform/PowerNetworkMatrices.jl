@@ -51,9 +51,8 @@ end
 @noinline function _throw_non_finite_susceptance(segment::PSY.ACTransmission, b::Float64)
     error(
         "Series susceptance of $(get_name(segment)) is $(b): the branch has x == 0. " *
-        "Ybus assembly substitutes the reduction's minimum retained impedance for such a " *
-        "branch, so a consumer that needs the value the matrices use should call " *
-        "`get_effective_series_susceptance(segment, nr)` instead.",
+        "A consumer that needs the DC value the matrices use should call " *
+        "`get_dc_arc_susceptance(segment, nr)` instead.",
     )
 end
 
@@ -68,7 +67,7 @@ while callers that need the untapped complex admittance should build it directly
 `PSY.get_r`/`PSY.get_x`.
 
 Throws if the branch has `r == x == 0` (susceptance is non-finite). A consumer that needs
-the value the matrices actually use should call `get_effective_series_susceptance` instead.
+the DC value the matrices actually use should call `get_dc_arc_susceptance` instead.
 """
 function get_series_susceptance(b::PSY.ACTransmission, units)
     v = _series_susceptance_raw(b, units)
@@ -162,18 +161,39 @@ end
     return x
 end
 
-_has_zero_impedance(b::PSY.ACTransmission) =
-    iszero(_branch_r(b, u"SU")) && iszero(_branch_x(b, u"SU"))
-_has_zero_impedance(b::PSY.GenericArcImpedance) =
-    iszero(PSY.get_r(b, u"CU")) && iszero(PSY.get_x(b, u"CU"))
-_has_zero_impedance(b::PSY.TwoWindingTransformer) = _has_zero_impedance(PSY.get_circuit(b))
-_has_zero_impedance(w::ThreeWindingTransformerCircuit) = _has_zero_impedance(w.circuit)
-_has_zero_impedance(c::PSY.TransformerCircuit) =
-    iszero(PSY.get_r(c, u"SU")) && iszero(PSY.get_x(c, u"SU"))
+# A branch's stored series `(r, x)` in system base.
+_series_r_x(b::PSY.ACTransmission) = (_branch_r(b, u"SU"), _branch_x(b, u"SU"))
+_series_r_x(b::PSY.GenericArcImpedance) = (PSY.get_r(b, u"CU"), PSY.get_x(b, u"CU"))
+_series_r_x(b::PSY.TwoWindingTransformer) = _series_r_x(PSY.get_circuit(b))
+_series_r_x(w::ThreeWindingTransformerCircuit) = _series_r_x(w.circuit)
+_series_r_x(c::PSY.TransformerCircuit) = (PSY.get_r(c, u"SU"), PSY.get_x(c, u"SU"))
+
+function _has_zero_impedance(b::PSY.ACTransmission)
+    r, x = _series_r_x(b)
+    return iszero(r) && iszero(x)
+end
+
+function _is_purely_resistive(b::PSY.ACTransmission)
+    r, x = _series_r_x(b)
+    return !iszero(r) && iszero(x)
+end
 
 # Warns when `br` has `r == x == 0`, the case `equivalent_branch` substitutes `min_x_eps` for.
 @inline function _warn_if_zero_impedance(br::PSY.ACTransmission, min_x_eps::Float64)
     _has_zero_impedance(br) && _warn_zero_impedance(br, min_x_eps)
+    return
+end
+
+@noinline function _warn_purely_resistive(b::PSY.ACTransmission)
+    @warn "Branch $(get_name(b)) has x=0.0 and r>0. On its own arc or in a parallel group it has no DC coupling, so it carries no flow in DC models (PTDF, DCP)."
+    return
+end
+
+# Warns when `br` has `r > 0, x == 0`: its Ybus two-port is purely real, so `BA_Matrix` gives it
+# zero susceptance. A `DegreeTwoReduction` chain reads segments from component reactances and
+# substitutes the minimum retained impedance for such a segment instead.
+@inline function _warn_if_purely_resistive(br::PSY.ACTransmission)
+    _is_purely_resistive(br) && _warn_purely_resistive(br)
     return
 end
 
