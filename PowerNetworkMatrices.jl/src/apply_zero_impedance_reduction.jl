@@ -115,6 +115,7 @@ function _zero_impedance_merges(
     )
     zero_impedance_arcs = _zero_impedance_arc_keys(nrd, reduction)
     kept_arcs = get_user_kept_arcs(get_reductions(nrd))
+    kept_branches = get_user_kept_branches(get_reductions(nrd))
     guard = _KeptArcGuard(zero_impedance_arcs, kept_arcs)
     for arc_key in zero_impedance_arcs
         from_no = get(nr.reverse_bus_search_map, arc_key[1], arc_key[1])
@@ -127,7 +128,11 @@ function _zero_impedance_merges(
         end
         if _joins_kept_arc(guard, nr, from_no, to_no)
             _log_kept_arc_skip(
-                arc_key, _blocking_kept_arc(guard, nr, from_no, to_no), kept_arcs)
+                arc_key,
+                _blocking_kept_arc(guard, nr, from_no, to_no),
+                _holds_kept_zero_impedance_branch(
+                    _arc_branch(nrd, arc_key), kept_branches, reduction),
+            )
             continue
         elseif _joins_hvdc_terminals(nr, hvdc_terminals, from_no, to_no)
             throw(
@@ -217,7 +222,9 @@ function _find_root!(parent::Dict{Int, Int}, x::Int)
         root = parent[root]
     end
     while x != root
-        x, parent[x] = parent[x], root
+        nxt = parent[x]
+        parent[x] = root
+        x = nxt
     end
     return root
 end
@@ -279,15 +286,52 @@ end
 function _log_kept_arc_skip(
     arc_key::Tuple{Int, Int},
     kept::Tuple{Int, Int},
-    kept_arcs::Set{Tuple{Int, Int}},
+    is_kept_branch::Bool,
 )
-    if arc_key ∈ kept_arcs || reverse(arc_key) ∈ kept_arcs
-        @debug "Zero-impedance arc $arc_key is a kept arc; not merging its ends."
+    if is_kept_branch
+        @debug "Zero-impedance arc $arc_key holds a selected branch; not merging its ends."
     else
         @info "Zero-impedance arc $arc_key is not merged: merging it would join the ends of kept arc $kept." maxlog =
             20
     end
     return
+end
+
+# The branch-map entry on `arc_key`, which ZIBR found in the direct or the parallel map.
+function _arc_branch(nrd::NetworkReductionData, arc_key::Tuple{Int, Int})
+    direct = get_direct_branch_map(nrd)
+    if haskey(direct, arc_key)
+        return direct[arc_key]
+    end
+    return get_parallel_branch_map(nrd)[arc_key]
+end
+
+# True when a selected branch on the arc is itself zero-impedance, so the skip keeps that
+# branch rather than a jumper beside it.
+function _holds_kept_zero_impedance_branch(
+    br::PSY.ACTransmission,
+    kept_branches::Set{Int},
+    reduction::ZeroImpedanceBranchReduction,
+)
+    _is_transformer(br) && return false
+    IS.get_id(br) ∈ kept_branches || return false
+    return _is_zero_impedance_branch(
+        br,
+        get_susceptance_threshold(reduction),
+        get_minimum_retained_impedance(reduction),
+        get_resistance_tolerance(reduction),
+    )
+end
+
+function _holds_kept_zero_impedance_branch(
+    parallel_br::AbstractBranchesParallel,
+    kept_branches::Set{Int},
+    reduction::ZeroImpedanceBranchReduction,
+)
+    return any(
+        _holds_kept_zero_impedance_branch(br, kept_branches, reduction) for
+        br in parallel_br
+    )
 end
 
 # A zero-impedance path between both terminals of a two-terminal HVDC line is invalid

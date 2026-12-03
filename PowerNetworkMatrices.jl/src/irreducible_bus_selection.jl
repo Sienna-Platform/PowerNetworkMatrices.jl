@@ -67,6 +67,25 @@ function _kept_arcs(sys::PSY.System, selector::IS.ComponentSelector)
     return arcs
 end
 
+# ids of the selected AC branches behind the kept arcs. The zero-impedance merge reads
+# them only to tell a selected jumper from a jumper beside a selected branch.
+_add_kept_branch!(::Set{Int}, ::PSY.Component) = nothing
+_add_kept_branch!(ids::Set{Int}, branch::PSY.ACTransmission) =
+    push!(ids, IS.get_id(branch))
+
+"""
+    _kept_branches(sys::PSY.System, selector::IS.ComponentSelector) -> Set{Int}
+
+Return the ids of the available `ACTransmission` components that `selector` selects.
+"""
+function _kept_branches(sys::PSY.System, selector::IS.ComponentSelector)
+    ids = Set{Int}()
+    for component in PSY.get_available_components(selector, sys)
+        _add_kept_branch!(ids, component)
+    end
+    return ids
+end
+
 const _IrreducibleBusRuleComponent =
     Union{PSY.ACBus, PSY.ACTransmission, PSY.TwoTerminalHVDC, PSY.StaticInjection}
 

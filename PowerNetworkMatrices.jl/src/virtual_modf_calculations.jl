@@ -147,18 +147,9 @@ Build a VirtualMODF from a PowerSystems System. Automatically registers all
 `PSY.UnplannedOutage` supplemental attributes found in the system. Planned outages
 are not contingencies and are ignored.
 
-The buses of every outaged component and the components each outage declares
-monitored (`get_monitored_components`) are automatically added to the irreducible
-set before the base `Ybus` is built, and the arcs of those that are AC branches
-(each available winding, for a three-winding transformer) are kept: the
-zero-impedance reduction never merges the two ends of such an arc into one bus. `WardReduction.study_buses` define the
-retained network rather than exempting buses, so — when outages are
-auto-registered (`automatically_register_outages`) — they are validated against
-the contingencies and a branch outside the study area is an error, not silently
-covered. This is mandatory: the
-ABA/Woodbury solve runs on the reduced network, so a branch in a contingency must
-survive every reduction step, including the zero-impedance reduction that is
-auto-applied during `Ybus` construction.
+The buses of every outaged component and the components each outage declares monitored (`get_monitored_components`) are automatically added to the irreducible set before the base `Ybus` is built, and the arcs of those that are AC branches (each available winding, for a three-winding transformer) are kept: the zero-impedance reduction never merges the two ends of such an arc into one bus.
+`WardReduction.study_buses` define the retained network rather than exempting buses, so — when outages are auto-registered (`automatically_register_outages`) — they are validated against the contingencies and a branch outside the study area is an error, not silently covered.
+This is mandatory: the ABA/Woodbury solve runs on the reduced network, so a branch in a contingency must survive every reduction step, including the zero-impedance reduction that is auto-applied during `Ybus` construction.
 
 # Keyword Arguments
 - `linear_solver::String = _default_linear_solver()`: Linear solver for the
@@ -197,16 +188,19 @@ function VirtualMODF(
     # auto-applied zero-impedance reduction never merges a monitored/outaged branch's
     # ends into one bus. Registering an outage with previously-unseen monitored
     # components after construction shifts this set and requires rebuilding the MODF.
-    protected_buses, protected_arcs = _collect_protected_set(sys)
+    protected_buses, protected_arcs, protected_branches = _collect_protected_set(sys)
     applied_irreducible = union(user_irreducible, protected_buses)
     applied_kept_arcs = union(_kept_arcs(sys, irreducible_buses), protected_arcs)
+    applied_kept_branches =
+        union(_kept_branches(sys, irreducible_buses), protected_branches)
 
     # Build the base Ybus with the combined sets; this is the starting point for
     # further reductions.
     Ymatrix = _build_ybus(
         sys,
         applied_irreducible,
-        applied_kept_arcs;
+        applied_kept_arcs,
+        applied_kept_branches;
         network_reductions = NetworkReduction[zero_impedance_reduction],
         kwargs...,
     )

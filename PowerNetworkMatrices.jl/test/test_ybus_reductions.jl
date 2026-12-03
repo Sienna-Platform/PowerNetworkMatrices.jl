@@ -726,7 +726,11 @@ _mapped_arc(nrd, arc::Tuple{Int, Int}) =
 
 @testset "A selected zero-impedance branch keeps its arc" begin
     sys = _zero_lines!(PSB.build_system(PSB.PSITestSystems, "c_sys14"), ("Line3",))
-    ybus = Ybus(sys; irreducible_buses = make_selector(Line, "Line3"))
+    ybus = @test_logs (:debug, r"arc \(2, 3\) holds a selected branch") min_level =
+        Logging.Debug match_mode = :any Ybus(
+        sys;
+        irreducible_buses = make_selector(Line, "Line3"),
+    )
     from_no, to_no = _line_arc(sys, "Line3")
     @test from_no ∈ PNM.get_bus_axis(ybus)
     @test to_no ∈ PNM.get_bus_axis(ybus)
@@ -801,7 +805,9 @@ end
             input_basis = u"CU",
         ),
     )
-    ybus = Ybus(sys; irreducible_buses = make_selector(Line, "Line1"))
+    # The skipped jumper is not the selected line, so the skip is reported at info level.
+    ybus = @test_logs (:info, r"arc \(1, 2\) is not merged.*kept arc \(1, 2\)") match_mode =
+        :any Ybus(sys; irreducible_buses = make_selector(Line, "Line1"))
     @test get_number(from_bus) ∈ PNM.get_bus_axis(ybus)
     @test get_number(to_bus) ∈ PNM.get_bus_axis(ybus)
     @test _has_arc_between(ybus, get_number(from_bus), get_number(to_bus))
@@ -812,7 +818,8 @@ end
     line = get_component(Line, sys, "Line1")
     from_bus, to_bus = get_from(get_arc(line)), get_to(get_arc(line))
     _add_jumper!(sys, to_bus, from_bus)
-    ybus = Ybus(sys; irreducible_buses = make_selector(Line, "Line1"))
+    ybus = @test_logs (:info, r"arc \(2, 1\) is not merged.*kept arc \(1, 2\)") match_mode =
+        :any Ybus(sys; irreducible_buses = make_selector(Line, "Line1"))
     @test get_number(from_bus) ∈ PNM.get_bus_axis(ybus)
     @test get_number(to_bus) ∈ PNM.get_bus_axis(ybus)
     @test _has_arc_between(ybus, get_number(from_bus), get_number(to_bus))

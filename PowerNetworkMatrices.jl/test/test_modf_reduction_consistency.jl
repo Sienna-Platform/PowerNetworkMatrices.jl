@@ -231,15 +231,17 @@ end
 end
 
 @testset "VirtualMODF registers an outage of a zero-impedance branch" begin
-    # Pinned buses no longer stop the zero-impedance merge, so the outaged jumper keeps
-    # its arc only because VirtualMODF keeps the arcs of outaged branches.
+    # VirtualMODF keeps the arc of an outaged branch, so the outaged jumper is not merged
+    # and its outage registers as a change on its own arc.
     sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
     line = PSY.get_component(PSY.Line, sys, "Line3")
     PSY.set_r!(line, 0.0u"SU")
     PSY.set_x!(line, 0.0u"SU")
     outage = PSY.FixedForcedOutage(; outage_status = 1.0)
     PSY.add_supplemental_attribute!(sys, line, outage)
-    vmodf = VirtualMODF(sys)
+    # The skipped arc is the outaged jumper itself, so the skip is reported at debug level.
+    vmodf = @test_logs (:debug, r"arc \(2, 3\) holds a selected branch") min_level =
+        Logging.Debug match_mode = :any VirtualMODF(sys)
     contingencies = get_registered_contingencies(vmodf)
     @test haskey(contingencies, IS.get_id(outage))
     @test length(NetworkModification(contingencies[IS.get_id(outage)]).arc_modifications) ==

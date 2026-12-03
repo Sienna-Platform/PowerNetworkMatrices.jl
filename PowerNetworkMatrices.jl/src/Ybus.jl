@@ -780,17 +780,20 @@ function Ybus(
     return _build_ybus(
         sys,
         get_irreducible_bus_numbers(sys, irreducible_buses),
-        _kept_arcs(sys, irreducible_buses);
+        _kept_arcs(sys, irreducible_buses),
+        _kept_branches(sys, irreducible_buses);
         kwargs...,
     )
 end
 
-# `user_irreducible` holds bus numbers and `user_kept_arcs` holds `(from, to)` bus-number pairs. Internal callers that derive buses (VirtualMODF outage
+# `user_irreducible` holds bus numbers, `user_kept_arcs` holds `(from, to)` bus-number pairs and
+# `user_kept_branches` the ids of the branches behind them. Internal callers that derive buses (VirtualMODF outage
 # protection) enter here; the public constructor takes a `ComponentSelector`.
 function _build_ybus(
     sys::PSY.System,
     user_irreducible::Set{Int},
-    user_kept_arcs::Set{Tuple{Int, Int}};
+    user_kept_arcs::Set{Tuple{Int, Int}},
+    user_kept_branches::Set{Int};
     make_arc_admittance_matrices::Bool = false,
     network_reductions::Vector{NetworkReduction} = NetworkReduction[],
     include_constant_impedance_loads = true,
@@ -807,6 +810,7 @@ function _build_ybus(
         reductions = ReductionContainer(;
             user_irreducible_buses = user_irreducible,
             user_kept_arcs = user_kept_arcs,
+            user_kept_branches = user_kept_branches,
             zero_impedance_reduction = zero_impedance_reduction,
         ),
     )
