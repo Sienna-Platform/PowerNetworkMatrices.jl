@@ -39,6 +39,7 @@ export restore_ybus_modification!
 export compute_ybus_delta
 export get_applied_reductions
 export get_irreducible_bus_numbers
+export get_user_kept_arcs
 export DC_ABA_Matrix_Factorized
 export DC_ABA_Matrix_Unfactorized
 export DC_PTDF_Matrix

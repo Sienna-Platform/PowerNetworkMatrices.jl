@@ -761,7 +761,8 @@ and network reductions while maintaining connectivity analysis.
 - `include_constant_impedance_loads::Bool=true`: Whether to include constant impedance loads as shunt admittances
 - `irreducible_buses::IS.ComponentSelector=IS.make_selector()`: Components whose buses the network
   reductions must keep. See [`get_irreducible_bus_numbers`](@ref) for the buses that each selected
-  component type keeps.
+  component type keeps. A selected AC branch also keeps its arc: the two ends of the arc are
+  never merged.
 
 # Returns
 - `Ybus`: Constructed Y-bus matrix with network topology and electrical parameters
@@ -776,14 +777,20 @@ function Ybus(
     irreducible_buses::IS.ComponentSelector = IS.make_selector(),
     kwargs...,
 )
-    return _build_ybus(sys, get_irreducible_bus_numbers(sys, irreducible_buses); kwargs...)
+    return _build_ybus(
+        sys,
+        get_irreducible_bus_numbers(sys, irreducible_buses),
+        _kept_arcs(sys, irreducible_buses);
+        kwargs...,
+    )
 end
 
-# `user_irreducible` holds bus numbers. Internal callers that derive buses (VirtualMODF outage
+# `user_irreducible` holds bus numbers and `user_kept_arcs` holds `(from, to)` bus-number pairs. Internal callers that derive buses (VirtualMODF outage
 # protection) enter here; the public constructor takes a `ComponentSelector`.
 function _build_ybus(
     sys::PSY.System,
-    user_irreducible::Set{Int};
+    user_irreducible::Set{Int},
+    user_kept_arcs::Set{Tuple{Int, Int}};
     make_arc_admittance_matrices::Bool = false,
     network_reductions::Vector{NetworkReduction} = NetworkReduction[],
     include_constant_impedance_loads = true,
@@ -799,6 +806,7 @@ function _build_ybus(
     nr = NetworkReductionData(;
         reductions = ReductionContainer(;
             user_irreducible_buses = user_irreducible,
+            user_kept_arcs = user_kept_arcs,
             zero_impedance_reduction = zero_impedance_reduction,
         ),
     )

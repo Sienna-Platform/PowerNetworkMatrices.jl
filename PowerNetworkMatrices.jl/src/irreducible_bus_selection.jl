@@ -29,6 +29,44 @@ function _add_available_bus!(buses::Set{Int}, bus::PSY.ACBus)
     return
 end
 
+# Arcs of selected AC branches that a network reduction must not collapse. Components without
+# an arc rule contribute nothing; an arc with an unavailable end bus is skipped.
+_add_component_arcs!(::Set{Tuple{Int, Int}}, ::PSY.Component) = nothing
+
+_add_component_arcs!(arcs::Set{Tuple{Int, Int}}, branch::PSY.ACTransmission) =
+    _add_kept_arc!(arcs, PSY.get_arc(branch))
+
+function _add_component_arcs!(
+    arcs::Set{Tuple{Int, Int}},
+    branch::PSY.ThreeWindingTransformer,
+)
+    for winding in PSY.get_circuits(branch)
+        PSY.get_available(winding) && _add_kept_arc!(arcs, PSY.get_arc(winding))
+    end
+    return
+end
+
+function _add_kept_arc!(arcs::Set{Tuple{Int, Int}}, arc::PSY.Arc)
+    PSY.get_available(PSY.get_from(arc)) || return
+    PSY.get_available(PSY.get_to(arc)) || return
+    push!(arcs, (PSY.get_number(PSY.get_from(arc)), PSY.get_number(PSY.get_to(arc))))
+    return
+end
+
+"""
+    _kept_arcs(sys::PSY.System, selector::IS.ComponentSelector) -> Set{Tuple{Int, Int}}
+
+Return the `(from, to)` bus numbers of the arc of each available `ACTransmission` that
+`selector` selects, and of each available winding of a selected `ThreeWindingTransformer`.
+"""
+function _kept_arcs(sys::PSY.System, selector::IS.ComponentSelector)
+    arcs = Set{Tuple{Int, Int}}()
+    for component in PSY.get_available_components(selector, sys)
+        _add_component_arcs!(arcs, component)
+    end
+    return arcs
+end
+
 const _IrreducibleBusRuleComponent =
     Union{PSY.ACBus, PSY.ACTransmission, PSY.TwoTerminalHVDC, PSY.StaticInjection}
 
@@ -42,7 +80,8 @@ The bus rule for each component type:
 
   - `ACBus`: the bus.
   - `ACTransmission`: the from and to buses of the arc. A `ThreeWindingTransformer` gives the
-    buses of each winding arc.
+    buses of each winding arc. The arc itself is also kept: a reduction never merges its two
+    ends.
   - `TwoTerminalHVDC`: the from and to buses of the arc.
   - `StaticInjection`: the bus of the injector.
 

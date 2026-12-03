@@ -130,3 +130,36 @@ end
     @test_throws TypeError Ybus(sys; irreducible_buses = [8])
     @test_throws TypeError VirtualMODF(sys; irreducible_buses = Set([8]))
 end
+
+_arc_numbers(arc::PSY.Arc) =
+    (PSY.get_number(PSY.get_from(arc)), PSY.get_number(PSY.get_to(arc)))
+
+_kept_arcs_of(ybus::Ybus) =
+    PNM.get_user_kept_arcs(PNM.get_reductions(get_network_reduction_data(ybus)))
+
+@testset "Ybus records the arcs of selected branches" begin
+    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    line = get_component(Line, sys, "Line1")
+    arc = _arc_numbers(get_arc(line))
+    @test _kept_arcs_of(Ybus(sys; irreducible_buses = make_selector(Line, "Line1"))) ==
+          Set([arc])
+    bus_selector = make_selector(ACBus, get_name(get_from(get_arc(line))))
+    @test isempty(_kept_arcs_of(Ybus(sys; irreducible_buses = bus_selector)))
+end
+
+@testset "A selected three-winding transformer keeps every winding arc" begin
+    sys = PSB.build_system(PSB.PSITestSystems, "case10_radial_series_reductions")
+    xfmr = first(get_components(ThreeWindingTransformer, sys))
+    expected = Set(_arc_numbers(PSY.get_arc(c)) for c in PSY.get_circuits(xfmr))
+    @test length(expected) == 3
+    selector = make_selector(ThreeWindingTransformer, get_name(xfmr))
+    @test _kept_arcs_of(Ybus(sys; irreducible_buses = selector)) == expected
+end
+
+@testset "An unavailable selected branch keeps no arc" begin
+    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    line = get_component(Line, sys, "Line1")
+    set_available!(line, false)
+    ybus = Ybus(sys; irreducible_buses = make_selector(Line, "Line1"))
+    @test isempty(_kept_arcs_of(ybus))
+end

@@ -203,7 +203,8 @@ function VirtualMODF(
     # auto-applied here honors it); this is the starting point for further reductions.
     Ymatrix = _build_ybus(
         sys,
-        applied_irreducible;
+        applied_irreducible,
+        _kept_arcs(sys, irreducible_buses);
         network_reductions = NetworkReduction[zero_impedance_reduction],
         kwargs...,
     )
