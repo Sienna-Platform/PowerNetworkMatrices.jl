@@ -88,7 +88,7 @@ end
     @test occursin("step 2", message)
     @test occursin("contingency $id", message)
     k = get_topology_index(ts, 2)
-    @test_throws ArgumentError PNM._post_contingency_modification(ts, k, [line3])
+    @test_throws ArgumentError PNM._post_contingency_modification(ts, k, PSY.Component[])
 end
 
 @testset "steps on one topology share one network" begin
@@ -784,6 +784,12 @@ end
 const _FACTORS_ONLY_ENTRY_POINTS =
     ("worker apply_woodbury_correction", "VirtualPTDF apply_woodbury_correction")
 
+# `row` divided and multiplied by the arc susceptance `b`, or the zero row when `b` is zero.
+function _rescaled_row(row, b)
+    iszero(b) && return zeros(length(row))
+    return (row ./ b) .* b
+end
+
 @testset "every base-topology entry point returns the row function's rows" begin
     rts = _add_shunt!(PSB.build_system(PSB.PSITestSystems, "test_RTS_GMLC_sys"))
     lines = sort!([PSY.get_name(l) for l in PSY.get_components(PSY.Line, rts)])
@@ -840,12 +846,7 @@ const _FACTORS_ONLY_ENTRY_POINTS =
         lookup = PNM.get_arc_lookup(vptdf)
         arc_sus = core.arc_susceptances
         base_rows = Dict(a => get_ptdf_row(VirtualMODF(core, sys), a) for a in arcs)
-        scaled = Dict(
-            a => begin
-                b = arc_sus[lookup[a]]
-                iszero(b) ? zeros(length(base_rows[a])) : (base_rows[a] ./ b) .* b
-            end for a in arcs
-        )
+        scaled = Dict(a => _rescaled_row(base_rows[a], arc_sus[lookup[a]]) for a in arcs)
         @test any(a -> !_bitwise_equal(scaled[a], base_rows[a]), arcs)
         mismatches = Tuple{String, String, Tuple{Int, Int}}[]
         for (label, net) in networks
@@ -854,8 +855,10 @@ const _FACTORS_ONLY_ENTRY_POINTS =
             on_base = net.tier2 == PNM._BASE_NETWORK
             @test all(row -> all(isfinite, row), values(expected))
             for (name, by_arc) in rows, a in arcs
-                want =
-                    on_base && name in _FACTORS_ONLY_ENTRY_POINTS ? scaled[a] : expected[a]
+                want = expected[a]
+                if on_base && name in _FACTORS_ONLY_ENTRY_POINTS
+                    want = scaled[a]
+                end
                 _bitwise_equal(by_arc[a], want) || push!(mismatches, (label, name, a))
             end
             if on_base

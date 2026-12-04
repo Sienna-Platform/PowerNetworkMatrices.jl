@@ -758,7 +758,7 @@ end
     @test all(_bitwise_equal.(index_rows, [fresh[arc, mod] for mod in mods]))
 end
 
-@testset "Rows on several modifications leave no row cache when a solve throws" begin
+@testset "A solve that throws leaves no row cache" begin
     sys = _c_sys14()
     line13 = PSY.get_component(PSY.Line, sys, "Line13")
     PSY.set_x!(line13, 0.0 * u"CU")
@@ -773,6 +773,18 @@ end
         [good, bad],
     )
     @test !haskey(PNM.get_row_caches(vmodf), good)
+    @test !haskey(PNM.get_row_caches(vmodf), bad)
+    @test_throws r"zero DC susceptance" vmodf[(1, 2), bad]
+    @test !haskey(PNM.get_row_caches(vmodf), bad)
+    worker = PNM.worker_core(vmodf)
+    @test_throws r"zero DC susceptance" PNM.get_post_modification_ptdf_row(
+        vmodf,
+        (1, 2),
+        bad,
+        worker,
+    )
+    @test !haskey(PNM.get_row_caches(vmodf), bad)
+    @test_throws r"zero DC susceptance" populate_cache(vmodf, [bad]; monitored = [(1, 2)])
     @test !haskey(PNM.get_row_caches(vmodf), bad)
 end
 

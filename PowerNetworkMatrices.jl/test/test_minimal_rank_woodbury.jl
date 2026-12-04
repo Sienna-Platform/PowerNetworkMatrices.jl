@@ -439,14 +439,20 @@ end
         builder = _node_breaker_corridor, islands = islands) < 1e-10
 end
 
-# The arc-form factors of the tier-2 change `change` on the topology whose factors are
-# `topology_wf`, the fallback `_tier2_factors` takes for a singular node-pair basis.
-function _tier2_arc_form_factors(column, core, topology_wf, change, arc_out, labels,
-    reference_labels)
-    basis = PMC._arc_form_basis(core, change)
-    return PMC._woodbury_factors_from_Z(PMC._tier2_columns(column, topology_wf, basis, change),
-        basis, core.BA, core.arc_susceptance_signs, core.arc_susceptances, change, arc_out;
-        post_labels = labels, reference_labels)
+# `column` with the base solve of the rank-one node-pair `basis` shifted so that the node-pair
+# update of `change` on the topology whose factors are `topology_wf` has `S = I + D K` exactly
+# singular. Every other pair is solved as by `column`.
+function _singular_node_pair_column(column, topology_wf, basis, change)
+    @test length(basis) == 1
+    p, q, scale = basis.p[1], basis.q[1], basis.scale[1]
+    Z = PMC._tier2_columns(column, topology_wf, basis, change)
+    K = scale * (Z[p, 1] - Z[q, 1])
+    shifted = copy(column(p, q))
+    shifted[min(p, q)] += (-inv(basis.D[1, 1]) - K) / scale^2
+    return function (i, j)
+        minmax(i, j) == minmax(p, q) && return shifted
+        return column(i, j)
+    end
 end
 
 @testset "a singular S on a topology falls back to the tier-2 arc-form factors" begin
@@ -458,26 +464,18 @@ end
     topology_wf = PNM._get_woodbury_factors(vmodf, net.topology)
     change = PNM._arc_modification_vector(net.tier2)
     post = PNM._arc_modification_vector(net.post_contingency)
-    labels, reference_labels, live_post =
-        PMC._post_islands(core, post, PNM._post_contingency_bus_labels)
+    _, _, live_post = PMC._post_islands(core, post, PNM._post_contingency_bus_labels)
     live_start = PMC._live_buses(topology_wf.bus_island_labels,
         PNM.get_ref_bus_position(core), size(core.BA, 1))
     basis = PMC._woodbury_basis(core, PNM._arc_modification_vector(net.topology),
         live_start, change, live_post)
     @test !basis.arc_form
-    column = _tier2_column(vmodf)
-    Z = PMC._tier2_columns(column, topology_wf, basis, change)
-    arc_out = Bool[PMC._opens_every_member_at(core, post, m.arc_index) for m in change]
-    fallback_calls = Ref(0)
-    fallback = function ()
-        fallback_calls[] += 1
-        return _tier2_arc_form_factors(column, core, topology_wf, change, arc_out, labels,
-            reference_labels)
-    end
-    wf = PMC._woodbury_factors_from_basis(Z, _singular_basis(basis, Z), core.BA,
-        core.arc_susceptance_signs, core.arc_susceptances, change, arc_out, labels,
-        reference_labels, fallback)
-    @test fallback_calls[] == 1
+    # The arc-form fallback solves the changed arcs' own pairs, which the shift leaves alone.
+    pair = minmax(basis.p[1], basis.q[1])
+    @test all(m -> minmax(PMC._arc_ends(core, m.arc_index)...) != pair, change)
+    column = _singular_node_pair_column(_tier2_column(vmodf), topology_wf, basis, change)
+    wf = PMC._tier2_factors(column, core, topology_wf, net.topology, net.tier2,
+        net.post_contingency)
     @test wf.basis.arc_form
     PNM.get_tier2_factor_cache(vmodf)[net] = wf
     arcs = PNM.get_arc_axis(vmodf)
@@ -490,15 +488,13 @@ end
 
     # A modification that leaves its arc unchanged gets no column and no factor entry.
     l24 = PNM.get_arc_lookup(vmodf)[_arc_numbers(_transmission(sys, "L24"))]
-    padded = [change[1]; PNM.ArcModification(l24, 0.0); change[2:end]]
-    padded_out = [arc_out[1]; false; arc_out[2:end]]
-    padded_Z = PMC._tier2_columns(column, topology_wf, PMC._arc_form_basis(core, padded),
-        padded)
-    arc_Z =
-        PMC._tier2_columns(column, topology_wf, PMC._arc_form_basis(core, change), change)
-    @test padded_Z == arc_Z
-    padded_wf = _tier2_arc_form_factors(column, core, topology_wf, padded, padded_out,
-        labels, reference_labels)
+    padded = NetworkModification(net.tier2.label,
+        [change[1]; PNM.ArcModification(l24, 0.0); change[2:end]],
+        PNM.ShuntModification[], net.tier2.is_islanding)
+    @test length(padded.arc_modifications) == length(change) + 1
+    padded_wf = PMC._tier2_factors(column, core, topology_wf, net.topology, padded,
+        net.post_contingency)
+    @test padded_wf.basis.arc_form
     @test _bitwise_equal(padded_wf.Z, wf.Z) && _bitwise_equal(padded_wf.W_inv, wf.W_inv)
     @test padded_wf.arc_indices == wf.arc_indices
 end

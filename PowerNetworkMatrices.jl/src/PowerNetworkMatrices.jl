@@ -323,6 +323,7 @@ import PowerMatricesCore:
     get_max_column_cache_bytes,
     _tier1_factors!,
     _modification_row_plan,
+    _has_cached_row,
     _network_row_cache,
     _post_contingency_ptdf_rows!,
     cache_statistics,

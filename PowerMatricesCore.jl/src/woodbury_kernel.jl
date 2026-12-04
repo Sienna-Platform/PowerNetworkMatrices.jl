@@ -789,7 +789,9 @@ function _tier2_columns(
         z = view(Z, :, j)
         # `column(p, q)` solves for the ordered pair, so it is negated when `p > q`.
         oriented_scale = scale
-        p > q && (oriented_scale = -scale)
+        if p > q
+            oriented_scale = -scale
+        end
         z .= oriented_scale .* column(p, q)
         _pair_Z!(zm_Z, p, q, scale, topology_wf.Z)
         LinearAlgebra.mul!(coeff, topology_wf.W_inv, zm_Z)

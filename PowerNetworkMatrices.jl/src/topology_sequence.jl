@@ -469,11 +469,10 @@ function _remaining_contingency_components(ts::TopologySequence, k::Int, ctg_com
     return PSY.Component[c for c in ctg_components if !(c in already_out)]
 end
 
-# The modification that takes the base network to topology `k` with the contingency's
-# remaining components also out, both resolved together. Throws when every component of the
-# contingency is already out on `k`.
-function _post_contingency_modification(ts::TopologySequence, k::Int, ctg_components)
-    remaining = _remaining_contingency_components(ts, k, ctg_components)
+# The modification that takes the base network to topology `k` with `remaining`, the
+# contingency's components still in service on `k`, also out, both resolved together. Throws
+# when `remaining` is empty.
+function _post_contingency_modification(ts::TopologySequence, k::Int, remaining)
     isempty(remaining) && throw(
         ArgumentError(
             "Every component of the contingency is already out on topology $k, so it has \
@@ -513,16 +512,17 @@ the system. Callers that need the networks of many steps loop over the distinct 
 as [`get_topology_index`](@ref) numbers them, and reuse each network for every step on it.
 """
 function get_post_contingency_network(ts::TopologySequence, t::Int, contingency_id::Int)
-    has_post_contingency_network(ts, t, contingency_id) || throw(
+    k = get_topology_index(ts, t)
+    components = _contingency_components(ts, contingency_id)
+    remaining = _remaining_contingency_components(ts, k, components)
+    isempty(remaining) && throw(
         ArgumentError(
             "The contingency $contingency_id has no post-contingency network at step \
             $t: every component of it is already out. Check \
             has_post_contingency_network first.",
         ),
     )
-    k = get_topology_index(ts, t)
-    post =
-        _post_contingency_modification(ts, k, _contingency_components(ts, contingency_id))
+    post = _post_contingency_modification(ts, k, remaining)
     # A modification keeps entries that change nothing, which deriving a tier-2 modification
     # drops; taking `post` unchanged on a topology equal to the base network, such as one
     # that removes only generators, keeps the network equal to the registered contingency's.

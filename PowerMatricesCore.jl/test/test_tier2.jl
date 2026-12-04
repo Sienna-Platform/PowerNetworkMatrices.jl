@@ -3,9 +3,15 @@ const _Z32 = zero(ComplexF32)
 # The five-bus network after the arcs `out` open, as a modification from the base network.
 _five_bus_modification(label, out) = PMC.NetworkModification(label, _five_bus_outage(out))
 
+# The topology that opens the arcs `k`; the base network when `k` is empty.
+function _five_bus_topology(k)
+    isempty(k) && return PMC._BASE_NETWORK
+    return _five_bus_modification("K", k)
+end
+
 # The network after `c` on the topology that opens `k`, with its tier-2 modification derived.
 function _five_bus_network(k, c, id = 1)
-    topology = isempty(k) ? PMC._BASE_NETWORK : _five_bus_modification("K", k)
+    topology = _five_bus_topology(k)
     post = _five_bus_modification("K ∪ c", union(k, c))
     return PMC.PostContingencyNetwork(
         PMC._Tier2Derived(),
@@ -81,6 +87,26 @@ end
     )
     @test [(m.arc_index, m.delta_b, m.opened) for m in merged if !PMC._is_zero_change(m)] ==
           [(m.arc_index, m.delta_b, m.opened) for m in post.arc_modifications]
+end
+
+@testset "a tier-2 modification holds no negative zeros" begin
+    topology = PMC.NetworkModification(
+        "K",
+        [PMC.ArcModification(3, -1.0, 0.0, _Z32, _Z32, _Z32, _Z32, 1)],
+        [PMC.ShuntModification(4, ComplexF32(0.5))],
+        false,
+    )
+    tier2 = PMC._tier2_modification(PMC._BASE_NETWORK, topology)
+    reopened = only(tier2.arc_modifications)
+    @test reopened.delta_b == 1.0
+    @test reopened.delta_shift_injection === 0.0
+    @test all(
+        y -> y === _Z32,
+        (reopened.delta_y11, reopened.delta_y12,
+            reopened.delta_y21, reopened.delta_y22),
+    )
+    @test only(tier2.shunt_modifications).delta_y === ComplexF32(-0.5)
+    @test reopened == PMC.ArcModification(3, 1.0, 0.0, _Z32, _Z32, _Z32, _Z32, -1)
 end
 
 @testset "post-contingency networks key by topology and tier-2 modification" begin

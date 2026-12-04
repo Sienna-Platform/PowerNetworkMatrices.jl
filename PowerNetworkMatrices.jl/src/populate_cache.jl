@@ -312,12 +312,11 @@ function populate_cache(vmodf::VirtualMODF, contingencies; monitored)
                 _woodbury_factors_from_base(core, base_full, arc_mods[k], n_bus)
             end
         end
-        caches = [get!(() -> _new_modf_row_cache(vmodf), row_caches, mod) for mod in mods]
         for m in mon_idx
             pending = Int[]
-            for (k, rc) in enumerate(caches)
-                if haskey(rc, m)
-                    pin_row!(rc, m)
+            for (k, mod) in enumerate(mods)
+                if _has_cached_row(row_caches, mod, m)
+                    pin_row!(row_caches[mod], m)
                 else
                     push!(pending, k)
                 end
@@ -329,8 +328,10 @@ function populate_cache(vmodf::VirtualMODF, contingencies; monitored)
             # base_full[m] is read for no other monitored arc, so its rows may take it.
             z_base = base_full[m] ./ arc_sus[m]
             rows = _evaluate_row_plans(core, m, plans, base_full[m], z_base)
+            # Row caches are created once their rows exist, so a solve that throws leaves none.
             for (k, row) in zip(pending, rows)
-                set_persistent_row!(caches[k], m, apply_cutoff(cutoff, row))
+                rc = get!(() -> _new_modf_row_cache(vmodf), row_caches, mods[k])
+                set_persistent_row!(rc, m, apply_cutoff(cutoff, row))
             end
         end
     end

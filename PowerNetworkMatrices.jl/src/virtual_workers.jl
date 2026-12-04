@@ -66,14 +66,6 @@ function get_ptdf_row(
     end
 end
 
-# The modification of `contingency` and its row cache, created on first use. Caller holds the
-# core's `solver_lock`, which guards every VirtualMODF dictionary.
-function _modf_row_cache!(vmodf::VirtualMODF, contingency)
-    mod = _resolve_modification(vmodf, contingency)
-    rc = get!(() -> _new_modf_row_cache(vmodf), get_row_caches(vmodf), mod)
-    return mod, rc
-end
-
 """
     get_woodbury_factors(vmodf::VirtualMODF, contingency, solver::VirtualFactorCore) -> WoodburyFactors
 
@@ -116,17 +108,20 @@ function get_post_modification_ptdf_row(
     core = get_core(vmodf)
     _check_worker_core(core, solver)
     m = _resolve_monitored_index(vmodf, monitored)
+    row_caches = get_row_caches(vmodf)
+    # The core's `solver_lock` guards every VirtualMODF dictionary.
     mod = @lock core.solver_lock begin
-        resolved, rc = _modf_row_cache!(vmodf, contingency)
-        haskey(rc, m) && return copy(rc[m])
+        resolved = _resolve_modification(vmodf, contingency)
+        _has_cached_row(row_caches, resolved, m) && return copy(row_caches[resolved][m])
         resolved
     end
     # The base network needs no correction, so it has no factors.
     wf = mod == _BASE_NETWORK ? nothing : get_woodbury_factors(vmodf, mod, solver)
     plan = _base_topology_row_plan(solver, m, _arc_modification_vector(mod), wf)
     stored = apply_cutoff(get_cutoff(core), only(_rows_from_plans(solver, m, (plan,))))
+    # The row cache is created once the row exists, so a solve that throws leaves none.
     @lock core.solver_lock begin
-        _, rc = _modf_row_cache!(vmodf, mod)
+        rc = get!(() -> _new_modf_row_cache(vmodf), row_caches, mod)
         haskey(rc, m) && return copy(rc[m])
         rc[m] = stored
     end

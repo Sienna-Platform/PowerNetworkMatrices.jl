@@ -121,18 +121,22 @@ function _tier2_modification(post::NetworkModification, topology::NetworkModific
     return NetworkModification(post.label, arc_mods, shunt_mods, post.is_islanding)
 end
 
+# Adding zero turns a negated `0.0` into `0.0`, not `-0.0`: the default `==` and `hash` of a
+# modification tell signed zeros apart, so a `-0.0` would split tier-2 cache keys.
+_negated_value(x) = -x + zero(x)
+
 _negated(m::ArcModification) = ArcModification(
     m.arc_index,
-    -m.delta_b,
-    -m.delta_shift_injection,
-    -m.delta_y11,
-    -m.delta_y12,
-    -m.delta_y21,
-    -m.delta_y22,
+    _negated_value(m.delta_b),
+    _negated_value(m.delta_shift_injection),
+    _negated_value(m.delta_y11),
+    _negated_value(m.delta_y12),
+    _negated_value(m.delta_y21),
+    _negated_value(m.delta_y22),
     -m.opened,
 )
 
-_negated(m::ShuntModification) = ShuntModification(m.bus_index, -m.delta_y)
+_negated(m::ShuntModification) = ShuntModification(m.bus_index, _negated_value(m.delta_y))
 
 function _is_zero_change(m::ArcModification)
     return iszero(m.delta_b) && iszero(m.delta_shift_injection) && iszero(m.delta_y11) &&
