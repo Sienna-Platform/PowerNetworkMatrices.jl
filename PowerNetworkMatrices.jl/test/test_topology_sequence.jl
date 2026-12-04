@@ -1054,6 +1054,45 @@ end
     end
 end
 
+@testset "Post-contingency is_arc_out throws on an unknown arc and agrees on both orientations" begin
+    sys = _c_sys14_for_row_batches()
+    line3 = PSY.get_component(PSY.Line, sys, "Line3")
+    outage = PSY.FixedForcedOutage(; outage_status = 1.0)
+    PSY.add_supplemental_attribute!(sys, line3, outage)
+    vmodf = VirtualMODF(VirtualPTDF(sys), sys)
+    ts = _row_batch_schedule(sys, vmodf)
+    nr = get_network_reduction_data(vmodf)
+    arc3 = _arc_numbers(line3)
+    @test PNM.get_direct_branch_map(nr)[arc3] === line3
+    unknown = (9999, 10000)
+    for t in 1:7
+        net = get_post_contingency_network(ts, t, IS.get_id(outage))
+        err = @test_throws ArgumentError is_arc_out(vmodf, net, unknown)
+        @test occursin(string(unknown), sprint(showerror, err.value))
+        @test is_arc_out(vmodf, net, arc3)
+        @test is_arc_out(vmodf, net, reverse(arc3))
+        for arc in _one_way_arcs(vmodf)
+            @test is_arc_out(vmodf, net, reverse(arc)) == is_arc_out(vmodf, net, arc)
+        end
+    end
+end
+
+@testset "Post-contingency is_arc_out agrees on both orientations of an added arc" begin
+    sys = _c_sys14()
+    reductions = NetworkReduction[WardReduction([1, 2, 3, 4, 5, 6])]
+    nr = get_network_reduction_data(VirtualPTDF(sys; network_reductions = reductions))
+    line = PNM.get_direct_branch_map(nr)[(4, 5)]
+    outage = PSY.FixedForcedOutage(; outage_status = 1.0)
+    PSY.add_supplemental_attribute!(sys, line, outage)
+    vmodf = VirtualMODF(VirtualPTDF(sys; network_reductions = reductions), sys)
+    @test haskey(PNM.get_added_arc_impedance_map(get_network_reduction_data(vmodf)), (4, 6))
+    ts = TopologySequence(vmodf, sys, [Set{PSY.Component}()])
+    net = get_post_contingency_network(ts, 1, IS.get_id(outage))
+    @test is_arc_out(vmodf, net, (4, 5))
+    @test !is_arc_out(vmodf, net, (4, 6))
+    @test !is_arc_out(vmodf, net, (6, 4))
+end
+
 # c_sys14 with a purely resistive line beside Trans4 (7-8), Trans4 the only other branch to
 # bus 8. Returns the system, Trans4 and the resistive line.
 function _c_sys14_with_resistive_line_beside_trans4()

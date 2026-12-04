@@ -219,14 +219,14 @@ is_arc_out(ts::TopologySequence, arc::Tuple{Int, Int}, t::Int) =
 """
     is_arc_out(vmodf::VirtualMODF, net::PostContingencyNetwork, arc::Tuple{Int, Int}) -> Bool
 
-Whether `arc` carries no flow on the post-contingency network `net`: every parallel member
-is out on its topology or removed by the contingency. A query on the reverse of a series or
-parallel arc resolves to the arc's stored key. Each call resolves the network's out arcs
-anew.
+Whether every member of `arc` is out on the post-contingency network `net`, out on its
+topology or removed by the contingency. A query on the reverse of a stored arc, an added
+arc's included, resolves to the stored key. Throws an `ArgumentError` when no reduction map
+holds `arc` or its reverse. Each call resolves the network's out arcs anew.
 """
 function is_arc_out(vmodf::VirtualMODF, net::PostContingencyNetwork, arc::Tuple{Int, Int})
-    found, key, _ = _probe_arc_entry(get_network_reduction_data(vmodf), arc)
-    return found && key in _fully_out_arcs(vmodf, net.post_contingency)
+    key, _ = _resolve_arc_entry(get_network_reduction_data(vmodf), arc)
+    return key in _fully_out_arcs(vmodf, net.post_contingency)
 end
 
 # `key` is a stored key, as `_resolve_arc_entry` returns it.
