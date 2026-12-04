@@ -100,6 +100,7 @@ Exports live only in the main module file.
     A branch selected through `irreducible_buses` keeps its arc: its two ends never merge into one bus, and its merged ends are irreducible.
     `ReductionContainer` stores the kept arcs (`get_user_kept_arcs`) and the selected branch ids (`user_kept_branches`).
     A merge blocked by a kept arc is logged at debug when the skipped zero-impedance branch is itself selected, and at info naming both arcs otherwise.
+    The two terminals of a two-terminal HVDC line are never merged either: the jumper that would join them keeps its arc, logged at info naming the HVDC line.
     `VirtualMODF(sys)` keeps the arcs of outaged and monitored branches.
   - **Susceptance vs admittance islands:** branches with r>0, x=0 have b=0 and vanish from BA — the susceptance graph fragments more than the admittance graph → singular ABA.
     Zero-impedance reduction must resolve *both* endpoints to union-find roots before merging.

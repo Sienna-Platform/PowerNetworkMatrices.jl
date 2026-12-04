@@ -304,10 +304,7 @@ end
     @test length(PNM.get_bus_axis(ybus)) == 14 - 2
 end
 
-@testset "ZeroImpedanceBranchReduction: zero-impedance path parallel to HVDC errors" begin
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
-    _set_zero_impedance!(get_component(Line, sys, "Line3"))  # bus 2 → 3
-    _set_zero_impedance!(get_component(Line, sys, "Line6"))  # bus 3 → 4
+function _add_hvdc_4_2!(sys::System)
     hvdc = TwoTerminalGenericHVDCLine(; input_basis = u"CU",
         name = "HVDC_4_2",
         available = true,
@@ -321,8 +318,42 @@ end
         reactive_power_limits_to = (min = -100.0, max = 100.0),
     )
     add_component!(sys, hvdc)
+    return
+end
 
-    @test_throws IS.DataFormatError Ybus(sys)
+@testset "ZeroImpedanceBranchReduction: zero-impedance line parallel to HVDC keeps both terminals" begin
+    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    _set_zero_impedance!(get_component(Line, sys, "Line4"))  # bus 2 → 4
+    _add_hvdc_4_2!(sys)
+
+    ybus =
+        @test_logs (:info, r"arc \(2, 4\) is not merged.*HVDC_4_2 \(buses 4 and 2\)") match_mode =
+            :any Ybus(sys)
+    nrd = get_network_reduction_data(ybus)
+    @test PNM.get_mapped_bus_number(nrd, 2) != PNM.get_mapped_bus_number(nrd, 4)
+    @test 2 ∈ PNM.get_bus_axis(ybus)
+    @test 4 ∈ PNM.get_bus_axis(ybus)
+    @test (2, 4) ∉ PNM.get_removed_arcs(nrd)
+end
+
+@testset "ZeroImpedanceBranchReduction: zero-impedance ring around HVDC keeps both terminals" begin
+    # Line3 (2-3) and Line6 (3-4) form a zero-impedance path between the HVDC terminals
+    # 4 and 2: one of them merges, the other keeps its arc.
+    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    _set_zero_impedance!(get_component(Line, sys, "Line3"))  # bus 2 → 3
+    _set_zero_impedance!(get_component(Line, sys, "Line6"))  # bus 3 → 4
+    _add_hvdc_4_2!(sys)
+
+    ybus = @test_logs (:info, r"is not merged.*HVDC_4_2") match_mode = :any Ybus(sys)
+    nrd = get_network_reduction_data(ybus)
+    @test PNM.get_mapped_bus_number(nrd, 2) != PNM.get_mapped_bus_number(nrd, 4)
+    merged = count(
+        arc ->
+            PNM.get_mapped_bus_number(nrd, arc[1]) ==
+            PNM.get_mapped_bus_number(nrd, arc[2]),
+        ((2, 3), (3, 4)),
+    )
+    @test merged == 1
 end
 
 @testset "ZeroImpedanceBranchReduction: transformer arcs are excluded" begin
