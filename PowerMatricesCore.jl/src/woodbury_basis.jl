@@ -115,12 +115,11 @@ function _start_live_change(
 end
 
 """
-    _woodbury_basis(core, start, start_labels, change, post_labels) -> WoodburyBasis
+    _woodbury_basis(core, start, live_start, change, live_post) -> WoodburyBasis
 
 Minimal-rank Woodbury basis of `change` applied to the starting network, which `start` takes
-the base network to. `start_labels` and `post_labels` are the island labels of the starting
-and post-change networks (`Int[]` when every bus is live); a bus is live when its island holds
-a reference bus.
+the base network to. `live_start` and `live_post` mark the buses live on the starting and
+post-change networks (see `_live_buses`); a bus is live when its island holds a reference bus.
 
 The changed subgraph holds each changed arc between buses live after the change, weighted by
 the signed susceptance it loses, and each in-service starting arc with an end that the change
@@ -136,16 +135,13 @@ Throws an `ArgumentError` when a bus dead on the starting network is live after 
 function _woodbury_basis(
     core::FactorCore,
     start::Vector{ArcModification},
-    start_labels::Vector{Int},
+    live_start::Vector{Bool},
     change::Vector{ArcModification},
-    post_labels::Vector{Int},
+    live_post::Vector{Bool},
 )::WoodburyBasis
     BA = core.BA
     signs = core.arc_susceptance_signs
     n_bus = size(BA, 1)
-    ref_positions = _ref_bus_positions(core)
-    live_start = _live_buses(start_labels, ref_positions, n_bus)
-    live_post = _live_buses(post_labels, ref_positions, n_bus)
     revived = findfirst(i -> live_post[i] && !live_start[i], 1:n_bus)
     isnothing(revived) || throw(
         ArgumentError(

@@ -268,6 +268,8 @@ The columns of `U` are those of `basis`; their number `r` is the rank of the upd
 - `bus_island_labels::Vector{Int}`: Post-contingency connected-component label per
   bus position, used to force entries of buses disconnected from the monitored arc
   to exactly zero. Empty unless `is_islanding`.
+- `reference_labels::Vector{Int}`: The labels in `bus_island_labels` of the islands holding a
+  reference bus. Empty unless `is_islanding`.
 - `basis::WoodburyBasis`: The columns of `U` and the matrix `D`
 """
 struct WoodburyFactors
@@ -278,5 +280,6 @@ struct WoodburyFactors
     arc_out::Vector{Bool}
     is_islanding::Bool
     bus_island_labels::Vector{Int}
+    reference_labels::Vector{Int}
     basis::WoodburyBasis
 end

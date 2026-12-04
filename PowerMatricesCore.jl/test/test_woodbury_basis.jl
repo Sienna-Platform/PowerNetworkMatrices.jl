@@ -91,7 +91,8 @@ const _FIVE_BUS_CASES = [
         mods = _five_bus_outage(out)
         labels = PMC._post_contingency_bus_labels(core.BA, core.arc_susceptances, mods,
             n_bus)
-        basis = PMC._woodbury_basis(core, PMC.ArcModification[], Int[], mods, labels)
+        basis = PMC._woodbury_basis(core, PMC.ArcModification[], fill(true, n_bus), mods,
+            PMC._live_buses(labels, [1], n_bus))
         @test length(basis) == rank
         @test basis.arc_form == arc_form
         @test findall(PMC._live_buses(labels, [1], n_bus)) == live
@@ -139,12 +140,25 @@ end
             PMC._woodbury_factors_from_Z(
                 PMC._base_woodbury_columns(core, K, w, length(t), mods),
                 PMC._arc_form_basis(core, mods), core.BA, core.arc_susceptance_signs,
-                core.arc_susceptances, mods, PMC._arcs_fully_opened(core, mods))
+                core.arc_susceptances, mods, PMC._arcs_fully_opened(core, mods);
+                post_labels = Int[], reference_labels = Int[])
         end
         @test basis_factors.basis.arc_form
         @test isequal(basis_factors.Z, per_arc_factors.Z)
         @test isequal(basis_factors.W_inv, per_arc_factors.W_inv)
     end
+end
+
+@testset "the labeler runs only when a modification removes an arc" begin
+    core = _five_bus_core()
+    z = zero(ComplexF32)
+    halved = [PMC.ArcModification(1, -_FIVE_BUS_B[1] / 2, 0.0, z, z, z, z, 0)]
+    no_labels(_, _, _, _) = error("the labeler ran")
+    wf = PMC._compute_woodbury_factors(core, halved, no_labels)
+    @test !wf.is_islanding
+    @test isempty(wf.bus_island_labels) && isempty(wf.reference_labels)
+    wf = PMC._compute_woodbury_factors(core, _five_bus_outage([4, 6]))
+    @test wf.reference_labels == [wf.bus_island_labels[1]]
 end
 
 @testset "a change cannot revive a bus dead on the starting network" begin
@@ -153,17 +167,8 @@ end
     start = _five_bus_outage([4, 6])
     start_labels = PMC._post_contingency_bus_labels(core.BA, core.arc_susceptances, start,
         n_bus)
-    @test_throws ArgumentError PMC._woodbury_basis(core, start, start_labels,
-        _five_bus_outage([1]), Int[])
-end
-
-@testset "reference positions are the gaps of the valid buses" begin
-    core = _five_bus_core()
-    @test [PMC._reference_position(core.valid_ix, 1)] == PMC._ref_bus_positions(core)
-    for refs in ([1], [3], [5], [2, 4], [1, 5], [1, 2, 3])
-        valid = setdiff(1:5, refs)
-        @test [PMC._reference_position(valid, j) for j in eachindex(refs)] == refs
-    end
+    @test_throws ArgumentError PMC._woodbury_basis(core, start,
+        PMC._live_buses(start_labels, [1], n_bus), _five_bus_outage([1]), fill(true, n_bus))
 end
 
 # Arcs 1-3 and 2-3 carry susceptance 1; arc 1-2 has an empty BA column.

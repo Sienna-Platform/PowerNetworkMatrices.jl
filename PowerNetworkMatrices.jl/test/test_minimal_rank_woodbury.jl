@@ -76,9 +76,12 @@ const _CORRIDOR_RANKS = [
     for (names, rank, arc_form) in _CORRIDOR_RANKS
         mods = PNM._arc_modification_vector(
             NetworkModification(vmodf, sys, _out_set(sys, names)))
+        n_bus = size(core.BA, 1)
         labels = PNM._post_contingency_bus_labels(core.BA, core.arc_susceptances, mods,
-            size(core.BA, 1))
-        basis = PMC._woodbury_basis(core, PNM.ArcModification[], Int[], mods, labels)
+            n_bus)
+        live = PMC._live_buses(labels, PNM.get_ref_bus_position(core), n_bus)
+        basis = PMC._woodbury_basis(core, PNM.ArcModification[], fill(true, n_bus), mods,
+            live)
         @test length(basis) == rank
         @test basis.arc_form == arc_form
         @test length(basis) <= length(mods)
@@ -110,7 +113,9 @@ const _CORRIDOR_TIER2 = [
             start, n_bus)
         post_labels = PNM._post_contingency_bus_labels(core.BA, core.arc_susceptances,
             PNM._arc_modification_vector(post), n_bus)
-        basis = PMC._woodbury_basis(core, start, start_labels, change, post_labels)
+        refs = PNM.get_ref_bus_position(core)
+        basis = PMC._woodbury_basis(core, start, PMC._live_buses(start_labels, refs, n_bus),
+            change, PMC._live_buses(post_labels, refs, n_bus))
         @test length(basis) == rank
         @test basis.arc_form == arc_form
         @test _basis_identity_error(core, basis, start, start_labels,
@@ -132,7 +137,8 @@ end
             PNM._woodbury_factors_from_Z(
                 PMC._base_woodbury_columns(core, K, w, length(t), mods),
                 PMC._arc_form_basis(core, mods), core.BA, core.arc_susceptance_signs,
-                core.arc_susceptances, mods, PNM._arcs_fully_opened(core, mods))
+                core.arc_susceptances, mods, PNM._arcs_fully_opened(core, mods);
+                post_labels = Int[], reference_labels = Int[])
         end
         @test basis_factors.basis.arc_form
         @test _bitwise_equal(basis_factors.Z, per_arc_factors.Z) &&
@@ -266,9 +272,10 @@ end
     core = PNM.get_core(vmodf)
     mods = PNM._arc_modification_vector(
         NetworkModification(vmodf, sys, _out_set(sys, names)))
-    labels = PNM._post_contingency_bus_labels(core.BA, core.arc_susceptances, mods,
-        size(core.BA, 1))
-    basis = PMC._woodbury_basis(core, PNM.ArcModification[], Int[], mods, labels)
+    labels, reference_labels, live =
+        PMC._post_islands(core, mods, PNM._post_contingency_bus_labels)
+    basis = PMC._woodbury_basis(core, PNM.ArcModification[], fill(true, size(core.BA, 1)),
+        mods, live)
     @test !basis.arc_form
     Z, arc_Z = PNM.with_solver(core.K, core.work_ba_col, core.temp_data,
         core.solver_lock) do K, w, t
@@ -276,17 +283,16 @@ end
             PMC._base_woodbury_columns(core, K, w, length(t), mods))
     end
     arc_out = PNM._arcs_fully_opened(core, mods)
-    refs = PNM.get_ref_bus_position(core)
     fallback_calls = Ref(0)
     fallback = function ()
         fallback_calls[] += 1
-        return PMC._arc_form_factors(arc_Z, PMC._arc_form_basis(core, mods), core.BA,
-            core.arc_susceptance_signs, core.arc_susceptances, mods, arc_out, labels,
-            refs)
+        return PMC._woodbury_factors_from_Z(arc_Z, PMC._arc_form_basis(core, mods),
+            core.BA, core.arc_susceptance_signs, core.arc_susceptances, mods, arc_out;
+            post_labels = labels, reference_labels)
     end
     wf = PMC._woodbury_factors_from_basis(Z, _singular_basis(basis, Z), core.BA,
-        core.arc_susceptance_signs, core.arc_susceptances, mods, arc_out, labels, refs,
-        fallback)
+        core.arc_susceptance_signs, core.arc_susceptances, mods, arc_out, labels,
+        reference_labels, fallback)
     @test fallback_calls[] == 1
     @test wf.basis.arc_form
     @test wf.is_islanding

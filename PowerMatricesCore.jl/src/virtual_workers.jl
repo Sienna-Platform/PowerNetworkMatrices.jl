@@ -348,9 +348,9 @@ end
 
 Uncached Woodbury factors of `mod`, solved on `mat`'s core (`mat` a `FactorCore`, e.g. a
 [`worker_core`](@ref), or a matrix with a `get_core` method).
-`labeler(BA, arc_sus, modifications, n_bus)` gives the island labels when `mod` islands; a
-`BridgeLabels` gives the same partition as the default in O(n_bus) for a single bridge, with
-different representatives.
+`labeler(BA, arc_sus, modifications, n_bus)` gives the island labels of the modified network
+and runs only when a modification of `mod` removes an arc; a `BridgeLabels` gives the same
+partition as the default in O(n_bus) for a single removed arc, with different representatives.
 """
 function compute_woodbury_factors(
     mat,
