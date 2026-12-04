@@ -107,6 +107,22 @@ end
     @test !(get_dc_arc_susceptance(tr, nr) ≈ get_effective_series_susceptance(tr, nr))
 end
 
+@testset "get_dc_arc_susceptance: a series chain takes 1/Σx" begin
+    # Ring core plus the lossless-in-x chain 1-10-3 with x = 0.10 and 0.11 per unit.
+    sys = _build_degree_two_chain_system(
+        vcat(
+            _CHAIN_CORE_EDGES,
+            [(1, 10, 0.010, 0.10, 0.0, 0.0), (10, 3, 0.012, 0.11, 0.0, 0.0)],
+        ),
+    )
+    ybus = Ybus(sys; network_reductions = NetworkReduction[DegreeTwoReduction()])
+    nr = get_network_reduction_data(ybus)
+    chain = PNM.get_series_branch_map(nr)[(1, 3)]
+    @test length(chain) == 2
+    @test get_dc_arc_susceptance(chain, nr) ≈ 1 / (0.10 + 0.11) rtol = 1e-12
+    @test get_dc_arc_susceptance(chain, nr) == _ba_arc_value(BA_Matrix(ybus), nr, (1, 3))
+end
+
 @testset "get_dc_arc_susceptance: a corrected transformer in PSB data matches BA" begin
     sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     tr = first(PSY.get_components(PSY.TwoWindingTransformer, sys))
