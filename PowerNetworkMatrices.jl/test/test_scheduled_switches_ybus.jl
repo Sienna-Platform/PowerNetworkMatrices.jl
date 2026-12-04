@@ -200,10 +200,11 @@ end
     for (name, expected) in reference
         data = PNM.Ybus(PSB.build_system(PSB.PSITestSystems, name)).data
         rows, cols, vals = PNM.SparseArrays.findnz(data)
+        @test Set(zip(rows, cols)) == Set(keys(expected))
         @test length(vals) == length(expected)
         @test all(
-            isequal(v, get(expected, (i, j), nothing)) for
-            (i, j, v) in zip(rows, cols, vals)
+            isequal(v, expected[(i, j)]) for
+            (i, j, v) in zip(rows, cols, vals) if haskey(expected, (i, j))
         )
     end
 end
