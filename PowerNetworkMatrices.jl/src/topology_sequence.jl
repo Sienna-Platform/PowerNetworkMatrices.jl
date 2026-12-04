@@ -524,10 +524,10 @@ function get_post_contingency_network(ts::TopologySequence, t::Int, contingency_
     post =
         _post_contingency_modification(ts, k, _contingency_components(ts, contingency_id))
     # A modification keeps entries that change nothing, which deriving a tier-2 modification
-    # drops; taking `post` unchanged on the base topology keeps the network equal to the
-    # registered contingency's.
-    iszero(k) && return _base_topology_network(post, contingency_id)
+    # drops; taking `post` unchanged on a topology equal to the base network, such as one
+    # that removes only generators, keeps the network equal to the registered contingency's.
     topology = _topology_modification(ts, k)
+    topology == _BASE_NETWORK && return _base_topology_network(post, contingency_id)
     return PostContingencyNetwork(
         _Tier2Derived(),
         topology,

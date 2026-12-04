@@ -1016,7 +1016,9 @@ end
     @test passed
 end
 
-@testset "a base-topology network with a zero shunt out is the registered one" begin
+# A row-batch system with one contingency on "Line3" and a zero-admittance shunt, whose
+# registered modification keeps the shunt's zero entry.
+function _zero_shunt_contingency()
     sys = _c_sys14_for_row_batches()
     bus = argmin(PSY.get_number, PSY.get_components(PSY.ACBus, sys))
     shunt =
@@ -1030,6 +1032,11 @@ end
     vmodf = VirtualMODF(VirtualPTDF(sys), sys)
     registered = get_registered_contingencies(vmodf)[id].modification
     @test any(s -> iszero(s.delta_y), registered.shunt_modifications)
+    return sys, vmodf, id, registered
+end
+
+@testset "a base-topology network with a zero shunt out is the registered one" begin
+    sys, vmodf, id, registered = _zero_shunt_contingency()
     ts = TopologySequence(vmodf, sys, [Set{PSY.Component}()])
     @test get_topology_index(ts, 1) == 0
     net = get_post_contingency_network(ts, 1, id)
@@ -1043,6 +1050,32 @@ end
     row_caches = PNM.get_row_caches(vmodf)
     @test collect(keys(row_caches)) == [registered]
     @test length(row_caches[registered]) == length(arcs)
+end
+
+@testset "a generator-only step shares the registered contingency's network and caches" begin
+    sys, vmodf, id, registered = _zero_shunt_contingency()
+    generator = argmin(PSY.get_name, PSY.get_components(PSY.ThermalStandard, sys))
+    ts = TopologySequence(vmodf, sys, [Set{PSY.Component}([generator])])
+    @test get_topology_index(ts, 1) == 1
+    @test PNM._topology_modification(ts, 1) == PNM._BASE_NETWORK
+    net = get_post_contingency_network(ts, 1, id)
+    base_net = PostContingencyNetwork(vmodf, id)
+    @test net == base_net
+    @test hash(net) == hash(base_net)
+    @test net.tier2 == registered
+    arcs = PNM.get_arc_axis(vmodf)
+    rows =
+        Dict(arc => only(get_post_contingency_ptdf_rows(vmodf, arc, [net])) for arc in arcs)
+    fresh = VirtualMODF(PNM.get_core(vmodf), sys)
+    for arc in arcs
+        @test rows[arc] == fresh[arc, registered]
+    end
+    row_caches = PNM.get_row_caches(vmodf)
+    @test collect(keys(row_caches)) == [registered]
+    @test length(row_caches[registered]) == length(arcs)
+    @test collect(keys(PNM.get_woodbury_cache(vmodf))) == [registered]
+    @test isempty(PNM.get_tier2_row_caches(vmodf))
+    @test isempty(PNM.get_tier2_factor_cache(vmodf))
 end
 
 # Path 1-2-3 with the pair 1-2 carried by "P1" (x = 0.1), "P2" (x = -0.1) and "P3"
