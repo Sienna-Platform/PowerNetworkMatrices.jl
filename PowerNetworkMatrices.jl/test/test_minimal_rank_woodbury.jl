@@ -114,8 +114,9 @@ const _CORRIDOR_TIER2 = [
         post_labels = PNM._post_contingency_bus_labels(core.BA, core.arc_susceptances,
             PNM._arc_modification_vector(post), n_bus)
         refs = PNM.get_ref_bus_position(core)
-        basis = PMC._woodbury_basis(core, start, PMC._live_buses(start_labels, refs, n_bus),
-            change, PMC._live_buses(post_labels, refs, n_bus))
+        basis =
+            PMC._woodbury_basis(core, start, PMC._live_buses(start_labels, refs, n_bus),
+                change, PMC._live_buses(post_labels, refs, n_bus))
         @test length(basis) == rank
         @test basis.arc_form == arc_form
         @test _basis_identity_error(core, basis, start, start_labels,

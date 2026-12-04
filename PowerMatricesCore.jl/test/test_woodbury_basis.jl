@@ -168,7 +168,8 @@ end
     start_labels = PMC._post_contingency_bus_labels(core.BA, core.arc_susceptances, start,
         n_bus)
     @test_throws ArgumentError PMC._woodbury_basis(core, start,
-        PMC._live_buses(start_labels, [1], n_bus), _five_bus_outage([1]), fill(true, n_bus))
+        PMC._live_buses(start_labels, [1], n_bus), _five_bus_outage([1]), fill(true, n_bus),
+    )
 end
 
 # Arcs 1-3 and 2-3 carry susceptance 1; arc 1-2 has an empty BA column.
