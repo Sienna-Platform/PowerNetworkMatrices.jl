@@ -218,11 +218,10 @@ Flows on the arc indices `arcs` from angles `θ` (from [`solve_bus_angles!`](@re
 a matrix with one column per case, `flows[q, t]` for arc `arcs[q]`). Without `wf`,
 `flows = BA[:, arcs]ᵀ θ`. With `wf` the flows are post-modification by Woodbury:
 `flows[q, t] = b_post * (ν_mᵀ θ_t - (ν_mᵀ Z) ⋅ W⁻ᵀ Uᵀ θ_t)`, which for `θ = B⁻¹ p` equals
-`vmodf[arcs[q], mod] ⋅ p` before its islanding zero-out (an arc the modification removes, or
-an arc outside the islands holding a reference bus, reads exactly 0.0). Under islanding,
-entries of other islands are not zeroed: pass `θ = B⁻¹ p_I` with `p` restricted to the arc's
-island `I` (see `wf.bus_island_labels`). Pure algebra on `BA` and `wf`, O(length(arcs) · r)
-per column for an update of rank r; no solve, no lock, safe from any number of tasks.
+`vmodf[arcs[q], mod] ⋅ p` before its islanding zero-out. An arc the modification removes, and
+an arc outside the islands holding a reference bus, reads exactly 0.0 for any `θ`. Pure algebra
+on `BA` and `wf`, O(length(arcs) · r) per column for an update of rank r; no solve, no lock,
+safe from any number of tasks.
 """
 function arc_flows!(
     flows::AbstractVecOrMat{Float64},
