@@ -568,7 +568,7 @@ end
     @test n_direct > 0
     @test n_reduced > 0
 
-    @test_throws ErrorException PNM.arc_equivalent_branch(nr, (-1, -2))
+    @test_throws ArgumentError PNM.arc_equivalent_branch(nr, (-1, -2))
 end
 
 @testset "equivalent_branch is the impedance view of branch_admittance" begin
