@@ -2580,18 +2580,16 @@ function get_reduction(
 end
 
 """
-    _validate_study_buses(ybus::Ybus, study_buses::Vector{Int}) -> Union{Int, Nothing}
+    _validate_study_buses(ybus::Ybus, study_buses::Vector{Int}) -> Vector{Int}
 
 Validate that Ward reduction study buses are compatible with the network islands.
 
-Checks that all study buses exist in the reduced/unreduced bus maps, that they lie in a
-single synchronously connected subnetwork, and that any partially reduced subnetwork
-includes its slack bus. Returns the reference-bus key of the matching subnetwork when
-validation succeeds.
+Checks that all study buses exist in the reduced/unreduced bus maps and that any partially
+reduced subnetwork includes its slack bus. Returns the reference-bus keys of every
+subnetwork containing at least one study bus.
 
 # Errors
 - Throws `InfrastructureSystems.DataFormatError` if any study bus is not present in the system.
-- Throws `InfrastructureSystems.DataFormatError` if study buses span multiple subnetworks.
 - Throws `InfrastructureSystems.DataFormatError` if a partially reduced subnetwork excludes its slack bus.
 """
 function _validate_study_buses(
@@ -2612,19 +2610,10 @@ function _validate_study_buses(
     study_bus_set = Set(study_buses)
     slack_bus_numbers = get_ref_bus(ybus)
 
+    ref_bus_keys = Int[]
     for (ref_bus_key, axes) in ybus.subnetwork_axes
         subnetwork_bus_set = Set(axes[1])
-        all_in_subnetwork = issubset(study_bus_set, subnetwork_bus_set)
-        no_study_buses_in_subnetwork = isempty(intersect(study_bus_set, subnetwork_bus_set))
-        if !(all_in_subnetwork || no_study_buses_in_subnetwork)
-            throw(
-                IS.DataFormatError(
-                    "All study_buses must occur in a single synchronously connected system.",
-                ),
-            )
-        end
-
-        if !all_in_subnetwork
+        if isempty(intersect(study_bus_set, subnetwork_bus_set))
             continue
         end
 
@@ -2638,10 +2627,11 @@ function _validate_study_buses(
             end
         end
 
-        return ref_bus_key
+        push!(ref_bus_keys, ref_bus_key)
     end
-    error("Unable to identify subnetwork for provided study buses")
-    return nothing
+    isempty(ref_bus_keys) &&
+        error("Unable to identify subnetwork for provided study buses")
+    return ref_bus_keys
 end
 
 function get_reduction(
@@ -2650,15 +2640,15 @@ function get_reduction(
     reduction::WardReduction,
 )
     study_buses = get_study_buses(reduction)
-    ref_bus_key = _validate_study_buses(ybus, study_buses)
-    subnetwork_bus_axis = ybus.subnetwork_axes[ref_bus_key][1]
+    ref_bus_keys = _validate_study_buses(ybus, study_buses)
+    subnetwork_bus_axes = [ybus.subnetwork_axes[k][1] for k in ref_bus_keys]
     bus_lookup = get_bus_lookup(ybus)
     bus_axis = get_bus_axis(ybus)
     A = IncidenceMatrix(ybus)
     arc_axis = get_arc_axis(A)
     boundary_buses = Set{Int}()
     removed_arcs = Set{Tuple{Int, Int}}()
-    removed_buses = setdiff(Set(bus_axis), Set(subnetwork_bus_axis))
+    removed_buses = setdiff(Set(bus_axis), Iterators.flatten(subnetwork_bus_axes))
     removed_arc_to_surviving_bus = Dict{Tuple{Int, Int}, Int}()
     study_bus_set = Set(study_buses)
     for arc in arc_axis
@@ -2682,29 +2672,34 @@ function get_reduction(
         push!(set, removed_arc)
     end
 
-    if Set(subnetwork_bus_axis) == Set(study_buses)
-        @error "The study buses comprise an entire island; ward reduction will not modify this island and other islands will be eliminated"
-        return NetworkReductionData(;
-            removed_arcs = removed_arcs,
-            removed_buses = removed_buses,
-            reductions = ReductionContainer(; ward_reduction = reduction),
-        )
+    bus_reduction_map = Dict{Int, Set{Int}}()
+    reverse_bus_search_map = Dict{Int, Int}()
+    added_arc_impedance_map = Dict{Tuple{Int, Int}, PSY.GenericArcImpedance}()
+    added_admittance_map = Dict{Int, PSY.FixedAdmittance}()
+    ref_bus_numbers = Set(get_ref_bus(ybus))
+    for subnetwork_bus_axis in subnetwork_bus_axes
+        subnetwork_bus_set = Set(subnetwork_bus_axis)
+        island_study_buses = filter(in(subnetwork_bus_set), study_buses)
+        if subnetwork_bus_set == Set(island_study_buses)
+            @error "The study buses comprise an entire island; ward reduction will not modify this island"
+            continue
+        end
+        island_bus_map, island_reverse_map, island_arc_map, island_admittance_map =
+            get_ward_reduction(
+                ybus.data,
+                bus_lookup,
+                bus_axis,
+                arc_axis,
+                boundary_buses,
+                ref_bus_numbers,
+                island_study_buses,
+                subnetwork_bus_axis,
+            )
+        merge!(bus_reduction_map, island_bus_map)
+        merge!(reverse_bus_search_map, island_reverse_map)
+        merge!(added_arc_impedance_map, island_arc_map)
+        merge!(added_admittance_map, island_admittance_map)
     end
-
-    bus_reduction_map,
-    reverse_bus_search_map,
-    added_arc_impedance_map,
-    added_admittance_map =
-        get_ward_reduction(
-            ybus.data,
-            bus_lookup,
-            bus_axis,
-            arc_axis,
-            boundary_buses,
-            Set(get_ref_bus(ybus)),
-            study_buses,
-            subnetwork_bus_axis,
-        )
 
     for arc_tuple in keys(added_arc_impedance_map)
         if ybus.data[bus_lookup[arc_tuple[1]], bus_lookup[arc_tuple[2]]] != 0.0
