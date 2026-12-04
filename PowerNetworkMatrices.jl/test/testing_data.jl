@@ -1839,7 +1839,7 @@ function _add_node_breaker_branches!(sys, buses, lines, switches, reactances)
         sw.r = 0.0
         sw.x = get(reactances, name, 0.01)
         sw.available = true
-        sw.branch_status = PSY.DiscreteControlledBranchStatus.CLOSED
+        PSY.set_branch_status!(sw, PSY.DiscreteControlledBranchStatus.CLOSED)
         PSY.add_component!(sys, sw)
     end
     return sys

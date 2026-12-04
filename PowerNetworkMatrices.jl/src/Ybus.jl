@@ -399,8 +399,7 @@ function add_branch_entries_to_ybus!(
     br::PSY.ACTransmission,
     nr::NetworkReductionData,
 )
-    _warn_if_zero_impedance(br, _minimum_retained_impedance(nr))
-    _warn_if_purely_resistive(br)
+    _warn_if_degenerate_impedance(br, _minimum_retained_impedance(nr))
     Y11, Y12, Y21, Y22 = ybus_branch_entries(br, nr)
     y11[branch_ix] = Y11
     y12[branch_ix] = Y12
@@ -544,8 +543,7 @@ function _ybus!(
         fb[offset_ix + ix + n_entries] = term_ix
         tb[offset_ix + ix + n_entries] = star_ix
         winding = ThreeWindingTransformerCircuit(br, circuit, i)
-        _warn_if_zero_impedance(winding, _minimum_retained_impedance(nr))
-        _warn_if_purely_resistive(winding)
+        _warn_if_degenerate_impedance(winding, _minimum_retained_impedance(nr))
         (Y11, Y12, Y21, Y22) = ybus_branch_entries(winding, nr)
         y11[offset_ix + ix + n_entries] = Y11
         y12[offset_ix + ix + n_entries] = Y12
@@ -786,7 +784,13 @@ and network reductions while maintaining connectivity analysis.
 - `closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch}`: switches included as
   closed regardless of `branch_status`, provided they are available; their names are
   recorded in the reduction container (`get_closed_switches`). The reductions keep their
-  buses as irreducible buses. Each must be a component of `sys`.
+  buses as irreducible buses. Each must be a component of `sys`. A zero-impedance switch
+  stays an arc with series admittance `1/min_x_eps` (the reduction's minimum retained
+  impedance) when `r == x == 0`. It is exact in the DC matrices (`BA_Matrix`, `ABA_Matrix`,
+  Float64) but approximate in the `YBUS_ELTYPE` (ComplexF32) Y-bus: the stored diagonal at
+  its buses can be off by up to half a Float32 step at that admittance,
+  `eps(Float32(1/min_x_eps))/2` (0.03125 pu at 1e6 pu). Building with such a switch warns
+  once per switch.
 
 # Returns
 - `Ybus`: Constructed Y-bus matrix with network topology and electrical parameters
