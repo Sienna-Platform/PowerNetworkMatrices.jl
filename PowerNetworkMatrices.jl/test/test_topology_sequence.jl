@@ -895,17 +895,21 @@ end
     @test isempty(PNM.get_woodbury_cache(vmodf))
 end
 
-# The topologies and post-contingency networks a window of `removed` resolves rows on.
+# The topologies and post-contingency networks a window of `removed` resolves rows on, and
+# the networks alone.
 function _window_in_use(vmodf, sys, removed, contingency_id)
     ts = TopologySequence(vmodf, sys, removed)
     in_use = Set{Union{NetworkModification, PostContingencyNetwork}}()
+    networks = PostContingencyNetwork[]
     for t in eachindex(removed)
         has_network_modification(ts, t) && push!(in_use, get_network_modification(ts, t))
         if has_post_contingency_network(ts, t, contingency_id)
-            push!(in_use, get_post_contingency_network(ts, t, contingency_id))
+            net = get_post_contingency_network(ts, t, contingency_id)
+            push!(in_use, net)
+            push!(networks, net)
         end
     end
-    return ts, in_use
+    return ts, in_use, networks
 end
 
 function _query_window!(vmodf, ts, contingency_id, arcs, n_steps)
@@ -935,14 +939,13 @@ end
     ]
     has_contingency = Bool[]
     for removed in windows
-        ts, in_use = _window_in_use(vmodf, sys, removed, contingency_id)
+        ts, in_use, networks = _window_in_use(vmodf, sys, removed, contingency_id)
         retain_modifications!(vmodf, in_use)
         _query_window!(vmodf, ts, contingency_id, arcs, length(removed))
         topologies = Set(
             get_network_modification(ts, t) for t in eachindex(removed) if
             has_network_modification(ts, t)
         )
-        networks = Set(n for n in in_use if n isa PostContingencyNetwork)
         base_tier2 = Set(n.tier2 for n in networks if PNM._on_base_topology(n))
         others = Set(n for n in networks if !PNM._on_base_topology(n))
         @test Set(keys(PNM.get_row_caches(vmodf))) ==

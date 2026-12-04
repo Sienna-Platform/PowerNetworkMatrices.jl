@@ -650,6 +650,8 @@ function Base.getindex(
     monitored::Union{Int, Tuple{Int, Int}},
     outage::PSY.Outage,
 )
+    # Pair with the locked `empty!` in `clear_all_caches!`; without it, a
+    # concurrent clear could rehash the contingency cache mid-lookup.
     mod = @lock get_core(vmodf).solver_lock _resolve_modification(vmodf, outage)
     return vmodf[monitored, mod]
 end
@@ -736,8 +738,10 @@ end
 _retain!(retained::Set{NetworkModification}, mod::NetworkModification) =
     push!(retained, mod)
 
-_retain!(retained::Set{NetworkModification}, net::PostContingencyNetwork) =
-    push!(retained, _on_base_topology(net) ? net.tier2 : net.topology)
+function _retain!(retained::Set{NetworkModification}, net::PostContingencyNetwork)
+    _on_base_topology(net) && return push!(retained, net.tier2)
+    return push!(retained, net.topology)
+end
 
 """
     clear_all_caches!(vmodf::VirtualMODF)

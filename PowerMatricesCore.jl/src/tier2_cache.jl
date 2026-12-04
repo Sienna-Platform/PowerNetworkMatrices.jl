@@ -572,7 +572,7 @@ live for one build, while the base solves serve the next one. The factors of the
 in use live in the caller's tier-1 cache, which the caller retains. The caller holds the
 core's `solver_lock`.
 """
-function retain_modifications!(cache::Tier2Cache, in_use)
+function retain_modifications!(cache::Tier2Cache, _)
     empty!(get_tier2_factor_cache(cache))
     empty!(get_tier2_row_caches(cache))
     return

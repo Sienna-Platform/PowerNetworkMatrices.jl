@@ -552,18 +552,22 @@ function _available_contingency_components(
     contingency_id::Int,
     closed_switches::Set{String},
 )
-    outage = PSY.get_supplemental_attribute(sys, contingency_id)
-    outage isa PSY.Outage || throw(
-        ArgumentError(
-            "Supplemental attribute $contingency_id is a $(typeof(outage)), not a \
-            PSY.Outage.",
-        ),
-    )
-    return PSY.Component[
+    attribute = PSY.get_supplemental_attribute(sys, contingency_id)
+    return _outage_components(sys, attribute, closed_switches)
+end
+
+_outage_components(sys::PSY.System, outage::PSY.Outage, closed_switches::Set{String}) =
+    PSY.Component[
         c for c in PSY.get_associated_components(sys, outage) if
         _in_network_candidate(c, closed_switches)
     ]
-end
+
+_outage_components(::PSY.System, attribute, ::Set{String}) = throw(
+    ArgumentError(
+        "Supplemental attribute $(IS.get_id(attribute)) is a $(typeof(attribute)), not a \
+        PSY.Outage.",
+    ),
+)
 
 """
     PostContingencyNetwork(vmodf::VirtualMODF, contingency_id::Int)

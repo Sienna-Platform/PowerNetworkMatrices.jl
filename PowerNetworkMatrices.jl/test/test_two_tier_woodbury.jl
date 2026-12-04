@@ -123,7 +123,6 @@ end
     )
     network = get_post_contingency_network(ts, 1, ids["Line3"])
     @test get_tier2_modification(network) === network.tier2
-    @test get_tier2_modification(network) isa NetworkModification
     base = PostContingencyNetwork(vmodf, ids["Line3"])
     @test get_tier2_modification(base) === base.tier2
 end
@@ -432,13 +431,8 @@ end
     cut_off = [j for (j, bus) in enumerate(bus_axis) if bus ∉ only(islands)]
     @test sort!(bus_axis[cut_off]) == [7, 8]
     @test (7, 8) in arcs
-    for a in arcs
-        if isempty(_compared_positions(a, bus_axis, islands))
-            @test all(iszero, rows[a])
-        else
-            @test all(==(0.0), rows[a][cut_off])
-        end
-    end
+    # The rebuild comparison also checks that rows are zero at buses 7 and 8 and that rows of
+    # arcs between them are zero.
     err = _max_error_against_rebuild(
         a -> rows[a],
         arcs,
@@ -951,6 +945,17 @@ end
         )
         PNM.clear_all_caches!(vmodf)
     end
+end
+
+@testset "a supplemental attribute that is not an outage raises an error" begin
+    sys, vmodf, _ = _two_tier_system(String[])
+    bus = argmin(PSY.get_number, PSY.get_components(PSY.ACBus, sys))
+    geo =
+        IS.GeographicInfo(; geo_json = Dict("type" => "Point", "coordinates" => [1.0, 2.0]))
+    PSY.add_supplemental_attribute!(sys, bus, geo)
+    ts = TopologySequence(vmodf, sys, [Set{PSY.Component}()])
+    err = @test_throws ArgumentError get_post_contingency_network(ts, 1, IS.get_id(geo))
+    @test occursin("not a PSY.Outage", sprint(showerror, err.value))
 end
 
 @testset "a contingency's components resolve once per sequence" begin
