@@ -386,7 +386,7 @@ function _entry_shift_injection(
     bp::AbstractBranchesParallel,
     nr::NetworkReductionData,
     arc::Tuple{Int, Int},
-)
+)::Float64
     injection = sum(member -> _member_shift_injection(bp, nr, member), bp)
     return _orient_to_arc(injection, bp, nr, arc)
 end

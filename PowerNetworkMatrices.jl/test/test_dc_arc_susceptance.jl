@@ -108,7 +108,8 @@ end
 end
 
 @testset "get_dc_arc_susceptance: a series chain takes 1/Σx" begin
-    # Ring core plus the lossless-in-x chain 1-10-3 with x = 0.10 and 0.11 per unit.
+    # Ring core plus the chain 1-10-3 with x = 0.10 and 0.11 per unit; the DC susceptance
+    # ignores r.
     sys = _build_degree_two_chain_system(
         vcat(
             _CHAIN_CORE_EDGES,
