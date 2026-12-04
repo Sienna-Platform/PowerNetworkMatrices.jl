@@ -76,7 +76,7 @@ end
 function _removed_branches(components)
     branches = Base.IdSet{PSY.ACTransmission}()
     for c in components
-        c isa PSY.ACTransmission && push!(branches, c)
+        _push_if_branch!(branches, c)
     end
     return branches
 end
@@ -89,9 +89,10 @@ function _touched_arcs(vmodf::VirtualMODF, mod::NetworkModification)
 end
 
 # An arc is out only when every member is opened; a partly-opened parallel group still
-# conducts. The member-count rule is the Woodbury kernel's own. A modification built here
-# changes an arc by exactly -b_arc when all its members open, so the kernel's susceptance
-# test for islanding agrees.
+# conducts, even when its remaining members have no DC susceptance (a purely resistive
+# line). Whether the arc joins its buses in DC is the island labeling's call: it follows the
+# arc's post-modification susceptance, so an arc that is not out can still leave its buses
+# in different islands.
 function _fully_out_arcs(vmodf::VirtualMODF, mod::NetworkModification)
     arc_ax = get_arc_axis(vmodf)
     fully_opened = _arcs_fully_opened(get_core(vmodf), _arc_modification_vector(mod))
@@ -116,12 +117,11 @@ function _label_islands(vmodf::VirtualMODF, mod::NetworkModification)
     for (i, bus) in enumerate(bus_ax)
         push!(get!(Vector{Int}, members, labels[i]), bus)
     end
-    islands = sort!(collect(values(members)); by = first)
-    island_of_bus = Dict{Int, Int}(
-        bus => k for (k, island) in enumerate(islands) for bus in island
-    )
+    by_label = sort!(collect(members); by = p -> first(last(p)))
+    islands = Vector{Int}[last(p) for p in by_label]
+    island_of_label = Dict{Int, Int}(first(p) => k for (k, p) in enumerate(by_label))
     reference_islands = Set{Int}(
-        island_of_bus[bus_ax[position]] for position in PMC._ref_bus_positions(core)
+        island_of_label[labels[position]] for position in PMC._ref_bus_positions(core)
     )
     return islands, reference_islands
 end
@@ -163,7 +163,7 @@ end
 
 # The modification of topology `k`, the empty one for the base network.
 function _topology_modification(ts::TopologySequence, k::Int)
-    k == 0 && return _BASE_NETWORK
+    iszero(k) && return _BASE_NETWORK
     return ts.modifications[k]
 end
 
@@ -184,17 +184,23 @@ end
 """
     is_arc_out(ts::TopologySequence, arc::Tuple{Int, Int}, t::Int) -> Bool
 
-Whether `arc` carries no flow at step `t`. An arc is out only when every parallel member is
-out of service. A query on the reverse of a series or parallel arc resolves to the arc's
-stored key.
+Whether every member of `arc` is out of service at step `t`, so the arc has no entry
+(see [`get_in_service_entry`](@ref)).
+
+"Out" counts members, not susceptance: an arc whose remaining members have no DC susceptance,
+such as a purely resistive line, is not out, yet it no longer joins its buses in DC. Whether
+two buses are joined at step `t` comes from [`get_islands`](@ref).
+
+A query on the reverse of a stored arc resolves to the stored key. Throws an
+`ArgumentError` when no reduction map holds `arc` or its reverse.
 """
 is_arc_out(ts::TopologySequence, arc::Tuple{Int, Int}, t::Int) =
-    _is_key_out(ts, _stored_arc_key(get_network_reduction_data(ts.vmodf), arc), t)
+    _is_key_out(ts, first(_resolve_arc_entry(get_network_reduction_data(ts.vmodf), arc)), t)
 
-# `key` is a stored key, as `_stored_arc_key` returns it.
+# `key` is a stored key, as `_resolve_arc_entry` returns it.
 function _is_key_out(ts::TopologySequence, key::Tuple{Int, Int}, t::Int)
     k = get_topology_index(ts, t)
-    k == 0 && return false
+    iszero(k) && return false
     return key in ts.arcs_out[k]
 end
 
@@ -206,20 +212,25 @@ The members of the parallel group `arc` that are in service at step `t`: those t
 chain that loses part of a parallel segment without opening is rebuilt from its remaining
 members, as in [`get_in_service_entry`](@ref). A query on the reverse of the group's arc
 resolves to the group. Returns an empty vector when `arc` is not a parallel group in the
-network reduction data.
+network reduction data, and throws an `ArgumentError` when no reduction map holds `arc` or
+its reverse.
 """
 function get_in_service_members(ts::TopologySequence, arc::Tuple{Int, Int}, t::Int)
-    nr = get_network_reduction_data(ts.vmodf)
-    parallel = get_parallel_branch_map(nr)
-    key = _stored_arc_key(nr, arc)
-    haskey(parallel, key) || return PSY.ACTransmission[]
-    return _in_service_members(parallel[key], _removed_at(ts, t))
+    _, entry = _resolve_arc_entry(get_network_reduction_data(ts.vmodf), arc)
+    return _in_service_members_at(entry, _removed_at(ts, t))
 end
+
+_in_service_members_at(::PSY.ACTransmission, ::AbstractSet{PSY.ACTransmission}) =
+    PSY.ACTransmission[]
+_in_service_members_at(
+    bp::AbstractBranchesParallel,
+    removed::AbstractSet{PSY.ACTransmission},
+) = _in_service_members(bp, removed)
 
 # The branches out of service at step `t`, compared by identity.
 function _removed_at(ts::TopologySequence, t::Int)
     k = get_topology_index(ts, t)
-    k == 0 && return Base.IdSet{PSY.ACTransmission}()
+    iszero(k) && return Base.IdSet{PSY.ACTransmission}()
     return ts.removed_branches[k]
 end
 
@@ -249,48 +260,31 @@ still in service, a parallel group of the members still in service framed on the
 group's arc, or the Ward equivalent filed on the arc when it is all that remains. A series
 chain, or a group member, that loses part of a parallel segment without opening is rebuilt
 from its remaining members, as [`NetworkModification`](@ref) rebuilds it. A query on the
-reverse of a series or parallel arc resolves to the arc's stored key.
+reverse of a stored arc resolves to the stored key. Throws an `ArgumentError` when no
+reduction map holds `arc` or its reverse.
 """
 function get_in_service_entry(ts::TopologySequence, arc::Tuple{Int, Int}, t::Int)
     nr = get_network_reduction_data(ts.vmodf)
-    key = _stored_arc_key(nr, arc)
+    key, entry = _resolve_arc_entry(nr, arc)
     if _is_key_out(ts, key, t)
         throw(ArgumentError("arc $arc is out of service at step $t and has no entry"))
     end
-    entry = _base_arc_entry(nr, key)
+    return _in_service_entry_at(ts, nr, key, entry, t)
+end
+
+# The entry conducting at step `t` on the stored key `key` whose reduction entry is `entry`,
+# for an arc that is not out at `t`. Inlined so that an untouched arc does not allocate.
+@inline function _in_service_entry_at(
+    ts::TopologySequence,
+    nr::NetworkReductionData,
+    key::Tuple{Int, Int},
+    entry::PSY.ACTransmission,
+    t::Int,
+)
     k = get_topology_index(ts, t)
-    k == 0 && return entry
+    iszero(k) && return entry
     key in ts.touched_arcs[k] || return entry
     return _in_service_entry(entry, nr, key, ts.removed_branches[k])
-end
-
-# The key the reduction maps file `arc`'s entry under, probed in the order of
-# `_probe_arc_entry`: a reverse-key query of a series chain or parallel group resolves to
-# the chain's or group's own key, and a direct arc keeps its own key even beside an
-# anti-parallel twin.
-function _stored_arc_key(nr::NetworkReductionData, arc::Tuple{Int, Int})
-    haskey(get_direct_branch_map(nr), arc) && return arc
-    rev = (arc[2], arc[1])
-    series_map = get_series_branch_map(nr)
-    haskey(series_map, arc) && return arc
-    haskey(series_map, rev) && return rev
-    parallel_map = get_parallel_branch_map(nr)
-    haskey(parallel_map, arc) && return arc
-    haskey(parallel_map, rev) && return rev
-    return arc
-end
-
-# The reduction entry filed under the stored key `key`.
-function _base_arc_entry(nr::NetworkReductionData, key::Tuple{Int, Int})
-    direct_map = get_direct_branch_map(nr)
-    haskey(direct_map, key) && return direct_map[key]
-    series_map = get_series_branch_map(nr)
-    haskey(series_map, key) && return series_map[key]
-    parallel_map = get_parallel_branch_map(nr)
-    haskey(parallel_map, key) && return parallel_map[key]
-    added_map = get_added_arc_impedance_map(nr)
-    haskey(added_map, key) && return added_map[key]
-    error("Arc $(key) not found in any network reduction map.")
 end
 
 # Whether the outage trips any leaf of `entry`; an entry it does not reach keeps its
@@ -320,24 +314,12 @@ function _in_service_entry(
     removed::AbstractSet{PSY.ACTransmission},
 )
     _outage_reaches(bp, removed) || return bp
-    members = _in_service_members(bp, removed)
-    isempty(members) && return get_added_arc_impedance_map(nr)[arc]
-    length(members) == 1 && return only(members)
-    return _parallel_group(members, get_arc_tuple(bp))
-end
-
-function _parallel_group(members::Vector{PSY.ACTransmission}, arc_key::Tuple{Int, Int})
-    types = unique(typeof.(members))
-    if length(types) == 1
-        T = only(types)
-        return BranchesParallel{T}(
-            convert(Vector{T}, members),
-            arc_key,
-            EMPTY_TWO_PORT,
-            false,
-        )
-    end
-    return MixedBranchesParallel(members, arc_key, EMPTY_TWO_PORT, false)
+    return _remaining_group(
+        () -> get_added_arc_impedance_map(nr)[arc],
+        identity,
+        _in_service_members(bp, removed),
+        get_arc_tuple(bp),
+    )
 end
 
 """
@@ -345,11 +327,18 @@ end
 
 The DC phase-shift injection `b·α` of `arc` at step `t`, in system base and in `arc`'s
 frame: the value [`arc_dc_shift_injection`](@ref) returns on a network holding only the
-arc's in-service members. Zero when the arc is out.
+arc's in-service members. Zero when the arc is out. Throws an `ArgumentError` when no
+reduction map holds `arc` or its reverse.
 """
-function get_arc_shift_injection(ts::TopologySequence, arc::Tuple{Int, Int}, t::Int)
-    is_arc_out(ts, arc, t) && return 0.0
-    return get_arc_shift_injection(ts, arc, get_in_service_entry(ts, arc, t))
+function get_arc_shift_injection(
+    ts::TopologySequence,
+    arc::Tuple{Int, Int},
+    t::Int,
+)::Float64
+    nr = get_network_reduction_data(ts.vmodf)
+    key, entry = _resolve_arc_entry(nr, arc)
+    _is_key_out(ts, key, t) && return 0.0
+    return _shift_injection(nr, arc, entry, _in_service_entry_at(ts, nr, key, entry, t))
 end
 
 """
@@ -363,9 +352,19 @@ function get_arc_shift_injection(
     ts::TopologySequence,
     arc::Tuple{Int, Int},
     entry::PSY.ACTransmission,
-)
+)::Float64
     nr = get_network_reduction_data(ts.vmodf)
-    reduction_entry, _ = _resolve_arc_entry(nr, arc)
+    _, reduction_entry = _resolve_arc_entry(nr, arc)
+    return _shift_injection(nr, arc, reduction_entry, entry)
+end
+
+# `b·α` on `arc` when `entry` conducts on it; `reduction_entry` is the arc's reduction entry.
+function _shift_injection(
+    nr::NetworkReductionData,
+    arc::Tuple{Int, Int},
+    reduction_entry::PSY.ACTransmission,
+    entry::PSY.ACTransmission,
+)::Float64
     entry === reduction_entry && return arc_dc_shift_injection(nr, arc)
     return _entry_shift_injection(entry, nr, arc)
 end
@@ -375,10 +374,10 @@ function _entry_shift_injection(
     entry::PSY.ACTransmission,
     nr::NetworkReductionData,
     arc::Tuple{Int, Int},
-)
+)::Float64
     α = _segment_phase_shift(entry, nr)
     iszero(α) && return 0.0
-    return _orient_to_arc(_finite_series_susceptance(entry, nr) * α, entry, nr, arc)
+    return _orient_to_arc(_checked_shift_injection(entry, nr, α, arc), entry, nr, arc)
 end
 
 # Injections add across members, so a group's is their sum; the members' susceptances can

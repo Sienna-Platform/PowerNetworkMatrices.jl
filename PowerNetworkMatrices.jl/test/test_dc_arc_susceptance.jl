@@ -22,7 +22,7 @@ function _check_every_arc(ybus::Ybus)
     ba = BA_Matrix(ybus)
     kinds = Set{Type}()
     for arc in PNM.get_arc_axis(nr)
-        entry, _ = PNM._resolve_arc_entry(nr, arc)
+        _, entry = PNM._resolve_arc_entry(nr, arc)
         push!(kinds, typeof(entry))
         @test _accessor_arc_value(nr, arc, entry) == _ba_arc_value(ba, nr, arc)
     end

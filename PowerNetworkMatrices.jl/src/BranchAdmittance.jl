@@ -525,9 +525,9 @@ Throws for a parallel group that mixes phase-shift angles with impedance angles 
 needs more than one π branch. Use [`arc_equivalent_branches`](@ref) for the total accessor.
 """
 function arc_equivalent_branch(nr::NetworkReductionData, arc::Tuple{Int, Int})
-    entry, reversed = _resolve_arc_entry(nr, arc)
+    key, entry = _resolve_arc_entry(nr, arc)
     equivalent = equivalent_branch(entry, nr)
-    if reversed
+    if key != arc
         return _reverse_equivalent_branch(equivalent)
     end
     return equivalent
@@ -537,9 +537,9 @@ end
 # opposite orientation to the one asked for, so `_reduced_equivalent` reorients on a reverse
 # hit. Returns `nothing` when the arc is not aggregated (a direct entry, or not in any map).
 function _reduced_arc_equivalent_branch(nr::NetworkReductionData, arc::Tuple{Int, Int})
-    found, entry, reversed = _probe_arc_entry(nr, arc)
+    found, key, entry = _probe_arc_entry(nr, arc)
     found || return nothing
-    return _reduced_equivalent(entry, reversed, nr)
+    return _reduced_equivalent(entry, key != arc, nr)
 end
 
 # A direct branch (including a 3W circuit or an added Ward GenericArcImpedance) has no
