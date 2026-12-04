@@ -65,8 +65,9 @@ end
 
 @testset "a singular dead block has no Kron reduction" begin
     # Dead node 3 joined to terminals 1 and 2 by susceptances that cancel.
-    @test PMC._kron_component([1, 2], [3], [(1, 3, 2.0), (2, 3, -2.0)]) === nothing
-    R = PMC._kron_component([1, 2], [3], [(1, 3, 2.0), (2, 3, 2.0)])
+    @test !first(PMC._kron_component([1, 2], [3], [(1, 3, 2.0), (2, 3, -2.0)]))
+    ok, R = PMC._kron_component([1, 2], [3], [(1, 3, 2.0), (2, 3, 2.0)])
+    @test ok
     @test R ≈ fill(1.0, 1, 1)
 end
 

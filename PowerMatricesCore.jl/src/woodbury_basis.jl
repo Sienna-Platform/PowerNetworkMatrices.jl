@@ -1,16 +1,16 @@
 """
-    _kron_component(terminals, dead, edges) -> Union{Nothing, Matrix{Float64}}
+    _kron_component(terminals, dead, edges) -> Tuple{Bool, Matrix{Float64}}
 
 Kron reduction onto `terminals` of the Laplacian of `edges` (`(i, j, susceptance)` in bus
-positions) over the nodes `terminals ∪ dead`. Returns `R[2:k, 2:k]` of the `k × k` reduced
-Laplacian `R`, or `nothing` when the dead block has a pivot below
+positions) over the nodes `terminals ∪ dead`. Returns `(true, R[2:k, 2:k])` of the `k × k`
+reduced Laplacian `R`, or `(false, zeros(0, 0))` when the dead block has a pivot below
 `MODF_ISLANDING_TOLERANCE` relative to its largest absolute diagonal entry.
 """
 function _kron_component(
     terminals::Vector{Int},
     dead::Vector{Int},
     edges::Vector{Tuple{Int, Int, Float64}},
-)::Union{Nothing, Matrix{Float64}}
+)::Tuple{Bool, Matrix{Float64}}
     k = length(terminals)
     n = k + length(dead)
     local_index = Dict{Int, Int}()
@@ -37,12 +37,12 @@ function _kron_component(
         F = LinearAlgebra.lu(dead_block; check = false)
         threshold = MODF_ISLANDING_TOLERANCE * largest
         if iszero(largest) || any(i -> abs(F.factors[i, i]) < threshold, 1:(n - k))
-            return nothing
+            return false, zeros(0, 0)
         end
         coupling = lap[(k + 1):n, 1:k]
         R .-= transpose(coupling) * (F \ coupling)
     end
-    return R[2:k, 2:k]
+    return true, R[2:k, 2:k]
 end
 
 # Whether each bus is in an island holding a reference bus; an empty `labels` means every bus.
@@ -215,8 +215,8 @@ function _woodbury_basis(
         terminals = sort!([b for b in nodes if live_post[b]])
         length(terminals) < 2 && continue
         dead = sort!([b for b in nodes if !live_post[b]])
-        R = _kron_component(terminals, dead, es)
-        isnothing(R) && return _arc_form_basis(core, arc_change)
+        ok, R = _kron_component(terminals, dead, es)
+        ok || return _arc_form_basis(core, arc_change)
         for t in @view terminals[2:end]
             push!(p, t)
             push!(q, terminals[1])
