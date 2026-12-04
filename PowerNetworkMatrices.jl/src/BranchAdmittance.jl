@@ -168,33 +168,25 @@ _series_r_x(b::PSY.TwoWindingTransformer) = _series_r_x(PSY.get_circuit(b))
 _series_r_x(w::ThreeWindingTransformerCircuit) = _series_r_x(w.circuit)
 _series_r_x(c::PSY.TransformerCircuit) = (PSY.get_r(c, u"SU"), PSY.get_x(c, u"SU"))
 
-function _has_zero_impedance(b::PSY.ACTransmission)
-    r, x = _series_r_x(b)
-    return iszero(r) && iszero(x)
-end
-
-function _is_purely_resistive(b::PSY.ACTransmission)
-    r, x = _series_r_x(b)
-    return !iszero(r) && iszero(x)
-end
-
-# Warns when `br` has `r == x == 0`, the case `equivalent_branch` substitutes `min_x_eps` for.
-@inline function _warn_if_zero_impedance(br::PSY.ACTransmission, min_x_eps::Float64)
-    _has_zero_impedance(br) && _warn_zero_impedance(br, min_x_eps)
-    return
-end
-
 @noinline function _warn_purely_resistive(b::PSY.ACTransmission)
     @warn "Branch $(get_name(b)) has x=0.0 and nonzero r. On its own arc or in a parallel group it has no DC coupling, so it carries no flow in DC models (PTDF, DCP)."
     return
 end
 
-# Warns when `br` has `x == 0` and nonzero `r`: its Ybus two-port is purely real, so `BA_Matrix`
-# gives it zero susceptance. A phase-shifting branch is skipped because `BA_Matrix` gives it
-# its component susceptance instead. A `DegreeTwoReduction` chain reads segments from
-# component reactances and substitutes the minimum retained impedance for such a segment.
-@inline function _warn_if_purely_resistive(br::PSY.ACTransmission)
-    _is_purely_resistive(br) && !_is_phase_shifting(br) && _warn_purely_resistive(br)
+# Reads `br`'s `(r, x)` once and warns for either degenerate case:
+#   - `r == x == 0`, the case `equivalent_branch` substitutes `min_x_eps` for;
+#   - `x == 0` with nonzero `r`: its Ybus two-port is purely real, so `BA_Matrix` gives it
+#     zero susceptance. A phase-shifting branch is skipped because `BA_Matrix` gives it its
+#     component susceptance instead. A `DegreeTwoReduction` chain reads segments from
+#     component reactances and substitutes the minimum retained impedance for such a segment.
+@inline function _warn_if_degenerate_impedance(br::PSY.ACTransmission, min_x_eps::Float64)
+    r, x = _series_r_x(br)
+    iszero(x) || return
+    if iszero(r)
+        _warn_zero_impedance(br, min_x_eps)
+    elseif !_is_phase_shifting(br)
+        _warn_purely_resistive(br)
+    end
     return
 end
 

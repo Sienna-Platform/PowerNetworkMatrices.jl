@@ -35,20 +35,8 @@ end
 function _populate_ybus_branch_vector!(
     vec::Vector{T},
     sys::PSY.System,
-) where {T <: PSY.ACTransmission}
-    iter = PSY.get_components(T, sys)
-    sizehint!(vec, length(iter))
-    for br in iter
-        _in_ybus(br) && push!(vec, br)
-    end
-    return
-end
-
-function _populate_ybus_branch_vector!(
-    vec::Vector{T},
-    sys::PSY.System,
     closed_switches::Set{String},
-) where {T <: PSY.DiscreteControlledACBranch}
+) where {T <: PSY.ACTransmission}
     iter = PSY.get_components(T, sys)
     sizehint!(vec, length(iter))
     for br in iter
@@ -68,11 +56,11 @@ function _get_ybus_two_terminal_ac_branches(
         Vector{PSY.DiscreteControlledACBranch}(),
         Vector{PSY.SeriesCompensator}(),
     )
-    _populate_ybus_branch_vector!(branches.lines, sys)
-    _populate_ybus_branch_vector!(branches.generic_arc_impedances, sys)
-    _populate_ybus_branch_vector!(branches.two_winding_transformers, sys)
+    _populate_ybus_branch_vector!(branches.lines, sys, closed_switches)
+    _populate_ybus_branch_vector!(branches.generic_arc_impedances, sys, closed_switches)
+    _populate_ybus_branch_vector!(branches.two_winding_transformers, sys, closed_switches)
     _populate_ybus_branch_vector!(branches.breaker_switches, sys, closed_switches)
-    _populate_ybus_branch_vector!(branches.series_compensators, sys)
+    _populate_ybus_branch_vector!(branches.series_compensators, sys, closed_switches)
     return branches
 end
 

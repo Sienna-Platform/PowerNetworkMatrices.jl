@@ -521,7 +521,7 @@ end
     open_switch.r = 0.0
     open_switch.x = 0.01
     open_switch.available = true
-    open_switch.branch_status = PSY.DiscreteControlledBranchStatus.OPEN
+    PSY.set_branch_status!(open_switch, PSY.DiscreteControlledBranchStatus.OPEN)
     PSY.add_component!(sys, open_switch)
 
     line_outage = _fixed_outage()

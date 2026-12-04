@@ -96,20 +96,37 @@ _is_closed_switch(::PSY.ACTransmission, ::Set{String}) = false
 _is_closed_switch(parallel_br::AbstractBranchesParallel, closed_switches::Set{String}) =
     any(br -> _is_closed_switch(br, closed_switches), parallel_br)
 
-# A closed switch keeps its buses so that it stays an arc, so skipping its merge is expected.
-# Any other skip means irreducible buses blocked a merge, which deserves a warning.
+# A closed switch keeps its buses so that it stays an arc, so skipping its merge is expected;
+# it warns that the ComplexF32 Ybus diagonal at its buses is approximate. Any other skip means
+# irreducible buses blocked a merge. Each switch, and each bus pair, warns once per process.
 function _log_skipped_zero_impedance_merge(
-    br::Union{PSY.ACTransmission, AbstractBranchesParallel},
+    br::PSY.ACTransmission,
     from_no::Int,
     to_no::Int,
     closed_switches::Set{String},
+    min_x_eps::Float64,
 )
     if _is_closed_switch(br, closed_switches)
-        @debug "Zero-impedance closed switch between buses $from_no and $to_no kept as an arc."
+        _warn_zero_impedance_closed_switch(br, from_no, to_no, min_x_eps)
     else
         @warn "Zero-impedance branch between two irreducible buses $from_no and $to_no; skipping merge." maxlog =
-            1
+            1 _id = (:zero_impedance_irreducible_pair, from_no, to_no)
     end
+    return
+end
+
+# The series admittance of a zero-impedance switch is near `1/min_x_eps`, where the ComplexF32
+# Ybus diagonal can only hold multiples of `eps(Float32(·))`. The DC matrices are Float64.
+function _warn_zero_impedance_closed_switch(
+    br::PSY.ACTransmission,
+    from_no::Int,
+    to_no::Int,
+    min_x_eps::Float64,
+)
+    name = get_name(br)
+    bound = eps(Float32(abs(_finite_series_susceptance(br, min_x_eps)))) / 2
+    @warn "Zero-impedance closed switch $name between buses $from_no and $to_no is kept as an arc. It is exact in the DC matrices, but the $(YBUS_ELTYPE) Ybus diagonal at its buses can be off by up to $bound pu." maxlog =
+        1 _id = (:zero_impedance_closed_switch, name)
     return
 end
 
@@ -161,7 +178,13 @@ function _zero_impedance_merges(
                 push!(nr.removed_arcs, arc_key)
                 continue
             elseif from_irred && to_irred
-                _log_skipped_zero_impedance_merge(br, from_no, to_no, closed_switches)
+                _log_skipped_zero_impedance_merge(
+                    br,
+                    from_no,
+                    to_no,
+                    closed_switches,
+                    min_x_eps,
+                )
                 continue
             elseif _joins_hvdc_terminals(nr, hvdc_terminals, from_no, to_no)
                 throw(
