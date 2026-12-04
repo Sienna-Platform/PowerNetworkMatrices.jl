@@ -92,6 +92,14 @@ end
 _row_sum(ybus, bus) =
     sum(ComplexF64, ybus.data[PNM.get_bus_lookup(ybus)[bus], :]; init = zero(ComplexF64))
 
+# The row-sum error at `bus` of `ybus` against its true shunt, and the bound the documented
+# single narrowing of the diagonal allows there.
+function _row_sum_error_and_bound(ybus, open_ybus, bus)
+    i = PNM.get_bus_lookup(ybus)[bus]
+    err = abs(_row_sum(ybus, bus) - _row_sum(open_ybus, bus))
+    return err, eps(Float32(abs(ybus.data[i, i]))) / 2
+end
+
 @testset "zero-impedance closed switch keeps the AC row sum" begin
     # r = x = 0 stamps the substitute admittance 1/min_x_eps = 1e6 pu, where a ComplexF32
     # diagonal holds only multiples of eps(Float32(1e6)) = 0.0625 pu.
@@ -107,12 +115,71 @@ _row_sum(ybus, bus) =
     # Without the switch, a bus row sums to its true shunt.
     open_ybus = PNM.Ybus(sys)
     for bus in (bus1, bus3)
-        true_shunt = _row_sum(open_ybus, bus)
-        @test abs(_row_sum(ybus, bus) - true_shunt) <= bound
+        err, diagonal_bound = _row_sum_error_and_bound(ybus, open_ybus, bus)
+        @test diagonal_bound == bound
+        @test err <= diagonal_bound
     end
     # The DC susceptance is exact.
     nr = PNM.get_network_reduction_data(ybus)
     @test get_dc_arc_susceptance(switch, nr) == 1e6
+end
+
+@testset "two zero-impedance closed switches at one bus keep the AC row sums" begin
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    buses = sort!(collect(PSY.get_components(PSY.ACBus, sys)); by = PSY.get_number)
+    switches = PSY.DiscreteControlledACBranch[]
+    # Bus 3 is the hub: neither 1-3 nor 3-5 has a branch in c_sys14.
+    for (name, i, j) in (("zero_tie_13", 1, 3), ("zero_tie_35", 3, 5))
+        arc = PSY.Arc(buses[i], buses[j])
+        PSY.add_component!(sys, arc)
+        switch = PSY.DiscreteControlledACBranch(nothing)
+        switch.name = name
+        switch.arc = arc
+        switch.x = 0.0
+        switch.r = 0.0
+        switch.available = true
+        PSY.set_branch_status!(switch, PSY.DiscreteControlledBranchStatus.OPEN)
+        PSY.add_component!(sys, switch)
+        push!(switches, switch)
+    end
+    ybus =
+        @test_logs (:warn, r"zero_tie_13") (:warn, r"zero_tie_35") match_mode = :any PNM.Ybus(
+            sys;
+            closed_switches = switches,
+        )
+    open_ybus = PNM.Ybus(sys)
+    hub = PNM.get_bus_lookup(ybus)[PSY.get_number(buses[3])]
+    # Both switches stamp 1e6 pu on the hub bus, where a Float32 step is 0.125 pu.
+    @test abs(ybus.data[hub, hub]) > 2e6
+    for bus in PSY.get_number.(buses[[1, 3, 5]])
+        err, bound = _row_sum_error_and_bound(ybus, open_ybus, bus)
+        @test err <= bound
+    end
+end
+
+@testset "a parallel pair of zero-impedance closed switches warns once per switch" begin
+    sys, first_switch, (bus1, bus3) =
+        _sys_with_open_switch(; x = 0.0, r = 0.0, name = "pair_switch_a")
+    second_switch = PSY.DiscreteControlledACBranch(nothing)
+    second_switch.name = "pair_switch_b"
+    second_switch.arc = PSY.get_arc(first_switch)
+    second_switch.x = 0.0
+    second_switch.r = 0.0
+    second_switch.available = true
+    PSY.set_branch_status!(second_switch, PSY.DiscreteControlledBranchStatus.OPEN)
+    PSY.add_component!(sys, second_switch)
+    logs, ybus = Test.collect_test_logs() do
+        PNM.Ybus(sys; closed_switches = [first_switch, second_switch])
+    end
+    nr = PNM.get_network_reduction_data(ybus)
+    @test haskey(PNM.get_parallel_branch_map(nr), (bus1, bus3))
+    switch_warnings = [
+        l.message for
+        l in logs if l.level == Logging.Warn && occursin("closed switch", l.message)
+    ]
+    @test length(switch_warnings) == 2
+    @test count(m -> occursin("closed switch pair_switch_a ", m), switch_warnings) == 1
+    @test count(m -> occursin("closed switch pair_switch_b ", m), switch_warnings) == 1
 end
 
 @testset "closed_switches never adds an unavailable switch" begin
