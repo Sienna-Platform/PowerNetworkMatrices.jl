@@ -129,7 +129,7 @@ end
     @test length(rev) == length(fwd)
     @test sum(PNM.get_equivalent_shift.(rev)) ≈ -sum(PNM.get_equivalent_shift.(fwd))
 
-    @test_throws ErrorException PNM.arc_equivalent_branches(nr, (7, 9))
+    @test_throws ArgumentError PNM.arc_equivalent_branches(nr, (7, 9))
 end
 
 @testset "has_single_pi_equivalent by arc" begin
@@ -138,7 +138,7 @@ end
     @test !PNM.has_single_pi_equivalent(nr, (1, 2))
     @test !PNM.has_single_pi_equivalent(nr, (2, 1))
     @test PNM.has_single_pi_equivalent(nr, (2, 3))
-    @test_throws ErrorException PNM.has_single_pi_equivalent(nr, (7, 9))
+    @test_throws ArgumentError PNM.has_single_pi_equivalent(nr, (7, 9))
 
     lossless = _mk_line_pst_parallel_system(; pst_r = 0.0)
     nr0 = get_network_reduction_data(Ybus(lossless))

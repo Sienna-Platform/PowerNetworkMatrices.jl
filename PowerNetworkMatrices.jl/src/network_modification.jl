@@ -500,14 +500,26 @@ function _remaining_arc_susceptance(
     remaining::Vector{PSY.ACTransmission},
     arc_tuple::Tuple{Int, Int},
 )::Float64
-    isempty(remaining) && return _added_arc_susceptance(nr, arc_tuple)
-    if length(remaining) == 1
-        entry = only(remaining)
-    else
-        entry = MixedBranchesParallel(remaining, get_arc_tuple(bp), EMPTY_TWO_PORT, false)
-    end
     added = get(get_added_arc_impedance_map(nr), arc_tuple, nothing)
-    return _ba_entry_susceptance(entry, added, nr)
+    return _remaining_group(
+        () -> _added_arc_susceptance(nr, arc_tuple),
+        entry -> _ba_entry_susceptance(entry, added, nr),
+        remaining,
+        get_arc_tuple(bp),
+    )
+end
+
+# A parallel group once only its `remaining` members conduct: `on_empty()` when none does,
+# else `on_entry` of the lone member or of a group of the rest framed on `arc_key`.
+function _remaining_group(
+    on_empty,
+    on_entry,
+    remaining::Vector{PSY.ACTransmission},
+    arc_key::Tuple{Int, Int},
+)
+    isempty(remaining) && return on_empty()
+    length(remaining) == 1 && return on_entry(only(remaining))
+    return on_entry(_build_chain_merge_group(remaining, arc_key))
 end
 
 # Susceptance BA holds for the Ward equivalent filed on `arc_tuple` alone; zero when none.
@@ -531,7 +543,7 @@ function _arc_outage_delta_bs(
 )::Tuple{Float64, Float64}
     added_map = get_added_arc_impedance_map(nr)
     haskey(added_map, arc_tuple) || return (-b_arc, -b_arc)
-    entry, _ = _resolve_arc_entry(nr, arc_tuple)
+    _, entry = _resolve_arc_entry(nr, arc_tuple)
     entry === added_map[arc_tuple] && return (-b_arc, -b_arc)
     own = _ba_arc_susceptance(entry, nr)
     # `b_arc` is the magnitude BA holds; the kernel applies the sign of the signed arc sum, so
