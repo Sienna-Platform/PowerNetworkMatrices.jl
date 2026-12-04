@@ -1,9 +1,15 @@
 """
-Holds the user-supplied irreducible bus set, the arcs of selected branches, and the applied reduction specs.
+Holds the user-supplied irreducible bus set, the arcs and ids of selected branches, and the
+applied reduction specs.
 `user_irreducible_buses` is seeded once by `Ybus(sys; irreducible_buses=...)` and
 read by every `get_reduction` so the user portion is shared across reductions;
 per-step `NetworkReductionData.irreducible_buses` adds each reduction's
 system-derived complement on top.
+`user_kept_arcs` holds the `(from, to)` bus numbers of every selected AC branch and
+transformer winding; the zero-impedance merge never joins the two ends of one.
+`user_kept_branches` holds the ids of the selected branches. When the merge skips a
+zero-impedance arc, it logs at debug level if a selected branch on that arc is what kept it,
+and at info level otherwise.
 """
 @kwdef mutable struct ReductionContainer
     user_irreducible_buses::Set{Int} = Set{Int}()
@@ -16,7 +22,19 @@ system-derived complement on top.
 end
 
 get_user_irreducible_buses(rb::ReductionContainer) = rb.user_irreducible_buses
+"""
+$(TYPEDSIGNATURES)
+
+Return the `(from, to)` bus-number pairs of the selected AC branches and transformer
+windings. The zero-impedance merge never joins the two ends of a kept arc into one bus.
+"""
 get_user_kept_arcs(rb::ReductionContainer) = rb.user_kept_arcs
+
+"""
+$(TYPEDSIGNATURES)
+
+Return the ids of the selected branches whose arcs the zero-impedance merge keeps.
+"""
 get_user_kept_branches(rb::ReductionContainer) = rb.user_kept_branches
 get_zero_impedance_reduction(rb::ReductionContainer) = rb.zero_impedance_reduction
 has_zero_impedance_reduction(rb::ReductionContainer) =

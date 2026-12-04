@@ -271,6 +271,7 @@ Return the map from each bus that the zero-impedance branch reduction merged awa
 its merged group kept. Buses that other reductions removed are not in the map. Unlike
 `get_mapped_bus_number`, which also follows radial and degree-two reductions, this map holds
 zero-impedance merges only. A later reduction can still remove the bus a group kept.
+The returned `Dict` is the reduction's own map, not a copy: do not mutate it.
 """
 get_zero_impedance_merge_map(nr::NetworkReductionData) = nr.merged_bus_pairs
 

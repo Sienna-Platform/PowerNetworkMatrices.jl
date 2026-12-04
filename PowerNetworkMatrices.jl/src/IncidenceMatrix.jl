@@ -52,9 +52,9 @@ function get_reduction(
     # rather than throwing a raw KeyError on the lookup below.
     validate_buses(A, user_irreducible)
     # A pinned bus absorbed by a prior merge is protected through the bus that replaced it.
-    reverse_bus_search_map = get_network_reduction_data(A).reverse_bus_search_map
+    merge_map = get_network_reduction_data(A).reverse_bus_search_map
     irreducible_positions = Set([
-        A.lookup[2][get(reverse_bus_search_map, x, x)] for x in user_irreducible
+        A.lookup[2][get(merge_map, x, x)] for x in user_irreducible
     ])
     exempt_positions = union(get_ref_bus_position(A), irreducible_positions)
     bus_reduction_map, reverse_bus_search_map, radial_arcs, final_arc_map =
