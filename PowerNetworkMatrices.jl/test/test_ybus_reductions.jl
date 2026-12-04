@@ -356,6 +356,17 @@ end
     @test merged == 1
 end
 
+@testset "ZeroImpedanceBranchReduction: an unavailable HVDC line does not keep a jumper" begin
+    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    _set_zero_impedance!(get_component(Line, sys, "Line4"))  # bus 2 → 4
+    _add_hvdc_4_2!(sys)
+    set_available!(get_component(TwoTerminalGenericHVDCLine, sys, "HVDC_4_2"), false)
+
+    nrd = get_network_reduction_data(Ybus(sys))
+    @test PNM.get_mapped_bus_number(nrd, 4) == 2
+    @test (2, 4) ∈ PNM.get_removed_arcs(nrd)
+end
+
 @testset "ZeroImpedanceBranchReduction: transformer arcs are excluded" begin
     sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
     t = get_component(TwoWindingTransformer, sys, "Trans4")  # from=7, to=8
@@ -772,6 +783,24 @@ _line_arc(br) =
 _mapped_arc(nrd, arc::Tuple{Int, Int}) =
     (PNM.get_mapped_bus_number(nrd, arc[1]), PNM.get_mapped_bus_number(nrd, arc[2]))
 
+@testset "ZeroImpedanceBranchReduction: HVDC skip names its line next to a kept arc" begin
+    # One zero-impedance group {2, 4, 5} guards both the selected Line7 (4-5) and the
+    # terminals of HVDC_4_2, so the guard holds a kept pair ahead of the HVDC pair.
+    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    _set_zero_impedance!(get_component(Line, sys, "Line4"))  # bus 2 → 4
+    _set_zero_impedance!(get_component(Line, sys, "Line7"))  # bus 4 → 5
+    _add_hvdc_4_2!(sys)
+
+    ybus =
+        @test_logs (:info, r"arc \(2, 4\) is not merged.*HVDC_4_2 \(buses 4 and 2\)") match_mode =
+            :any Ybus(sys; irreducible_buses = make_selector(Line, "Line7"))
+    nrd = get_network_reduction_data(ybus)
+    mapped = Dict(b => PNM.get_mapped_bus_number(nrd, b) for b in (2, 4, 5))
+    @test length(unique(values(mapped))) == 3
+    @test _has_arc_between(ybus, mapped[2], mapped[4])
+    @test _has_arc_between(ybus, mapped[4], mapped[5])
+end
+
 @testset "A selected zero-impedance branch keeps its arc" begin
     sys = _zero_lines!(PSB.build_system(PSB.PSITestSystems, "c_sys14"), ("Line3",))
     ybus = @test_logs (:debug, r"arc \(2, 3\) holds a selected branch") min_level =
@@ -927,12 +956,9 @@ end
 @testset "Many kept arcs: merge result is correct" begin
     sys = PSB.build_system(PSB.MatpowerTestSystems, "matpower_ACTIVSg10k_sys")
     lines = sort!(collect(get_components(Line, sys)); by = get_name)
+    collapsed(nrd, ls) = count(l -> ((a, b) = _mapped_arc(nrd, _line_arc(l)); a == b), ls)
     ybus = Ybus(sys; irreducible_buses = make_selector(Line))
-    nrd = get_network_reduction_data(ybus)
-    for line in lines
-        a, b = _mapped_arc(nrd, _line_arc(line))
-        @test a != b
-    end
+    @test collapsed(get_network_reduction_data(ybus), lines) == 0
 
     # Short every seventh line and keep the rest: the merge then joins buses around
     # many kept arcs, and none of them may collapse.
@@ -940,14 +966,20 @@ end
     _zero_lines!(sys, zeroed)
     ybus = Ybus(sys; irreducible_buses = make_selector(l -> get_name(l) ∉ zeroed, Line))
     nrd = get_network_reduction_data(ybus)
-    @test !isempty(nrd.reverse_bus_search_map)
-    collapsed = 0
-    for line in lines
-        get_name(line) ∈ zeroed && continue
-        a, b = _mapped_arc(nrd, _line_arc(line))
-        collapsed += a == b
+    kept_lines = filter(l -> get_name(l) ∉ zeroed, lines)
+    zeroed_lines = filter(l -> get_name(l) ∈ zeroed, lines)
+    @test collapsed(nrd, kept_lines) == 0
+
+    # The merge is maximal: a zeroed line whose ends stay apart joins two groups that the
+    # ends of some kept arc also span, so merging it would collapse that kept arc.
+    kept_group_pairs = Set(minmax(_mapped_arc(nrd, _line_arc(l))...) for l in kept_lines)
+    merged = collapsed(nrd, zeroed_lines)
+    unblocked = count(zeroed_lines) do l
+        a, b = _mapped_arc(nrd, _line_arc(l))
+        return a != b && minmax(a, b) ∉ kept_group_pairs
     end
-    @test collapsed == 0
+    @test merged > 0
+    @test unblocked == 0
 end
 
 @testset "ZeroImpedanceBranchReduction: custom susceptance_threshold" begin

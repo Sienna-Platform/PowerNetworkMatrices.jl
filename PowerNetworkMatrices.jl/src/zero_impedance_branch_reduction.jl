@@ -17,7 +17,7 @@ survives (REF over PV over PQ), and the from-bus survives a tie.
 Irreducible buses do not affect the merge: a pinned bus can be merged into another bus,
 and later reductions keep the bus it merged into. Selected branches do: the merge never
 joins the two ends of a selected AC branch (or of a winding of a selected three-winding
-transformer) into one bus, nor the two terminals of a two-terminal HVDC line. A
+transformer) into one bus, nor the two terminals of an available two-terminal HVDC line. A
 zero-impedance branch whose merge would do so is not merged and keeps its arc, with its
 reactance raised to `minimum_retained_impedance` when `r == x == 0`.
 

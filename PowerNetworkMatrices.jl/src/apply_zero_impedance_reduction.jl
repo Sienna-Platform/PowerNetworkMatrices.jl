@@ -179,7 +179,7 @@ function _zero_impedance_arc_keys(
 end
 
 # The bus pairs the merge must never join into one bus: the ends of each kept arc, then the
-# terminals of each two-terminal HVDC line (`pairs[1:n_kept]` and `pairs[n_kept+1:end]`,
+# terminals of each available two-terminal HVDC line (`pairs[1:n_kept]` and `pairs[n_kept+1:end]`,
 # with `hvdc_lines` naming the latter). Only pairs with both ends in one zero-impedance
 # group can be violated, so `pairs` holds just those. `watch` maps each merge root to the
 # indices of the pairs with an end under it; a join checks the shorter of its two roots'
@@ -191,10 +191,10 @@ struct _MergeGuard
     watch::Dict{Int, Vector{Int}}
 end
 
-# `(name, (from, to))` for every two-terminal HVDC line in `sys`.
+# `(name, (from, to))` for every available two-terminal HVDC line in `sys`.
 function _hvdc_terminal_pairs(sys::PSY.System)
     pairs = Tuple{String, Tuple{Int, Int}}[]
-    for hvdc in PSY.get_components(PSY.TwoTerminalHVDC, sys)
+    for hvdc in PSY.get_available_components(PSY.TwoTerminalHVDC, sys)
         arc = PSY.get_arc(hvdc)
         push!(
             pairs,
