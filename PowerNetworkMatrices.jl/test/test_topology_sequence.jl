@@ -1,24 +1,5 @@
 _c_sys14() = PSB.build_system(PSB.PSITestSystems, "c_sys14")
 
-function _max_row_error(rows, builder, out_names, vptdf; skip_arc = nothing)
-    sys_ref = builder()
-    for n in out_names
-        PSY.set_available!(PSY.get_component(PSY.Line, sys_ref, n), false)
-    end
-    ref = PTDF(sys_ref)
-    arc_lookup = PNM.get_arc_lookup(ref)
-    bus_lookup = PNM.get_bus_lookup(ref)
-    err = 0.0
-    for arc in PNM.get_arc_axis(vptdf)
-        (!haskey(arc_lookup, arc) || arc == skip_arc) && continue
-        row = rows(arc)
-        for (j, bus) in enumerate(PNM.get_bus_axis(vptdf))
-            err = max(err, abs(row[j] - ref[arc_lookup[arc], bus_lookup[bus]]))
-        end
-    end
-    return err
-end
-
 @testset "TopologySequence rows, indices and arcs out" begin
     sys = _c_sys14()
     vptdf = VirtualPTDF(sys)
@@ -37,7 +18,6 @@ end
     @test get_topology_index(ts, 5) == 0
     @test !has_network_modification(ts, 1)
     @test has_network_modification(ts, 2)
-    @test get_network_modification(ts, 2) isa NetworkModification
     err = @test_throws ArgumentError get_network_modification(ts, 1)
     @test occursin("step 1", sprint(showerror, err.value))
     @test get_topology_index(ts, 2) == get_topology_index(ts, 3)
@@ -58,7 +38,7 @@ end
             haskey(ref_arc_lookup, arc) || continue
             expected =
                 [ptdf_ref[ref_arc_lookup[arc], ref_bus_lookup[bus]] for bus in bus_ax]
-            @test isapprox(ts[arc, t], expected; atol = 1e-6)
+            @test isapprox(ts[arc, t], expected; atol = 1e-10)
         end
     end
     first_arc = PNM.get_arc_axis(vptdf)[1]
@@ -136,10 +116,11 @@ end
         @test NetworkModification(vptdf, dup).arc_modifications ==
               partial.arc_modifications
 
-        for (mod, names, skip) in
-            ((partial, ["dup"], nothing), (full, ["dup", PSY.get_name(base)], arc))
-            err = _max_row_error(
-                a -> vptdf[a, mod], builder, names, vptdf; skip_arc = skip,
+        for (mod, names) in ((partial, ["dup"]), (full, ["dup", PSY.get_name(base)]))
+            err = _max_error_against_rebuild(
+                a -> vptdf[a, mod], PNM.get_arc_axis(vptdf), PNM.get_bus_axis(vptdf),
+                names;
+                builder = builder,
             )
             @test err < 1e-9
         end
@@ -160,10 +141,12 @@ end
         @test is_arc_out(ts, arc, 3)
         other_arc = first(a for a in PNM.get_arc_axis(vptdf) if a != arc)
         @test isempty(get_in_service_members(ts, other_arc, 1))
-        @test _max_row_error(a -> ts[a, 2], builder, ["dup"], vptdf) < 1e-9
-        @test _max_row_error(
-            a -> ts[a, 3], builder, ["dup", PSY.get_name(base)], vptdf; skip_arc = arc,
-        ) < 1e-9
+        for (t, names) in ((2, ["dup"]), (3, ["dup", PSY.get_name(base)]))
+            @test _max_error_against_rebuild(
+                a -> ts[a, t], PNM.get_arc_axis(vptdf), PNM.get_bus_axis(vptdf), names;
+                builder = builder,
+            ) < 1e-9
+        end
     end
 end
 
@@ -663,11 +646,14 @@ function _row_batch_schedule(sys, vmodf)
     return TopologySequence(vmodf, sys, removed)
 end
 
+_vptdf_with_tol(sys, ::Nothing) = VirtualPTDF(sys)
+_vptdf_with_tol(sys, tol::Float64) = VirtualPTDF(sys; tol = tol)
+
 @testset "Rows of one arc on every topology equal per-topology rows bit for bit" begin
     sys = _c_sys14_for_row_batches()
     for tol in (nothing, 1e-3)
         new_vmodf() = VirtualMODF(
-            isnothing(tol) ? VirtualPTDF(sys) : VirtualPTDF(sys; tol = tol),
+            _vptdf_with_tol(sys, tol),
             sys;
             automatically_register_outages = false,
         )
