@@ -70,7 +70,7 @@ function VirtualMODF(
         Dict{NetworkModification, WoodburyFactors}(),
         Dict{NetworkModification, RowCache{RowCacheValue}}(),
         max_cache_size_bytes,
-        Tier2Cache(max_column_cache_bytes),
+        Tier2Cache(max_column_cache_bytes, length(get_bus_axis(core))),
     )
 end
 

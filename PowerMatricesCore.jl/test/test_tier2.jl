@@ -35,9 +35,9 @@ function _five_bus_live(core, out)
 end
 
 # Empty tier-1 caches and a `Tier2Cache` for `core`.
-function _five_bus_caches(max_column_cache_bytes = 2^20)
+function _five_bus_caches(core)
     return (
-        PMC.Tier2Cache(max_column_cache_bytes),
+        PMC.Tier2Cache(2^20, size(core.BA, 1)),
         Dict{PMC.NetworkModification, PMC.WoodburyFactors}(),
         Dict{PMC.NetworkModification, PMC.RowCache{PMC.RowCacheValue}}(),
     )
@@ -111,7 +111,7 @@ const _FIVE_BUS_TIER2_CASES = [
 @testset "five-bus two-tier rows match a dense post-outage PTDF" begin
     core = _five_bus_core()
     n_arc = size(core.BA, 2)
-    caches = _five_bus_caches()
+    caches = _five_bus_caches(core)
     nets = [_five_bus_network(k, c) for (k, c) in _FIVE_BUS_TIER2_CASES]
     for m in 1:n_arc
         rows = _five_bus_rows(core, caches, m, nets)
@@ -130,7 +130,7 @@ end
 
 @testset "five-bus base-topology rows are the modification's rows bit for bit" begin
     core = _five_bus_core()
-    caches = _five_bus_caches()
+    caches = _five_bus_caches(core)
     net = _five_bus_network(Int[], [2, 3])
     _, woodbury, row_caches = caches
     for m in 1:size(core.BA, 2)
@@ -147,7 +147,7 @@ end
 @testset "the five-bus column cache is bounded and evicts the least recently used column" begin
     core = _five_bus_core()
     n_bus = size(core.BA, 1)
-    cache = PMC.Tier2Cache(2 * n_bus * sizeof(Float64))
+    cache = PMC.Tier2Cache(2 * n_bus * sizeof(Float64), n_bus)
     B = _five_bus_laplacian(core, Int[])
     X = zeros(n_bus, n_bus)
     X[2:end, 2:end] = inv(B[2:end, 2:end])
@@ -165,15 +165,15 @@ end
             Dict{PMC.NetworkModification, PMC.RowCache{PMC.RowCacheValue}}())
     @test stats.columns == (; entries = 2, bytes = 2 * n_bus * sizeof(Float64), hits = 1,
         misses = 3)
-    tiny = PMC.Tier2Cache(n_bus * sizeof(Float64) - 1)
+    tiny = PMC.Tier2Cache(n_bus * sizeof(Float64) - 1, n_bus)
+    @test iszero(PMC.get_max_columns(tiny))
     @lock core.solver_lock PMC._cached_column!(tiny, core, 2, 3)
     @test isempty(PMC.get_column_cache(tiny))
-    @test PMC.get_column_cache_bytes(tiny)[] == 0
 end
 
 @testset "retaining keeps the columns and drops tier-2 entries; clearing empties all" begin
     core = _five_bus_core()
-    caches = _five_bus_caches()
+    caches = _five_bus_caches(core)
     cache, woodbury, row_caches = caches
     nets = [_five_bus_network([6], [1]), _five_bus_network([1], [6]),
         _five_bus_network(Int[], [2])]

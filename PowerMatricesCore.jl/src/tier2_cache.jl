@@ -29,11 +29,13 @@ Every function on a `Tier2Cache` requires the caller to hold the `solver_lock` o
         For each key of `column_cache`, the value of `column_clock` at its last lookup.
 - `column_clock::Base.RefValue{Int}`:
         Count of column cache lookups and insertions; it orders `column_last_use`.
-- `column_cache_bytes::Base.RefValue{Int}`:
-        Bytes held by `column_cache`.
+- `column_bytes::Int`:
+        Bytes of one base solve, a column of one entry per bus.
 - `max_column_cache_bytes::Int`:
-        Bound on `column_cache_bytes`; the least recently used columns are evicted to keep
-        it.
+        Bound on the bytes held by `column_cache`.
+- `max_columns::Int`:
+        The number of columns that fit in `max_column_cache_bytes`; the least recently used
+        columns are evicted to keep `column_cache` within it.
 - `column_hits::Base.RefValue{Int}`, `column_misses::Base.RefValue{Int}`:
         Lookups of `column_cache` served from it and solved, since the last
         [`clear_caches!`](@ref).
@@ -44,36 +46,43 @@ struct Tier2Cache
     column_cache::Dict{Tuple{Int, Int}, Vector{Float64}}
     column_last_use::Dict{Tuple{Int, Int}, Int}
     column_clock::Base.RefValue{Int}
-    column_cache_bytes::Base.RefValue{Int}
+    column_bytes::Int
     max_column_cache_bytes::Int
+    max_columns::Int
     column_hits::Base.RefValue{Int}
     column_misses::Base.RefValue{Int}
 end
 
 """
-    Tier2Cache(max_column_cache_bytes::Int) -> Tier2Cache
+    Tier2Cache(max_column_cache_bytes::Int, n_bus::Int) -> Tier2Cache
 
-Empty caches whose base solves are bounded by `max_column_cache_bytes`.
+Empty caches whose base solves, `n_bus` entries each, are bounded by
+`max_column_cache_bytes`.
 """
-Tier2Cache(max_column_cache_bytes::Int) = Tier2Cache(
-    Dict{PostContingencyNetwork, WoodburyFactors}(),
-    Dict{PostContingencyNetwork, RowCache{RowCacheValue}}(),
-    Dict{Tuple{Int, Int}, Vector{Float64}}(),
-    Dict{Tuple{Int, Int}, Int}(),
-    Ref(0),
-    Ref(0),
-    max_column_cache_bytes,
-    Ref(0),
-    Ref(0),
-)
+function Tier2Cache(max_column_cache_bytes::Int, n_bus::Int)
+    column_bytes = n_bus * sizeof(Float64)
+    return Tier2Cache(
+        Dict{PostContingencyNetwork, WoodburyFactors}(),
+        Dict{PostContingencyNetwork, RowCache{RowCacheValue}}(),
+        Dict{Tuple{Int, Int}, Vector{Float64}}(),
+        Dict{Tuple{Int, Int}, Int}(),
+        Ref(0),
+        column_bytes,
+        max_column_cache_bytes,
+        fld(max_column_cache_bytes, column_bytes),
+        Ref(0),
+        Ref(0),
+    )
+end
 
 get_tier2_factor_cache(c::Tier2Cache) = c.tier2_factor_cache
 get_tier2_row_caches(c::Tier2Cache) = c.tier2_row_caches
 get_column_cache(c::Tier2Cache) = c.column_cache
 get_column_last_use(c::Tier2Cache) = c.column_last_use
 get_column_clock(c::Tier2Cache) = c.column_clock
-get_column_cache_bytes(c::Tier2Cache) = c.column_cache_bytes
+get_column_bytes(c::Tier2Cache) = c.column_bytes
 get_max_column_cache_bytes(c::Tier2Cache) = c.max_column_cache_bytes
+get_max_columns(c::Tier2Cache) = c.max_columns
 get_column_hits(c::Tier2Cache) = c.column_hits
 get_column_misses(c::Tier2Cache) = c.column_misses
 
@@ -86,8 +95,8 @@ The base solve `B⁻¹(e_a − e_b)` for `(a, b) = (min(p, q), max(p, q))` in fu
 from the column cache or solved on `core` and cached on a miss. For `p > q` this is
 `−B⁻¹(e_p − e_q)`; the caller negates it. The returned vector is the cached one and must not
 be mutated. Inserting evicts the least recently used columns to keep the cache within
-`max_column_cache_bytes`; a column larger than the bound is returned without being cached.
-The caller holds `core.solver_lock`.
+`max_columns`; when no column fits in `max_column_cache_bytes`, the column is returned
+without being cached. The caller holds `core.solver_lock`.
 """
 function _cached_column!(cache::Tier2Cache, core::FactorCore, p::Int, q::Int)
     key = (min(p, q), max(p, q))
@@ -123,20 +132,17 @@ function _cached_column!(cache::Tier2Cache, core::FactorCore, p::Int, q::Int)
 end
 
 function _insert_column!(cache::Tier2Cache, key::Tuple{Int, Int}, column::Vector{Float64})
+    max_columns = get_max_columns(cache)
+    iszero(max_columns) && return
     columns = get_column_cache(cache)
     last_use = get_column_last_use(cache)
-    bytes = get_column_cache_bytes(cache)
-    limit = get_max_column_cache_bytes(cache)
-    column_bytes = sizeof(column)
-    column_bytes > limit && return
-    while bytes[] + column_bytes > limit
+    while length(columns) >= max_columns
         oldest = _least_recently_used(last_use)
         delete!(last_use, oldest)
-        bytes[] -= sizeof(pop!(columns, oldest))
+        delete!(columns, oldest)
     end
     columns[key] = column
     _touch_column!(cache, key)
-    bytes[] += column_bytes
     return
 end
 
@@ -526,7 +532,7 @@ function cache_statistics(
 )
     columns = (;
         entries = length(get_column_cache(cache)),
-        bytes = get_column_cache_bytes(cache)[],
+        bytes = length(get_column_cache(cache)) * get_column_bytes(cache),
         hits = get_column_hits(cache)[],
         misses = get_column_misses(cache)[],
     )
@@ -552,7 +558,6 @@ function clear_caches!(cache::Tier2Cache)
     empty!(get_column_cache(cache))
     empty!(get_column_last_use(cache))
     get_column_clock(cache)[] = 0
-    get_column_cache_bytes(cache)[] = 0
     get_column_hits(cache)[] = 0
     get_column_misses(cache)[] = 0
     return
