@@ -70,16 +70,13 @@ function _ba_arc_ends(
 end
 
 # From and to bus positions of arc `e`. An arc without susceptance has no BA entries and is
-# read from the incidence matrix.
+# read from the arc axis.
 function _arc_ends(core::FactorCore, e::Int)::Tuple{Int, Int}
     length(nzrange(core.BA, e)) == 2 &&
         return _ba_arc_ends(core.BA, core.arc_susceptance_signs[e], e)
-    row = core.A[e, :]
-    buses = SparseArrays.nonzeroinds(row)
-    vals = SparseArrays.nonzeros(row)
-    from = buses[findfirst(==(Int8(1)), vals)]
-    to = buses[findfirst(==(Int8(-1)), vals)]
-    return (from, to)
+    from, to = get_arc_axis(core)[e]
+    bus_lookup = get_bus_lookup(core)
+    return (bus_lookup[from], bus_lookup[to])
 end
 
 function _arc_form_basis(
@@ -163,17 +160,16 @@ function _woodbury_basis(
 
     killed = [i for i in 1:n_bus if live_start[i] && !live_post[i]]
     if !isempty(killed)
-        bus_arcs = SparseArrays.sparse(transpose(BA))
-        bus_arcs_rv = rowvals(bus_arcs)
+        bus_arcs_rv = rowvals(core.A)
         visited = Set{Int}()
-        for x in killed, nz in nzrange(bus_arcs, x)
+        for x in killed, nz in nzrange(core.A, x)
             e = bus_arcs_rv[nz]
             e in visited && continue
             push!(visited, e)
-            from, to = _arc_ends(core, e)
-            (live_start[from] && live_start[to]) || continue
             b = signs[e] * _post_modification_susceptance(core.arc_susceptances, e, start)
             abs(b) < MODF_ISLANDING_TOLERANCE && continue
+            from, to = _arc_ends(core, e)
+            (live_start[from] && live_start[to]) || continue
             push!(edges, (from, to, b))
         end
     end
