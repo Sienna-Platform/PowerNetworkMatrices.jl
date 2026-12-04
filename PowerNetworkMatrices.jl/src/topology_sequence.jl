@@ -462,41 +462,71 @@ function get_topology_ptdf_rows(
     return get_post_modification_ptdf_rows(ts.vmodf, arc, mods)
 end
 
+# The components of `ctg_components` still in service on topology `k`.
+function _remaining_contingency_components(ts::TopologySequence, k::Int, ctg_components)
+    iszero(k) && return collect(PSY.Component, ctg_components)
+    already_out = Base.IdSet{PSY.Component}(ts.removed[k])
+    return PSY.Component[c for c in ctg_components if !(c in already_out)]
+end
+
+# The modification that takes the base network to topology `k` with the contingency's
+# remaining components also out, both resolved together. Throws when every component of the
+# contingency is already out on `k`.
 function _post_contingency_modification(ts::TopologySequence, k::Int, ctg_components)
-    already_out = IdDict{PSY.Component, Nothing}()
-    if k != 0
-        for c in ts.removed[k]
-            already_out[c] = nothing
-        end
-    end
-    remaining = [c for c in ctg_components if !haskey(already_out, c)]
-    isempty(remaining) && return nothing
-    return NetworkModification(
-        ts.vmodf,
-        ts.sys,
-        vcat(collect(keys(already_out)), remaining),
+    remaining = _remaining_contingency_components(ts, k, ctg_components)
+    isempty(remaining) && throw(
+        ArgumentError(
+            "Every component of the contingency is already out on topology $k, so it has \
+            no post-contingency modification.",
+        ),
     )
+    iszero(k) && return NetworkModification(ts.vmodf, ts.sys, remaining)
+    return NetworkModification(ts.vmodf, ts.sys, vcat(ts.removed[k], remaining))
 end
 
 """
-    get_post_contingency_network(ts::TopologySequence, t::Int, contingency_id::Int) -> Union{PostContingencyNetwork, Nothing}
+    has_post_contingency_network(ts::TopologySequence, t::Int, contingency_id::Int) -> Bool
+
+Whether the `PSY.Outage` with IS id `contingency_id` has a post-contingency network at step
+`t`: some of its available associated components are still in service on the topology in
+effect at `t`. When every one of them is already out, the contingency changes nothing at
+`t` and [`get_post_contingency_network`](@ref) throws.
+"""
+function has_post_contingency_network(ts::TopologySequence, t::Int, contingency_id::Int)
+    k = get_topology_index(ts, t)
+    components = _contingency_components(ts, contingency_id)
+    return !isempty(_remaining_contingency_components(ts, k, components))
+end
+
+"""
+    get_post_contingency_network(ts::TopologySequence, t::Int, contingency_id::Int) -> PostContingencyNetwork
 
 The [`PostContingencyNetwork`](@ref) of the `PSY.Outage` with IS id
 `contingency_id` on the topology in effect at step `t`. The outage's available associated
 components are resolved through the sequence's system on the sequence's first query for
 the outage and reused for every later step, and those already out at `t` are dropped.
-Returns `nothing` when none remain, since the contingency then changes nothing.
-Steps on the same topology return equal networks.
+Throws an `ArgumentError` when none remain, since the contingency then changes nothing; see
+[`has_post_contingency_network`](@ref).
+
+Steps on the same topology return equal networks, but each call builds K ∪ c anew through
+the system. Callers that need the networks of many steps loop over the distinct topologies,
+as [`get_topology_index`](@ref) numbers them, and reuse each network for every step on it.
 """
 function get_post_contingency_network(ts::TopologySequence, t::Int, contingency_id::Int)
+    has_post_contingency_network(ts, t, contingency_id) || throw(
+        ArgumentError(
+            "The contingency $contingency_id has no post-contingency network at step \
+            $t: every component of it is already out. Check \
+            has_post_contingency_network first.",
+        ),
+    )
     k = get_topology_index(ts, t)
     post =
         _post_contingency_modification(ts, k, _contingency_components(ts, contingency_id))
-    isnothing(post) && return nothing
     # A modification keeps entries that change nothing, which deriving a tier-2 modification
     # drops; taking `post` unchanged on the base topology keeps the network equal to the
     # registered contingency's.
-    k == 0 && return _base_topology_network(post, contingency_id)
+    iszero(k) && return _base_topology_network(post, contingency_id)
     topology = _topology_modification(ts, k)
     return PostContingencyNetwork(
         _Tier2Derived(),

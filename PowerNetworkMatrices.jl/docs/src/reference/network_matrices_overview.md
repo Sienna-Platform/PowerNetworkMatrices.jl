@@ -126,8 +126,10 @@ A [`PTDF`](@ref) of the rebuilt network instead gives such an island a reference
 A [`TopologySequence`](@ref) assigns each time step a topology K, the base network with the components out at that step removed.
 [`get_post_contingency_network`](@ref) returns the [`PostContingencyNetwork`](@ref) of a registered contingency c on the topology of a step, the network K ∪ c.
 Steps on the same topology return equal networks, so they share every cached factor and row.
-When every component of the contingency is already out at the step, K ∪ c is K and there is no post-contingency network: the function returns `nothing`.
-[`get_post_contingency_ptdf_rows`](@ref) accepts only networks, so use the row of the topology K itself for such a step.
+Each call builds K ∪ c anew, so callers that need many steps loop over the distinct topologies that [`get_topology_index`](@ref) numbers.
+When every component of the contingency is already out at the step, K ∪ c is K and there is no post-contingency network.
+[`has_post_contingency_network`](@ref) tells whether a step has one, and `get_post_contingency_network` throws an `ArgumentError` for a step that does not.
+Use the row of the topology K itself for such a step.
 `PostContingencyNetwork(vmodf, contingency_id)` returns the network of a registered contingency on the base topology.
 
 [`get_post_contingency_ptdf_rows`](@ref) returns one monitored arc's rows on several post-contingency networks from a single solve of its base column.

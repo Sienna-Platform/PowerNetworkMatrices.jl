@@ -883,8 +883,9 @@ function _window_in_use(vmodf, sys, removed, contingency_id)
     in_use = Set{Union{NetworkModification, PostContingencyNetwork}}()
     for t in eachindex(removed)
         has_network_modification(ts, t) && push!(in_use, get_network_modification(ts, t))
-        net = get_post_contingency_network(ts, t, contingency_id)
-        isnothing(net) || push!(in_use, net)
+        if has_post_contingency_network(ts, t, contingency_id)
+            push!(in_use, get_post_contingency_network(ts, t, contingency_id))
+        end
     end
     return ts, in_use
 end
@@ -892,8 +893,9 @@ end
 function _query_window!(vmodf, ts, contingency_id, arcs, n_steps)
     for t in 1:n_steps, arc in arcs
         ts[arc, t]
+        has_post_contingency_network(ts, t, contingency_id) || continue
         net = get_post_contingency_network(ts, t, contingency_id)
-        isnothing(net) || get_post_contingency_ptdf_rows(vmodf, arc, [net])
+        get_post_contingency_ptdf_rows(vmodf, arc, [net])
     end
     return
 end

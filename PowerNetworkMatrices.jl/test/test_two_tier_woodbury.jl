@@ -71,14 +71,24 @@ _arc_fields(m::PNM.ArcModification) = (
     @test only(network.post_contingency.arc_modifications).opened == 2
 end
 
-@testset "a contingency already out gives no network" begin
+@testset "a contingency already out has no post-contingency network" begin
     sys, vmodf, ids = _two_tier_system(["Line3"])
+    line3 = _two_tier_line(sys, "Line3")
     ts = TopologySequence(
         vmodf,
         sys,
-        [Set{PSY.Component}([_two_tier_line(sys, "Line3")])],
+        [Set{PSY.Component}(), Set{PSY.Component}([line3])],
     )
-    @test isnothing(get_post_contingency_network(ts, 1, ids["Line3"]))
+    id = ids["Line3"]
+    @test has_post_contingency_network(ts, 1, id)
+    @test get_post_contingency_network(ts, 1, id) == PostContingencyNetwork(vmodf, id)
+    @test !has_post_contingency_network(ts, 2, id)
+    err = @test_throws ArgumentError get_post_contingency_network(ts, 2, id)
+    message = sprint(showerror, err.value)
+    @test occursin("step 2", message)
+    @test occursin("contingency $id", message)
+    k = get_topology_index(ts, 2)
+    @test_throws ArgumentError PNM._post_contingency_modification(ts, k, [line3])
 end
 
 @testset "steps on one topology share one network" begin
@@ -225,7 +235,6 @@ end
 @testset "two-tier rows match rebuilt systems" begin
     for builder in unique(first.(_TWO_TIER_CASES))
         r = _two_tier_rows(builder)
-        @test all(!isnothing, r.nets)
         bus_axis = PNM.get_bus_axis(r.vmodf)
         # Fresh caches on the same factorization, so the comparison is exact on any backend.
         fresh = VirtualMODF(PNM.get_core(r.vmodf), r.sys)

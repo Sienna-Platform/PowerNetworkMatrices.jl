@@ -46,6 +46,7 @@ const POM_PNM_NAMES = Symbol[
     :get_transformer,
     :get_woodbury_cache,
     :has_network_modification,
+    :has_post_contingency_network,
     :is_arc_out,
     :MixedBranchesParallel,
     :NetworkModification,

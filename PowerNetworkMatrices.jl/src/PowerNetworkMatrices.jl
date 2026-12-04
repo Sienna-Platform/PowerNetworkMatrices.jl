@@ -110,6 +110,7 @@ export is_arc_out
 export get_in_service_members
 export get_in_service_entry
 export get_arc_shift_injection
+export has_post_contingency_network
 export get_post_contingency_network
 export get_post_contingency_ptdf_rows
 export get_tier2_modification
