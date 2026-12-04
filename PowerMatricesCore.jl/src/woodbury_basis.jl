@@ -1,16 +1,16 @@
 """
-    _kron_component(terminals, dead, edges) -> Union{Nothing, Matrix{Float64}}
+    _kron_component(terminals, dead, edges) -> Tuple{Bool, Matrix{Float64}}
 
 Kron reduction onto `terminals` of the Laplacian of `edges` (`(i, j, susceptance)` in bus
-positions) over the nodes `terminals ∪ dead`. Returns `R[2:k, 2:k]` of the `k × k` reduced
-Laplacian `R`, or `nothing` when the dead block has a pivot below
+positions) over the nodes `terminals ∪ dead`. Returns `(true, R[2:k, 2:k])` of the `k × k`
+reduced Laplacian `R`, or `(false, zeros(0, 0))` when the dead block has a pivot below
 `MODF_ISLANDING_TOLERANCE` relative to its largest absolute diagonal entry.
 """
 function _kron_component(
     terminals::Vector{Int},
     dead::Vector{Int},
     edges::Vector{Tuple{Int, Int, Float64}},
-)::Union{Nothing, Matrix{Float64}}
+)::Tuple{Bool, Matrix{Float64}}
     k = length(terminals)
     n = k + length(dead)
     local_index = Dict{Int, Int}()
@@ -37,12 +37,12 @@ function _kron_component(
         F = LinearAlgebra.lu(dead_block; check = false)
         threshold = MODF_ISLANDING_TOLERANCE * largest
         if iszero(largest) || any(i -> abs(F.factors[i, i]) < threshold, 1:(n - k))
-            return nothing
+            return false, zeros(0, 0)
         end
         coupling = lap[(k + 1):n, 1:k]
         R .-= transpose(coupling) * (F \ coupling)
     end
-    return R[2:k, 2:k]
+    return true, R[2:k, 2:k]
 end
 
 # Whether each bus is in an island holding a reference bus; an empty `labels` means every bus.
@@ -70,16 +70,13 @@ function _ba_arc_ends(
 end
 
 # From and to bus positions of arc `e`. An arc without susceptance has no BA entries and is
-# read from the incidence matrix.
+# read from the arc axis.
 function _arc_ends(core::FactorCore, e::Int)::Tuple{Int, Int}
     length(nzrange(core.BA, e)) == 2 &&
         return _ba_arc_ends(core.BA, core.arc_susceptance_signs[e], e)
-    row = core.A[e, :]
-    buses = SparseArrays.nonzeroinds(row)
-    vals = SparseArrays.nonzeros(row)
-    from = buses[findfirst(==(Int8(1)), vals)]
-    to = buses[findfirst(==(Int8(-1)), vals)]
-    return (from, to)
+    from, to = get_arc_axis(core)[e]
+    bus_lookup = get_bus_lookup(core)
+    return (bus_lookup[from], bus_lookup[to])
 end
 
 function _arc_form_basis(
@@ -115,12 +112,11 @@ function _start_live_change(
 end
 
 """
-    _woodbury_basis(core, start, start_labels, change, post_labels) -> WoodburyBasis
+    _woodbury_basis(core, start, live_start, change, live_post) -> WoodburyBasis
 
 Minimal-rank Woodbury basis of `change` applied to the starting network, which `start` takes
-the base network to. `start_labels` and `post_labels` are the island labels of the starting
-and post-change networks (`Int[]` when every bus is live); a bus is live when its island holds
-a reference bus.
+the base network to. `live_start` and `live_post` mark the buses live on the starting and
+post-change networks (see `_live_buses`); a bus is live when its island holds a reference bus.
 
 The changed subgraph holds each changed arc between buses live after the change, weighted by
 the signed susceptance it loses, and each in-service starting arc with an end that the change
@@ -136,16 +132,13 @@ Throws an `ArgumentError` when a bus dead on the starting network is live after 
 function _woodbury_basis(
     core::FactorCore,
     start::Vector{ArcModification},
-    start_labels::Vector{Int},
+    live_start::Vector{Bool},
     change::Vector{ArcModification},
-    post_labels::Vector{Int},
+    live_post::Vector{Bool},
 )::WoodburyBasis
     BA = core.BA
     signs = core.arc_susceptance_signs
     n_bus = size(BA, 1)
-    ref_positions = _ref_bus_positions(core)
-    live_start = _live_buses(start_labels, ref_positions, n_bus)
-    live_post = _live_buses(post_labels, ref_positions, n_bus)
     revived = findfirst(i -> live_post[i] && !live_start[i], 1:n_bus)
     isnothing(revived) || throw(
         ArgumentError(
@@ -167,17 +160,16 @@ function _woodbury_basis(
 
     killed = [i for i in 1:n_bus if live_start[i] && !live_post[i]]
     if !isempty(killed)
-        bus_arcs = SparseArrays.sparse(transpose(BA))
-        bus_arcs_rv = rowvals(bus_arcs)
+        bus_arcs_rv = rowvals(core.A)
         visited = Set{Int}()
-        for x in killed, nz in nzrange(bus_arcs, x)
+        for x in killed, nz in nzrange(core.A, x)
             e = bus_arcs_rv[nz]
             e in visited && continue
             push!(visited, e)
-            from, to = _arc_ends(core, e)
-            (live_start[from] && live_start[to]) || continue
             b = signs[e] * _post_modification_susceptance(core.arc_susceptances, e, start)
             abs(b) < MODF_ISLANDING_TOLERANCE && continue
+            from, to = _arc_ends(core, e)
+            (live_start[from] && live_start[to]) || continue
             push!(edges, (from, to, b))
         end
     end
@@ -215,8 +207,8 @@ function _woodbury_basis(
         terminals = sort!([b for b in nodes if live_post[b]])
         length(terminals) < 2 && continue
         dead = sort!([b for b in nodes if !live_post[b]])
-        R = _kron_component(terminals, dead, es)
-        isnothing(R) && return _arc_form_basis(core, arc_change)
+        ok, R = _kron_component(terminals, dead, es)
+        ok || return _arc_form_basis(core, arc_change)
         for t in @view terminals[2:end]
             push!(p, t)
             push!(q, terminals[1])

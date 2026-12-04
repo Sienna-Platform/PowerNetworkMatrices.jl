@@ -973,11 +973,13 @@ end
 end
 
 @testset "Woodbury correction: buffer form matches allocating form, allocation-free" begin
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys5")
+    builder = () -> PSB.build_system(PSB.PSITestSystems, "c_sys5")
+    sys = builder()
     vptdf = VirtualPTDF(sys)
     core = PNM.get_core(vptdf)
     arc_sus = core.arc_susceptances
-    n_arcs = length(PNM.get_arc_axis(vptdf))
+    arc_axis = PNM.get_arc_axis(vptdf)
+    n_arcs = length(arc_axis)
     buf_zm = zeros(4)
     buf_coeff = zeros(4)
     for arcs in ([1], [1, 2], [1, 2, 3])
@@ -986,6 +988,11 @@ end
             [ArcModification(e, -arc_sus[e]) for e in arcs],
         )
         wf = compute_woodbury_factors(vptdf, mod)
+        names = [
+            PSY.get_name(br) for br in PSY.get_components(PSY.ACTransmission, sys) if
+            _arc_numbers(br) in arc_axis[arcs]
+        ]
+        islands, _ = _rebuilt_reference_islands(builder, names)
         for m in 1:n_arcs
             m in arcs && continue
             b_pre = arc_sus[m]
@@ -995,7 +1002,7 @@ end
             z = copy(z0)
             PNM._woodbury_correction!(z, buf_zm, buf_coeff, core.BA, b_pre, b_post, m, wf)
             @test z == expected
-            if PMC._outside_reference_islands(core, wf, m)
+            if !any(island -> first(arc_axis[m]) in island, islands)
                 @test all(iszero, apply_woodbury_correction(vptdf, m, wf))
             else
                 @test z ≈ apply_woodbury_correction(vptdf, m, wf) atol = 1e-12
