@@ -209,22 +209,29 @@ end
 
 # --- Post-contingency rows ---
 
-function _cached_row_at(caches::Dict, key, m::Int)
-    rc = get(caches, key, nothing)
-    (isnothing(rc) || !haskey(rc, m)) && return nothing
-    return rc[m]
-end
-
 # `net`'s rows live, on the base topology, in the tier-1 row cache of its tier-2 modification;
 # otherwise in the network's own tier-2 row cache.
+function _has_cached_post_contingency_row(
+    cache::Tier2Cache,
+    row_caches::Dict{NetworkModification, RowCache{RowCacheValue}},
+    net::PostContingencyNetwork,
+    m::Int,
+)::Bool
+    _on_base_topology(net) && return _has_cached_row(row_caches, net.tier2, m)
+    return _has_cached_row(get_tier2_row_caches(cache), net, m)
+end
+
+_has_cached_row(caches::Dict, key, m::Int) = haskey(caches, key) && haskey(caches[key], m)
+
+# The cached row of monitored arc `m` on `net`; see `_has_cached_post_contingency_row`.
 function _cached_post_contingency_row(
     cache::Tier2Cache,
     row_caches::Dict{NetworkModification, RowCache{RowCacheValue}},
     net::PostContingencyNetwork,
     m::Int,
-)
-    _on_base_topology(net) && return _cached_row_at(row_caches, net.tier2, m)
-    return _cached_row_at(get_tier2_row_caches(cache), net, m)
+)::RowCacheValue
+    _on_base_topology(net) && return row_caches[net.tier2][m]
+    return get_tier2_row_caches(cache)[net][m]
 end
 
 function _post_contingency_row_cache!(
@@ -438,13 +445,12 @@ function _post_contingency_ptdf_rows!(
         k = get!(slot_of, net, length(slot_of) + 1)
         slot[i] = k
         k <= length(values) && continue
-        cached = _cached_post_contingency_row(cache, row_caches, net, m)
-        if isnothing(cached)
+        if _has_cached_post_contingency_row(cache, row_caches, net, m)
+            push!(values, _cached_post_contingency_row(cache, row_caches, net, m))
+        else
             push!(values, Float64[])
             push!(pending, net)
             push!(pending_slots, k)
-        else
-            push!(values, cached)
         end
     end
     if !isempty(pending)

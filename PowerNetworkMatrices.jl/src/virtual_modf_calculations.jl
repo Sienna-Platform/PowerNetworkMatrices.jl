@@ -539,42 +539,17 @@ modification's Woodbury factors are cached as for `getindex`.
 Rows are read from and written to the per-modification row caches exactly as
 `vmodf[monitored, mods[i]]` would, so mixing this function with `getindex` sees one cache
 state. A modification whose row is cached needs no correction; when every row is cached no
-solve runs. The core's `solver_lock` is held for the whole call. The caller owns the
-returned copies.
+solve runs. Row caches are created only once the rows exist, so a call that throws leaves
+none. The core's `solver_lock` is held for the whole call. The caller owns the returned
+copies.
 """
 function get_post_modification_ptdf_rows(
     vmodf::VirtualMODF,
     monitored::Union{Int, Tuple{Int, Int}},
     mods::AbstractVector{NetworkModification},
 )
-    core = get_core(vmodf)
-    m = _resolve_monitored_index(vmodf, monitored)
-    row_caches = get_row_caches(vmodf)
-    cutoff = get_cutoff(vmodf)
-    return @lock core.solver_lock begin
-        stored = Dict{NetworkModification, RowCacheValue}()
-        pending = NetworkModification[]
-        seen = Set{NetworkModification}()
-        for mod in mods
-            mod in seen && continue
-            push!(seen, mod)
-            rc = get!(() -> _new_modf_row_cache(vmodf), row_caches, mod)
-            if haskey(rc, m)
-                stored[mod] = rc[m]
-            else
-                push!(pending, mod)
-            end
-        end
-        if !isempty(pending)
-            plans = [_modf_row_plan(vmodf, m, mod) for mod in pending]
-            for (mod, row) in zip(pending, _rows_from_plans(core, m, plans))
-                value = apply_cutoff(cutoff, row)
-                row_caches[mod][m] = value
-                stored[mod] = value
-            end
-        end
-        RowCacheValue[copy(stored[mod]) for mod in mods]
-    end
+    networks = PostContingencyNetwork[_base_topology_network(mod) for mod in mods]
+    return get_post_contingency_ptdf_rows(vmodf, monitored, networks)
 end
 
 # --- Post-contingency rows on scheduled topologies (two-tier Woodbury) ---

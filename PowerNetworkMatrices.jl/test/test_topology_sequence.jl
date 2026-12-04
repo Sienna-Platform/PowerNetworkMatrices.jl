@@ -758,6 +758,24 @@ end
     @test all(_bitwise_equal.(index_rows, [fresh[arc, mod] for mod in mods]))
 end
 
+@testset "Rows on several modifications leave no row cache when a solve throws" begin
+    sys = _c_sys14()
+    line13 = PSY.get_component(PSY.Line, sys, "Line13")
+    PSY.set_x!(line13, 0.0 * u"CU")
+    vmodf = VirtualMODF(VirtualPTDF(sys), sys; automatically_register_outages = false)
+    line1 = PSY.get_component(PSY.Line, sys, "Line1")
+    good = NetworkModification(vmodf, sys, [line1])
+    no_susceptance = PNM.get_arc_lookup(vmodf)[_arc_numbers(line13)]
+    bad = NetworkModification("bad", [PNM.ArcModification(no_susceptance, -1.0)])
+    @test_throws r"zero DC susceptance" get_post_modification_ptdf_rows(
+        vmodf,
+        (1, 2),
+        [good, bad],
+    )
+    @test !haskey(PNM.get_row_caches(vmodf), good)
+    @test !haskey(PNM.get_row_caches(vmodf), bad)
+end
+
 _row_batch_component(sys, name) = something(
     PSY.get_component(PSY.Line, sys, name),
     PSY.get_component(PSY.TwoWindingTransformer, sys, name),
