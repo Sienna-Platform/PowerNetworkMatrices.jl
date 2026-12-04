@@ -52,10 +52,11 @@ end
 Base.hash(n::PostContingencyNetwork, h::UInt) = hash(n.key_hash, h)
 
 # Steps on one topology share its modification object, so identity settles most comparisons.
-Base.:(==)(a::PostContingencyNetwork, b::PostContingencyNetwork) =
-    a.key_hash == b.key_hash &&
-    (a.topology === b.topology || a.topology == b.topology) &&
-    (a.tier2 === b.tier2 || a.tier2 == b.tier2)
+function Base.:(==)(a::PostContingencyNetwork, b::PostContingencyNetwork)
+    return a.key_hash == b.key_hash &&
+           (a.topology === b.topology || a.topology == b.topology) &&
+           (a.tier2 === b.tier2 || a.tier2 == b.tier2)
+end
 
 """
     get_tier2_modification(net::PostContingencyNetwork) -> NetworkModification
@@ -103,64 +104,40 @@ components out at K and the contingency's are resolved together, so adding Δ to
 lands on `post` with no member-share formula. Δ keeps `post`'s label and islanding flag.
 """
 function _tier2_modification(post::NetworkModification, topology::NetworkModification)
-    arc_mods = _modification_difference(
-        ArcModification,
-        post.arc_modifications,
-        topology.arc_modifications,
-        m -> m.arc_index,
-        _arc_difference,
-        i -> ArcModification(i, 0.0),
+    arc_mods = _merge_arc_modifications(
+        vcat(
+            _arc_modification_vector(post),
+            map(_negated, _arc_modification_vector(topology)),
+        ),
     )
-    shunt_mods = _modification_difference(
-        ShuntModification,
-        post.shunt_modifications,
-        topology.shunt_modifications,
-        m -> m.bus_index,
-        _shunt_difference,
-        i -> ShuntModification(i, zero(YBUS_ELTYPE)),
+    shunt_mods = _merge_shunt_modifications(
+        vcat(
+            _shunt_modification_vector(post),
+            map(_negated, _shunt_modification_vector(topology)),
+        ),
     )
+    filter!(!_is_zero_change, arc_mods)
+    filter!(!_is_zero_change, shunt_mods)
     return NetworkModification(post.label, arc_mods, shunt_mods, post.is_islanding)
 end
 
-function _modification_difference(
-    ::Type{T},
-    post::Tuple{Vararg{T}},
-    topology::Tuple{Vararg{T}},
-    index_of::I,
-    difference::D,
-    zero_at::Z,
-)::Vector{T} where {T, I, D, Z}
-    by_index = Dict{Int, T}(index_of(m) => m for m in topology)
-    diffs = T[]
-    for m in post
-        i = index_of(m)
-        push!(diffs, difference(m, something(get(by_index, i, nothing), zero_at(i))))
-        delete!(by_index, i)
-    end
-    for (i, m) in by_index
-        push!(diffs, difference(zero_at(i), m))
-    end
-    filter!(!_is_zero_change, diffs)
-    return sort!(diffs; by = index_of)
-end
-
-_arc_difference(a::ArcModification, b::ArcModification) = ArcModification(
-    a.arc_index,
-    a.delta_b - b.delta_b,
-    a.delta_shift_injection - b.delta_shift_injection,
-    a.delta_y11 - b.delta_y11,
-    a.delta_y12 - b.delta_y12,
-    a.delta_y21 - b.delta_y21,
-    a.delta_y22 - b.delta_y22,
-    a.opened - b.opened,
+_negated(m::ArcModification) = ArcModification(
+    m.arc_index,
+    -m.delta_b,
+    -m.delta_shift_injection,
+    -m.delta_y11,
+    -m.delta_y12,
+    -m.delta_y21,
+    -m.delta_y22,
+    -m.opened,
 )
 
-_shunt_difference(a::ShuntModification, b::ShuntModification) =
-    ShuntModification(a.bus_index, a.delta_y - b.delta_y)
+_negated(m::ShuntModification) = ShuntModification(m.bus_index, -m.delta_y)
 
-_is_zero_change(m::ArcModification) =
-    iszero(m.delta_b) && iszero(m.delta_shift_injection) && iszero(m.delta_y11) &&
-    iszero(m.delta_y12) && iszero(m.delta_y21) && iszero(m.delta_y22) &&
-    iszero(m.opened)
+function _is_zero_change(m::ArcModification)
+    return iszero(m.delta_b) && iszero(m.delta_shift_injection) && iszero(m.delta_y11) &&
+           iszero(m.delta_y12) && iszero(m.delta_y21) && iszero(m.delta_y22) &&
+           iszero(m.opened)
+end
 
 _is_zero_change(m::ShuntModification) = iszero(m.delta_y)

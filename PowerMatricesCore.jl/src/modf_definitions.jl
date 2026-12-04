@@ -188,6 +188,15 @@ function _arc_modification_vector(mod::NetworkModification)
     return mods
 end
 
+function _shunt_modification_vector(mod::NetworkModification)
+    tup = mod.shunt_modifications
+    mods = Vector{ShuntModification}(undef, length(tup))
+    for i in eachindex(mods)
+        mods[i] = tup[i]
+    end
+    return mods
+end
+
 """
     ContingencySpec
 
