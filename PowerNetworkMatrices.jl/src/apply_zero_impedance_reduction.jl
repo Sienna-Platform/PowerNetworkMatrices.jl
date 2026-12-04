@@ -156,6 +156,31 @@ function _warn_zero_impedance_closed_switch(
     return
 end
 
+# Positions in `bus_lookup` of the buses of the zero-impedance closed switches, alone or in a
+# parallel group, that `_zero_impedance_merges` keeps as arcs. A closed switch's buses are
+# exempt from the reductions, so every such switch stays an arc.
+function _zero_impedance_switch_bus_indices(
+    nrd::NetworkReductionData,
+    reduction::ZeroImpedanceBranchReduction,
+    bus_lookup::Dict{Int, Int},
+)
+    indices = Int[]
+    closed_switches = get_closed_switches(get_reductions(nrd))
+    isempty(closed_switches) && return indices
+    susceptance_threshold = get_susceptance_threshold(reduction)
+    min_x_eps = get_minimum_retained_impedance(reduction)
+    resistance_tolerance = get_resistance_tolerance(reduction)
+    for branch_map in (get_direct_branch_map(nrd), get_parallel_branch_map(nrd))
+        for (arc_key, br) in branch_map
+            _is_closed_switch(br, closed_switches) || continue
+            _is_zero_impedance_arc(
+                br, susceptance_threshold, min_x_eps, resistance_tolerance) || continue
+            push!(indices, bus_lookup[arc_key[1]], bus_lookup[arc_key[2]])
+        end
+    end
+    return unique!(sort!(indices))
+end
+
 function get_reduction(
     ybus::Ybus,
     sys::PSY.System,

@@ -182,6 +182,33 @@ end
     @test count(m -> occursin("closed switch pair_switch_b ", m), switch_warnings) == 1
 end
 
+@testset "a Ybus without zero-impedance closed switches is the plain ComplexF32 assembly" begin
+    reference = Dict{String, Dict{Tuple{Int, Int}, ComplexF32}}()
+    for line in readlines(joinpath(TEST_DATA_DIR, "ybus_plain_assembly_reference.txt"))
+        startswith(line, "#") && continue
+        name, i, j, re, im = split(line)
+        entry = complex(
+            reinterpret(Float32, parse(UInt32, re; base = 16)),
+            reinterpret(Float32, parse(UInt32, im; base = 16)),
+        )
+        get!(Dict{Tuple{Int, Int}, ComplexF32}, reference, name)[(
+            parse(Int, i),
+            parse(Int, j),
+        )] = entry
+    end
+    @test length(reference) == 3
+    for (name, expected) in reference
+        data = PNM.Ybus(PSB.build_system(PSB.PSITestSystems, name)).data
+        rows, cols, vals = PNM.SparseArrays.findnz(data)
+        @test Set(zip(rows, cols)) == Set(keys(expected))
+        @test length(vals) == length(expected)
+        @test all(
+            isequal(v, expected[(i, j)]) for
+            (i, j, v) in zip(rows, cols, vals) if haskey(expected, (i, j))
+        )
+    end
+end
+
 @testset "closed_switches never adds an unavailable switch" begin
     sys, switch, arc = _sys_with_open_switch()
     PSY.set_available!(switch, false)

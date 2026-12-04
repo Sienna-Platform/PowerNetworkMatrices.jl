@@ -685,10 +685,12 @@ end
 
 # `sparse` sums a bus's diagonal entries in `YBUS_ELTYPE`, rounding after every term. Next to
 # the ~1e6 pu term of a zero-impedance closed switch, each rounding is as large as half a
-# Float32 step there. This sums every diagonal in ComplexF64 and narrows it once, so the stored
-# diagonal is within `eps(Float32(abs(Y[i, i])))/2` of the sum of its entries.
+# Float32 step there. At the bus positions `switch_buses`, this sums the diagonal in ComplexF64
+# and narrows it once, so the stored diagonal is within `eps(Float32(abs(Y[i, i])))/2` of the
+# sum of its entries. Every other entry keeps the value `sparse` gave it.
 function _narrow_diagonal_once!(
     ybus::SparseArrays.SparseMatrixCSC{YBUS_ELTYPE, Int},
+    switch_buses::Vector{Int},
     y11::Vector{YBUS_ELTYPE},
     y12::Vector{YBUS_ELTYPE},
     y21::Vector{YBUS_ELTYPE},
@@ -698,6 +700,7 @@ function _narrow_diagonal_once!(
     tb::Vector{Int},
     sb::Vector{Int},
 )
+    isempty(switch_buses) && return
     diagonal = zeros(ComplexF64, size(ybus, 1))
     for k in eachindex(fb)
         diagonal[fb[k]] += y11[k]
@@ -711,7 +714,7 @@ function _narrow_diagonal_once!(
     end
     rows = SparseArrays.rowvals(ybus)
     values = SparseArrays.nonzeros(ybus)
-    for i in axes(ybus, 2)
+    for i in switch_buses
         for p in SparseArrays.nzrange(ybus, i)
             if rows[p] == i
                 values[p] = YBUS_ELTYPE(diagonal[i])
@@ -827,9 +830,9 @@ and network reductions while maintaining connectivity analysis.
   `ZeroImpedanceBranchReduction` would merge (series admittance at or above its
   susceptance threshold; `r == x == 0` takes `1/min_x_eps`, 1e6 pu by default) stays an arc
   instead. It is exact in the DC matrices (`BA_Matrix`, `ABA_Matrix`, Float64) but
-  approximate in the `YBUS_ELTYPE` (ComplexF32) Y-bus: each bus diagonal is summed in
-  Float64 and stored once, so it is within `eps(Float32(abs(Y[i, i])))/2` of its exact
-  value, about 0.03125 pu near 1e6 pu and 0.0625 pu near 2e6 pu. Building with such a
+  approximate in the `YBUS_ELTYPE` (ComplexF32) Y-bus: the diagonal of each of its buses
+  is summed in Float64 and stored once, so it is within `eps(Float32(abs(Y[i, i])))/2` of
+  its exact value, about 0.03125 pu near 1e6 pu and 0.0625 pu near 2e6 pu. Building with such a
   switch warns once per switch.
 
 # Returns
@@ -990,7 +993,9 @@ function _build_ybus(
         busnumber,  # size (rows) - setting this explicitly is necessary for the case there are no branches
         busnumber,  # size (columns) - setting this explicitly is necessary for the case there are no branches
     )
-    _narrow_diagonal_once!(ybus, y11, y12, y21, y22, ysh, fb, tb, sb)
+    switch_buses =
+        _zero_impedance_switch_bus_indices(nr, zero_impedance_reduction, bus_lookup)
+    _narrow_diagonal_once!(ybus, switch_buses, y11, y12, y21, y22, ysh, fb, tb, sb)
     SparseArrays.dropzeros!(ybus)
 
     if make_arc_admittance_matrices
