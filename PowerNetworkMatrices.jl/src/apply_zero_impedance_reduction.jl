@@ -90,6 +90,97 @@ _bus_type_rank(bustype::Union{Nothing, ACBusTypes.Value}) =
         1
     end
 
+_is_closed_switch(switch::PSY.DiscreteControlledACBranch, closed_switches::Set{String}) =
+    PSY.get_name(switch) in closed_switches
+_is_closed_switch(::PSY.ACTransmission, ::Set{String}) = false
+_is_closed_switch(parallel_br::AbstractBranchesParallel, closed_switches::Set{String}) =
+    any(br -> _is_closed_switch(br, closed_switches), parallel_br)
+
+# A closed switch keeps its buses so that it stays an arc, so skipping its merge is expected;
+# it warns that the ComplexF32 Ybus diagonal at its buses is approximate. Any other skip means
+# irreducible buses blocked a merge. Each switch, and each bus pair, warns once per process.
+function _log_skipped_zero_impedance_merge(
+    br::PSY.ACTransmission,
+    from_no::Int,
+    to_no::Int,
+    closed_switches::Set{String},
+    min_x_eps::Float64,
+)
+    if _is_closed_switch(br, closed_switches)
+        _foreach_closed_switch(br, closed_switches) do switch
+            _warn_zero_impedance_closed_switch(switch, from_no, to_no, min_x_eps)
+        end
+    else
+        @warn "Zero-impedance branch between two irreducible buses $from_no and $to_no; skipping merge." maxlog =
+            1 _id = (:zero_impedance_irreducible_pair, from_no, to_no)
+    end
+    return
+end
+
+# Calls `f` on each switch of `br` listed in `closed_switches`: `br` itself, or the members of a
+# parallel group.
+_foreach_closed_switch(f::F, ::PSY.ACTransmission, ::Set{String}) where {F <: Function} =
+    nothing
+function _foreach_closed_switch(
+    f::F,
+    switch::PSY.DiscreteControlledACBranch,
+    closed_switches::Set{String},
+) where {F <: Function}
+    _is_closed_switch(switch, closed_switches) && f(switch)
+    return
+end
+function _foreach_closed_switch(
+    f::F,
+    parallel_br::AbstractBranchesParallel,
+    closed_switches::Set{String},
+) where {F <: Function}
+    for br in parallel_br
+        _foreach_closed_switch(f, br, closed_switches)
+    end
+    return
+end
+
+# A zero-impedance switch adds a series admittance of at least the reduction's susceptance
+# threshold (`1/min_x_eps` when `r == x == 0`) to its buses' diagonals, which the ComplexF32
+# Ybus stores to half a Float32 step at their magnitude. The DC matrices are Float64.
+function _warn_zero_impedance_closed_switch(
+    switch::PSY.DiscreteControlledACBranch,
+    from_no::Int,
+    to_no::Int,
+    min_x_eps::Float64,
+)
+    name = get_name(switch)
+    step = eps(Float32(abs(_finite_series_susceptance(switch, min_x_eps)))) / 2
+    @warn "Zero-impedance closed switch $name between buses $from_no and $to_no is kept as an arc. It is exact in the DC matrices, but the $(YBUS_ELTYPE) Ybus diagonal at its buses is accurate only to half a Float32 step at the diagonal's magnitude, eps(Float32(abs(Y[i, i])))/2: about $step pu from this switch alone." maxlog =
+        1 _id = (:zero_impedance_closed_switch, name)
+    return
+end
+
+# Positions in `bus_lookup` of the buses of the zero-impedance closed switches, alone or in a
+# parallel group, that `_zero_impedance_merges` keeps as arcs. A closed switch's buses are
+# exempt from the reductions, so every such switch stays an arc.
+function _zero_impedance_switch_bus_indices(
+    nrd::NetworkReductionData,
+    reduction::ZeroImpedanceBranchReduction,
+    bus_lookup::Dict{Int, Int},
+)
+    indices = Int[]
+    closed_switches = get_closed_switches(get_reductions(nrd))
+    isempty(closed_switches) && return indices
+    susceptance_threshold = get_susceptance_threshold(reduction)
+    min_x_eps = get_minimum_retained_impedance(reduction)
+    resistance_tolerance = get_resistance_tolerance(reduction)
+    for branch_map in (get_direct_branch_map(nrd), get_parallel_branch_map(nrd))
+        for (arc_key, br) in branch_map
+            _is_closed_switch(br, closed_switches) || continue
+            _is_zero_impedance_arc(
+                br, susceptance_threshold, min_x_eps, resistance_tolerance) || continue
+            push!(indices, bus_lookup[arc_key[1]], bus_lookup[arc_key[2]])
+        end
+    end
+    return unique!(sort!(indices))
+end
+
 function get_reduction(
     ybus::Ybus,
     sys::PSY.System,
@@ -105,7 +196,8 @@ function _zero_impedance_merges(
     reduction::ZeroImpedanceBranchReduction,
 )
     nr = NetworkReductionData()
-    user_irreducible = get_user_irreducible_buses(get_reductions(nrd))
+    exempt = get_reduction_exempt_buses(get_reductions(nrd))
+    closed_switches = get_closed_switches(get_reductions(nrd))
     hvdc_terminals = [
         (PSY.get_number(PSY.get_from(arc)), PSY.get_number(PSY.get_to(arc))) for
         arc in PSY.get_arc.(PSY.get_components(PSY.TwoTerminalHVDC, sys))
@@ -129,15 +221,21 @@ function _zero_impedance_merges(
                 br, susceptance_threshold, min_x_eps, resistance_tolerance) || continue
             from_no = get(nr.reverse_bus_search_map, arc_key[1], arc_key[1])
             to_no = get(nr.reverse_bus_search_map, arc_key[2], arc_key[2])
-            from_irred = from_no ∈ user_irreducible
-            to_irred = to_no ∈ user_irreducible
+            from_irred = from_no ∈ exempt
+            to_irred = to_no ∈ exempt
             if from_no == to_no
                 # Both endpoints already resolve into the same merged group: the arc is a
                 # self-loop, not a skipped merge, so it still has to be dropped.
                 push!(nr.removed_arcs, arc_key)
                 continue
             elseif from_irred && to_irred
-                @warn "Zero-impedance branch between two irreducible buses $from_no and $to_no; skipping merge."
+                _log_skipped_zero_impedance_merge(
+                    br,
+                    from_no,
+                    to_no,
+                    closed_switches,
+                    min_x_eps,
+                )
                 continue
             elseif _joins_hvdc_terminals(nr, hvdc_terminals, from_no, to_no)
                 throw(

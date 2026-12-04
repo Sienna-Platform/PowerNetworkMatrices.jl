@@ -1,19 +1,42 @@
 """
-Holds the user-supplied irreducible bus set and the applied reduction specs.
-`user_irreducible_buses` is seeded once by `Ybus(sys; irreducible_buses=...)` and
-read by every `get_reduction` so the user portion is shared across reductions;
-per-step `NetworkReductionData.irreducible_buses` adds each reduction's
-system-derived complement on top.
+Holds the Ybus build configuration and the applied reduction specs.
+
+- `exempt_buses`: the buses every reduction keeps: those selected by
+  `Ybus(sys; irreducible_buses)`, the buses of each closed switch, and the buses internal
+  callers pass to the build (VirtualMODF outage protection)
+- `closed_switches`: names of the available switches passed as `Ybus(sys; closed_switches)`,
+  included in the network as closed regardless of their `branch_status`
+
+The zero-impedance, radial and degree-two reductions exempt `exempt_buses` (see
+`get_reduction_exempt_buses`); per-step `NetworkReductionData.irreducible_buses` adds each
+reduction's system-derived complement on top. A Ward reduction keeps only its study buses,
+so it rejects a study area that leaves out any of them.
 """
 @kwdef mutable struct ReductionContainer
-    user_irreducible_buses::Set{Int} = Set{Int}()
+    exempt_buses::Set{Int} = Set{Int}()
+    closed_switches::Set{String} = Set{String}()
     zero_impedance_reduction::Union{Nothing, ZeroImpedanceBranchReduction} = nothing
     radial_reduction::Union{Nothing, RadialReduction} = nothing
     degree_two_reduction::Union{Nothing, DegreeTwoReduction} = nothing
     ward_reduction::Union{Nothing, WardReduction} = nothing
 end
 
-get_user_irreducible_buses(rb::ReductionContainer) = rb.user_irreducible_buses
+"""
+    get_closed_switches(rb::ReductionContainer) -> Set{String}
+
+Names of the available switches passed as `Ybus(sys; closed_switches)`, which the build
+included as closed regardless of their `branch_status`.
+"""
+get_closed_switches(rb::ReductionContainer) = rb.closed_switches
+
+"""
+    get_reduction_exempt_buses(rb::ReductionContainer) -> Set{Int}
+
+The buses the zero-impedance, radial and degree-two reductions keep: those selected by
+`Ybus(sys; irreducible_buses)`, the buses of every switch in [`get_closed_switches`](@ref),
+and the buses internal callers pass to the build (VirtualMODF outage protection).
+"""
+get_reduction_exempt_buses(rb::ReductionContainer) = rb.exempt_buses
 get_zero_impedance_reduction(rb::ReductionContainer) = rb.zero_impedance_reduction
 has_zero_impedance_reduction(rb::ReductionContainer) =
     !isnothing(rb.zero_impedance_reduction)
@@ -69,8 +92,9 @@ function validate_reduction_type(
     return
 end
 
-# `user_irreducible_buses` and `zero_impedance_reduction` are configuration, seeded once
-# at Ybus construction; per-reduction steps never update them.
+# `exempt_buses`, `closed_switches` and
+# `zero_impedance_reduction` are configuration, seeded once at Ybus construction;
+# per-reduction steps never update them.
 function add_reduction!(r1::ReductionContainer, r2::ReductionContainer)
     if has_radial_reduction(r2)
         r1.radial_reduction = r2.radial_reduction
@@ -85,14 +109,15 @@ end
 
 Base.:(==)(x::ReductionContainer, y::ReductionContainer) = _fieldwise_equal(x, y)
 
-# Configuration fields (user_irreducible_buses, zero_impedance_reduction) don't count
-# toward emptiness; only applied-reduction slots do.
+# Configuration fields (exempt_buses, closed_switches,
+# zero_impedance_reduction) don't count toward emptiness; only applied-reduction slots do.
 function Base.isempty(rb::ReductionContainer)
     return all(isnothing, (rb.radial_reduction, rb.degree_two_reduction, rb.ward_reduction))
 end
 
 function Base.empty!(rb::ReductionContainer)
-    empty!(rb.user_irreducible_buses)
+    empty!(rb.exempt_buses)
+    empty!(rb.closed_switches)
     rb.zero_impedance_reduction = nothing
     rb.radial_reduction = nothing
     rb.degree_two_reduction = nothing

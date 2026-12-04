@@ -399,7 +399,7 @@ function add_branch_entries_to_ybus!(
     br::PSY.ACTransmission,
     nr::NetworkReductionData,
 )
-    _warn_if_zero_impedance(br, _minimum_retained_impedance(nr))
+    _warn_if_degenerate_impedance(br, _minimum_retained_impedance(nr))
     Y11, Y12, Y21, Y22 = ybus_branch_entries(br, nr)
     y11[branch_ix] = Y11
     y12[branch_ix] = Y12
@@ -543,7 +543,7 @@ function _ybus!(
         fb[offset_ix + ix + n_entries] = term_ix
         tb[offset_ix + ix + n_entries] = star_ix
         winding = ThreeWindingTransformerCircuit(br, circuit, i)
-        _warn_if_zero_impedance(winding, _minimum_retained_impedance(nr))
+        _warn_if_degenerate_impedance(winding, _minimum_retained_impedance(nr))
         (Y11, Y12, Y21, Y22) = ybus_branch_entries(winding, nr)
         y11[offset_ix + ix + n_entries] = Y11
         y12[offset_ix + ix + n_entries] = Y12
@@ -683,6 +683,48 @@ function _buildybus!(
     return (y11, y12, y21, y22, ysh, fb, tb, sb)
 end
 
+# `sparse` sums a bus's diagonal entries in `YBUS_ELTYPE`, rounding after every term. Next to
+# the ~1e6 pu term of a zero-impedance closed switch, each rounding is as large as half a
+# Float32 step there. At the bus positions `switch_buses`, this sums the diagonal in ComplexF64
+# and narrows it once, so the stored diagonal is within `eps(Float32(abs(Y[i, i])))/2` of the
+# sum of its entries. Every other entry keeps the value `sparse` gave it.
+function _narrow_diagonal_once!(
+    ybus::SparseArrays.SparseMatrixCSC{YBUS_ELTYPE, Int},
+    switch_buses::Vector{Int},
+    y11::Vector{YBUS_ELTYPE},
+    y12::Vector{YBUS_ELTYPE},
+    y21::Vector{YBUS_ELTYPE},
+    y22::Vector{YBUS_ELTYPE},
+    ysh::Vector{YBUS_ELTYPE},
+    fb::Vector{Int},
+    tb::Vector{Int},
+    sb::Vector{Int},
+)
+    isempty(switch_buses) && return
+    diagonal = zeros(ComplexF64, size(ybus, 1))
+    for k in eachindex(fb)
+        diagonal[fb[k]] += y11[k]
+        diagonal[tb[k]] += y22[k]
+        if fb[k] == tb[k]
+            diagonal[fb[k]] += y12[k] + y21[k]
+        end
+    end
+    for k in eachindex(sb)
+        diagonal[sb[k]] += ysh[k]
+    end
+    rows = SparseArrays.rowvals(ybus)
+    values = SparseArrays.nonzeros(ybus)
+    for i in switch_buses
+        for p in SparseArrays.nzrange(ybus, i)
+            if rows[p] == i
+                values[p] = YBUS_ELTYPE(diagonal[i])
+                break
+            end
+        end
+    end
+    return
+end
+
 function _is_available_shunt(x::PSY.StaticInjection)::Bool
     return PSY.get_available(x) && PSY.get_bustype(PSY.get_bus(x)) != ACBusTypes.ISOLATED
 end
@@ -736,6 +778,25 @@ function _resolve_antiparallel_adjacency!(
     return
 end
 
+# Closed switches are recorded and matched by name, so a switch from another system would
+# silently close whichever switch of `sys` shares its name.
+function _validate_closed_switches(
+    sys::PSY.System,
+    closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch},
+)
+    for switch in closed_switches
+        name = PSY.get_name(switch)
+        if PSY.get_component(typeof(switch), sys, name) !== switch
+            throw(
+                IS.ConflictingInputsError(
+                    "Closed switch $(name) is not a component of the system.",
+                ),
+            )
+        end
+    end
+    return
+end
+
 """
     Ybus(
         sys::PSY.System;
@@ -762,6 +823,17 @@ and network reductions while maintaining connectivity analysis.
 - `irreducible_buses::IS.ComponentSelector=IS.make_selector()`: Components whose buses the network
   reductions must keep. See [`get_irreducible_bus_numbers`](@ref) for the buses that each selected
   component type keeps.
+- `closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch}`: switches included as
+  closed regardless of `branch_status`, provided they are available; their names are
+  recorded in the reduction container (`get_closed_switches`). The reductions keep their
+  buses as irreducible buses. Each must be a component of `sys`. A switch that
+  `ZeroImpedanceBranchReduction` would merge (series admittance at or above its
+  susceptance threshold; `r == x == 0` takes `1/min_x_eps`, 1e6 pu by default) stays an arc
+  instead. It is exact in the DC matrices (`BA_Matrix`, `ABA_Matrix`, Float64) but
+  approximate in the `YBUS_ELTYPE` (ComplexF32) Y-bus: the diagonal of each of its buses
+  is summed in Float64 and stored once, so it is within `eps(Float32(abs(Y[i, i])))/2` of
+  its exact value, about 0.03125 pu near 1e6 pu and 0.0625 pu near 2e6 pu. Building with such a
+  switch warns once per switch.
 
 # Returns
 - `Ybus`: Constructed Y-bus matrix with network topology and electrical parameters
@@ -779,26 +851,38 @@ function Ybus(
     return _build_ybus(sys, get_irreducible_bus_numbers(sys, irreducible_buses); kwargs...)
 end
 
-# `user_irreducible` holds bus numbers. Internal callers that derive buses (VirtualMODF outage
-# protection) enter here; the public constructor takes a `ComponentSelector`.
+# `irreducible_buses` holds bus numbers. Internal callers that derive buses (VirtualMODF
+# outage protection) enter here; the public constructor takes a `ComponentSelector`.
 function _build_ybus(
     sys::PSY.System,
-    user_irreducible::Set{Int};
+    irreducible_buses::Set{Int};
     make_arc_admittance_matrices::Bool = false,
     network_reductions::Vector{NetworkReduction} = NetworkReduction[],
     include_constant_impedance_loads = true,
+    closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch} = PSY.DiscreteControlledACBranch[],
 )
     network_reductions, zero_impedance_reduction =
         _split_zero_impedance_reduction(network_reductions)
+    _validate_closed_switches(sys, closed_switches)
+    # The reductions never remove a switch the build closed, so its buses join the
+    # irreducible buses.
+    exempt = copy(irreducible_buses)
+    forced_closed = Set{String}()
+    for switch in closed_switches
+        PSY.get_available(switch) || continue
+        push!(forced_closed, PSY.get_name(switch))
+        _add_component_buses!(exempt, switch)
+    end
     ref_bus_numbers = Set{Int}()
     # Stored angles of the swing (REF) buses, used to pick the smallest-angle swing as the
     # representative when an island holds more than one (see `assign_reference_buses!`).
     ref_bus_angles = Dict{Int, Float64}()
-    # Seed the user set and ZIBR spec into the container so every reduction step and
-    # the assembly path can read them.
+    # Seed the build configuration and ZIBR spec into the container so every reduction
+    # step and the assembly path can read them.
     nr = NetworkReductionData(;
         reductions = ReductionContainer(;
-            user_irreducible_buses = user_irreducible,
+            exempt_buses = exempt,
+            closed_switches = forced_closed,
             zero_impedance_reduction = zero_impedance_reduction,
         ),
     )
@@ -829,7 +913,7 @@ function _build_ybus(
         bus_lookup[b] = ix
     end
     build_impedance_correction_factors!(nr, sys)
-    branches = _get_ybus_two_terminal_ac_branches(sys)
+    branches = _get_ybus_two_terminal_ac_branches(sys, forced_closed)
     transformer_3W =
         _get_filtered_components(PSY.ThreeWindingTransformer, sys, PSY.get_available)
     fixed_admittances =
@@ -909,6 +993,9 @@ function _build_ybus(
         busnumber,  # size (rows) - setting this explicitly is necessary for the case there are no branches
         busnumber,  # size (columns) - setting this explicitly is necessary for the case there are no branches
     )
+    switch_buses =
+        _zero_impedance_switch_bus_indices(nr, zero_impedance_reduction, bus_lookup)
+    _narrow_diagonal_once!(ybus, switch_buses, y11, y12, y21, y22, ysh, fb, tb, sb)
     SparseArrays.dropzeros!(ybus)
 
     if make_arc_admittance_matrices
@@ -2430,8 +2517,24 @@ function _validate_study_buses(ybus::Ybus, study_buses::Vector{Int})
     return nothing
 end
 
+# A Ward equivalent replaces the external network wholesale, so it cannot keep a bus outside
+# the study area.
+function _validate_exempt_buses_in_study_area(ybus::Ybus, study_buses::Vector{Int})
+    kept = get_reduction_exempt_buses(get_reductions(get_network_reduction_data(ybus)))
+    outside = sort!(collect(setdiff(kept, study_buses)))
+    isempty(outside) && return
+    throw(
+        IS.DataFormatError(
+            "WardReduction study_buses exclude the buses $(outside), which the reductions \
+            must keep for irreducible_buses or closed_switches. Add them to study_buses or \
+            remove the components that keep them.",
+        ),
+    )
+end
+
 function get_reduction(ybus::Ybus, ::PSY.System, reduction::WardReduction)
     study_buses = get_study_buses(reduction)
+    _validate_exempt_buses_in_study_area(ybus, study_buses)
     ref_bus_key = _validate_study_buses(ybus, study_buses)
     subnetwork_bus_axis = ybus.subnetwork_axes[ref_bus_key][1]
     bus_lookup = get_bus_lookup(ybus)

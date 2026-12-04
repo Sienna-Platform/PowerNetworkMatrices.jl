@@ -68,9 +68,9 @@ query is read from. Both need their arc to survive the reduction.
 Outaged *injectors* are excluded. They register with an empty `NetworkModification`, so no
 reduction can invalidate them.
 """
-_push_if_branch!(branches::Set{PSY.ACTransmission}, c::PSY.ACTransmission) =
+_push_if_branch!(branches::AbstractSet{PSY.ACTransmission}, c::PSY.ACTransmission) =
     push!(branches, c)
-_push_if_branch!(::Set{PSY.ACTransmission}, ::PSY.Component) = nothing
+_push_if_branch!(::AbstractSet{PSY.ACTransmission}, ::PSY.Component) = nothing
 
 function _contingency_relevant_branches(sys::PSY.System)
     branches = Set{PSY.ACTransmission}()
@@ -85,6 +85,15 @@ end
 
 _is_ward(::WardReduction) = true
 _is_ward(::NetworkReduction) = false
+
+# A Ward reduction keeps only its study buses, so outage protection outside them protects
+# nothing; the Ward contingency coverage check rejects the branch contingencies it would lose.
+function _restrict_to_study_areas!(buses::Set{Int}, reductions::Vector{NetworkReduction})
+    for ward in filter(_is_ward, reductions)
+        intersect!(buses, get_study_buses(ward))
+    end
+    return buses
+end
 
 """
 Reject a `WardReduction` whose study area does not contain every branch the MODF needs.

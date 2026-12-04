@@ -39,6 +39,7 @@ export restore_ybus_modification!
 export compute_ybus_delta
 export get_applied_reductions
 export get_irreducible_bus_numbers
+export get_closed_switches
 export DC_ABA_Matrix_Factorized
 export DC_ABA_Matrix_Unfactorized
 export DC_PTDF_Matrix
@@ -53,6 +54,7 @@ export equivalent_branch
 export arc_equivalent_branch
 export branch_admittance
 export get_effective_series_susceptance
+export get_dc_arc_susceptance
 export reduced_arc_admittance
 export three_winding_arcs
 export branch_flow_limits
@@ -60,6 +62,7 @@ export branch_flow_limits
 export apply_woodbury_correction
 export clear_all_caches!
 export clear_caches!
+export retain_modifications!
 export compute_woodbury_factors
 export factorize
 export get_post_modification_ptdf_row
@@ -95,6 +98,16 @@ export get_registered_contingencies
 export get_reductions
 export iterative_union_find
 export validate_connectivity
+export TopologySequence
+export get_topology_index
+export get_topology_ptdf_rows
+export get_network_modification
+export has_network_modification
+export get_islands
+export is_arc_out
+export get_in_service_members
+export get_in_service_entry
+export get_arc_shift_injection
 
 using DocStringExtensions
 import InfrastructureSystems as IS
@@ -347,6 +360,7 @@ include("virtual_modf_calculations.jl")
 include("woodbury_kernel.jl")
 include("populate_cache.jl")
 include("virtual_workers.jl")
+include("topology_sequence.jl")
 include("system_utils.jl")
 include("serialization.jl")
 include("factor_file_io.jl")

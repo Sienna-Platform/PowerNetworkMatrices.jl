@@ -345,15 +345,18 @@ by the network reduction.
 """
 function NetworkModification(mat::PowerNetworkMatrix, sys::PSY.System, components)
     _validate_system_uuid(mat, sys)
-    unique_components = unique(c for c in components if _in_network_candidate(c))
+    closed_switches = get_closed_switches(get_reductions(get_network_reduction_data(mat)))
+    unique_components =
+        unique(c for c in components if _in_network_candidate(c, closed_switches))
     isempty(unique_components) && return NetworkModification("", ArcModification[])
     acc, mods = _classify_outage_components(mat, unique_components)
     _check_all_resolved(acc, "Component set")
     return _network_modification_from_classified(mat, unique_components, "", acc, mods)
 end
 
-_in_network_candidate(device::PSY.Device) = _in_service(device)
-_in_network_candidate(::PSY.Component) = true
+_in_network_candidate(device::PSY.Device, closed_switches::Set{String}) =
+    _in_service(device, closed_switches)
+_in_network_candidate(::PSY.Component, ::Set{String}) = true
 
 """
 $(TYPEDSIGNATURES)
@@ -497,14 +500,26 @@ function _remaining_arc_susceptance(
     remaining::Vector{PSY.ACTransmission},
     arc_tuple::Tuple{Int, Int},
 )::Float64
-    isempty(remaining) && return _added_arc_susceptance(nr, arc_tuple)
-    if length(remaining) == 1
-        entry = only(remaining)
-    else
-        entry = MixedBranchesParallel(remaining, get_arc_tuple(bp), EMPTY_TWO_PORT, false)
-    end
     added = get(get_added_arc_impedance_map(nr), arc_tuple, nothing)
-    return _ba_entry_susceptance(entry, added, nr)
+    return _remaining_group(
+        () -> _added_arc_susceptance(nr, arc_tuple),
+        entry -> _ba_entry_susceptance(entry, added, nr),
+        remaining,
+        get_arc_tuple(bp),
+    )
+end
+
+# A parallel group once only its `remaining` members conduct: `on_empty()` when none does,
+# else `on_entry` of the lone member or of a group of the rest framed on `arc_key`.
+function _remaining_group(
+    on_empty,
+    on_entry,
+    remaining::Vector{PSY.ACTransmission},
+    arc_key::Tuple{Int, Int},
+)
+    isempty(remaining) && return on_empty()
+    length(remaining) == 1 && return on_entry(only(remaining))
+    return on_entry(_build_chain_merge_group(remaining, arc_key))
 end
 
 # Susceptance BA holds for the Ward equivalent filed on `arc_tuple` alone; zero when none.
@@ -528,7 +543,7 @@ function _arc_outage_delta_bs(
 )::Tuple{Float64, Float64}
     added_map = get_added_arc_impedance_map(nr)
     haskey(added_map, arc_tuple) || return (-b_arc, -b_arc)
-    entry, _ = _resolve_arc_entry(nr, arc_tuple)
+    _, entry = _resolve_arc_entry(nr, arc_tuple)
     entry === added_map[arc_tuple] && return (-b_arc, -b_arc)
     own = _ba_arc_susceptance(entry, nr)
     # `b_arc` is the magnitude BA holds; the kernel applies the sign of the signed arc sum, so
@@ -596,11 +611,10 @@ function _classify_outage_components(mat::PowerNetworkMatrix, components)
 end
 
 # Whether `component` is in the network the reductions act on: available, and for a switch
-# also closed.
-_in_service(component) = PSY.get_available(component)
-_in_service(switch::PSY.DiscreteControlledACBranch) =
-    PSY.get_available(switch) &&
-    PSY.get_branch_status(switch) == PSY.DiscreteControlledBranchStatus.CLOSED
+# also closed, by its status or as one of `closed_switches` (see `get_closed_switches`).
+_in_service(component, ::Set{String}) = PSY.get_available(component)
+_in_service(switch::PSY.DiscreteControlledACBranch, closed_switches::Set{String}) =
+    _in_ybus(switch, closed_switches)
 
 """
     _classify_outage_component!(nr, arc_lookup, arc_sus, bus_lookup, component, acc) -> nothing
@@ -647,7 +661,8 @@ function _classify_outage_component!(
     else
         @info "Branch $(get_name(component)) not found in any reduction map. " *
               "The component may have been eliminated by a radial reduction."
-        _in_service(component) && push!(acc.unresolved, get_name(component))
+        _in_service(component, get_closed_switches(get_reductions(nr))) &&
+            push!(acc.unresolved, get_name(component))
         return
     end
     push!(acc.component_names, get_name(component))
