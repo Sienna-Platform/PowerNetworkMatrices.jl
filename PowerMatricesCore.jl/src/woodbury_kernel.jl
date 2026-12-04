@@ -108,9 +108,9 @@ function _post_contingency_bus_labels(
     return uf
 end
 
-# Labeler for `_woodbury_factors_from_Z`: a modification that fully outages exactly one bridge of
-# the base `BA` graph copies the base component labels and relabels the bridge's far side, O(n_bus)
-# instead of a union-find over every arc; any other modification runs
+# Labeler for `compute_woodbury_factors`: a modification that fully outages exactly one arc of
+# the base `BA` graph copies the base component labels, O(n_bus) instead of a union-find over
+# every arc, and relabels the far side when that arc is a bridge; any other modification runs
 # `_post_contingency_bus_labels`. The partition is the union-find's, the representatives are not:
 # base labels are DFS roots and a far side takes its child endpoint, never a root.
 struct BridgeLabels
@@ -161,10 +161,10 @@ function (bl::BridgeLabels)(
             n_removed += 1
         end
     end
-    if !isone(n_removed) || !is_bridge(bl.tree, removed)
+    isone(n_removed) ||
         return _post_contingency_bus_labels(BA, arc_sus, modifications, n_bus)
-    end
     labels = copy(bl.base)
+    is_bridge(bl.tree, removed) || return labels
     far = bl.tree.far_end[removed]
     for b in bridge_far_side(bl.tree, removed)
         labels[b] = far
@@ -235,15 +235,16 @@ function _check_changed_arcs_have_susceptance(
 end
 
 """
-    _woodbury_factors_from_Z(Z, basis, BA, signs, arc_sus, modifications, arc_out[, labeler]) -> WoodburyFactors
+    _woodbury_factors_from_Z(Z, basis, BA, signs, arc_sus, modifications, arc_out; post_labels, reference_labels) -> WoodburyFactors
 
-Assemble the arc-form Woodbury factors from an already-resolved `Z`; `_arc_form_factors` is
-the caller. Column `j` of `Z` is `B⁻¹ν` in full-bus space for the `j`-th arc of
-`_changed_modifications(modifications)`, and `basis` is the arc-form basis of those arcs.
-`arc_out` has one entry per modification. `signs[e]` is the sign of arc `e`'s DC susceptance
-(`FactorCore.arc_susceptance_signs`). Islanding labels come from
-`labeler(BA, arc_sus, modifications, n_bus)`, e.g. a `BridgeLabels`, which sees every
-modification.
+Assemble the arc-form Woodbury factors from an already-resolved `Z`. Column `j` of `Z` is
+`B⁻¹ν` in full-bus space for the `j`-th arc of `_changed_modifications(modifications)`, and
+`basis` is the arc-form basis of those arcs. `arc_out` has one entry per modification.
+`signs[e]` is the sign of arc `e`'s DC susceptance (`FactorCore.arc_susceptance_signs`).
+`post_labels` and `reference_labels` are the island labels of the modified network and the
+labels of its islands holding a reference bus, both `Int[]` when every bus is live (see
+`_post_islands`). The factors island when `W` is singular or `post_labels` is not empty, and
+carry both label vectors.
 """
 function _woodbury_factors_from_Z(
     Z::Matrix{Float64},
@@ -252,10 +253,10 @@ function _woodbury_factors_from_Z(
     signs::Vector{Float64},
     arc_sus::Vector{Float64},
     modifications::Vector{ArcModification},
-    arc_out::Vector{Bool},
-    labeler::F = _post_contingency_bus_labels,
-)::WoodburyFactors where {F}
-    n_bus = size(Z, 1)
+    arc_out::Vector{Bool};
+    post_labels::Vector{Int},
+    reference_labels::Vector{Int},
+)::WoodburyFactors
     kept = _changed_modifications(modifications)
     M = length(kept)
     _check_changed_arcs_have_susceptance(arc_sus, modifications)
@@ -294,15 +295,9 @@ function _woodbury_factors_from_Z(
     # adds a negative-reactance arc a second time instead of removing it.
     signed_delta_b = [signs[arc_indices[j]] * delta_b_vec[j] for j in 1:M]
     W_mat = LinearAlgebra.diagm(1.0 ./ signed_delta_b) + K_mat
-    W_inv, is_island = _invert_woodbury_W(W_mat, M, signed_delta_b)
-
-    # Label post-contingency components only when islanding, so the correction can
-    # force entries of disconnected buses to exactly zero (see _zero_islanded_entries!).
-    labels = Int[]
-    if is_island
+    W_inv, singular = _invert_woodbury_W(W_mat, M, signed_delta_b)
+    singular &&
         @debug "Contingency islands the network; using pinv-based Woodbury correction."
-        labels = labeler(BA, arc_sus, modifications, n_bus)
-    end
 
     return WoodburyFactors(
         Z,
@@ -310,8 +305,9 @@ function _woodbury_factors_from_Z(
         arc_indices,
         delta_b_vec,
         arc_out[kept],
-        is_island,
-        labels,
+        singular || !isempty(post_labels),
+        post_labels,
+        reference_labels,
         basis,
     )
 end
@@ -323,52 +319,14 @@ Number of columns of the Woodbury update `wf`, the size of every per-column buff
 """
 _woodbury_rank(wf::WoodburyFactors) = size(wf.W_inv, 1)
 
-# The arc-form factors of `basis`. They island, with `post_labels` as the island labels,
-# when `W` is singular or `post_labels` puts a bus outside the islands of the reference
-# buses `ref_positions`.
-function _arc_form_factors(
-    Z::Matrix{Float64},
-    basis::WoodburyBasis,
-    BA::SparseArrays.SparseMatrixCSC{Float64, Int},
-    signs::Vector{Float64},
-    arc_sus::Vector{Float64},
-    modifications::Vector{ArcModification},
-    arc_out::Vector{Bool},
-    post_labels::Vector{Int},
-    ref_positions::Vector{Int},
-)::WoodburyFactors
-    wf = _woodbury_factors_from_Z(
-        Z,
-        basis,
-        BA,
-        signs,
-        arc_sus,
-        modifications,
-        arc_out,
-        (_, _, _, _) -> post_labels,
-    )
-    (wf.is_islanding || all(_live_buses(post_labels, ref_positions, size(Z, 1)))) &&
-        return wf
-    return WoodburyFactors(
-        wf.Z,
-        wf.W_inv,
-        wf.arc_indices,
-        wf.delta_b,
-        wf.arc_out,
-        true,
-        post_labels,
-        wf.basis,
-    )
-end
-
 """
-    _woodbury_factors_from_basis(Z, basis, BA, signs, arc_sus, modifications, arc_out, post_labels, ref_positions, arc_fallback) -> WoodburyFactors
+    _woodbury_factors_from_basis(Z, basis, BA, signs, arc_sus, modifications, arc_out, post_labels, reference_labels, arc_fallback) -> WoodburyFactors
 
 Woodbury factors of `modifications` on the base network from `Z = B⁻¹U`, `U` the columns of
-`basis`. An arc-form basis assembles exactly as `_woodbury_factors_from_Z`. Otherwise
+`basis`. An arc-form basis assembles as `_woodbury_factors_from_Z`. Otherwise
 `K[i, j] = scale_i (Z[p_i, j] − Z[q_i, j])`, `S = I + D K` and `W⁻¹ = S⁻¹ D` by LU; the
-modification islands when `post_labels` puts a bus outside the islands of the reference buses
-`ref_positions`, and then carries `post_labels`. When `S` has a pivot below
+modification islands when `post_labels` is not empty, and carries `post_labels` and
+`reference_labels` (see `_post_islands`). When `S` has a pivot below
 `MODF_ISLANDING_TOLERANCE`, the result is `arc_fallback()`, the arc-form factors.
 """
 function _woodbury_factors_from_basis(
@@ -380,20 +338,20 @@ function _woodbury_factors_from_basis(
     modifications::Vector{ArcModification},
     arc_out::Vector{Bool},
     post_labels::Vector{Int},
-    ref_positions::Vector{Int},
+    reference_labels::Vector{Int},
     arc_fallback::F,
 )::WoodburyFactors where {F}
     if basis.arc_form
-        return _arc_form_factors(
+        return _woodbury_factors_from_Z(
             Z,
             basis,
             BA,
             signs,
             arc_sus,
             modifications,
-            arc_out,
+            arc_out;
             post_labels,
-            ref_positions,
+            reference_labels,
         )
     end
     r = length(basis)
@@ -412,15 +370,15 @@ function _woodbury_factors_from_basis(
     kept = _changed_modifications(modifications)
     arc_indices = Int[modifications[k].arc_index for k in kept]
     delta_b = Float64[modifications[k].delta_b for k in kept]
-    is_island = !all(_live_buses(post_labels, ref_positions, size(Z, 1)))
     return WoodburyFactors(
         Z,
         W_inv,
         arc_indices,
         delta_b,
         arc_out[kept],
-        is_island,
-        is_island ? post_labels : Int[],
+        !isempty(post_labels),
+        post_labels,
+        reference_labels,
         basis,
     )
 end
@@ -684,10 +642,36 @@ function _basis_columns(
 end
 
 """
+    _post_islands(core, modifications, labeler) -> (post_labels, reference_labels, live_post)
+
+Island labels of the network `modifications` takes the base network to, the labels of its
+islands holding a reference bus, and whether each bus is live, in such an island. Both label
+vectors are `Int[]` when every bus is live. `labeler(BA, arc_sus, modifications, n_bus)` runs
+only when a modification removes an arc (`_removes_arc`); otherwise the modified network has
+the base network's islands.
+"""
+function _post_islands(
+    core::FactorCore,
+    modifications::Vector{ArcModification},
+    labeler::F,
+)::Tuple{Vector{Int}, Vector{Int}, Vector{Bool}} where {F}
+    BA = core.BA
+    arc_sus = core.arc_susceptances
+    n_bus = size(BA, 1)
+    any(m -> _removes_arc(arc_sus, m), modifications) ||
+        return Int[], Int[], fill(true, n_bus)
+    labels = labeler(BA, arc_sus, modifications, n_bus)
+    ref_positions = _ref_bus_positions(core)
+    live = _live_buses(labels, ref_positions, n_bus)
+    all(live) && return Int[], Int[], live
+    return labels, unique!(labels[ref_positions]), live
+end
+
+"""
     _base_network_factors(core, modifications, labeler, columns, arc_columns) -> WoodburyFactors
 
 Woodbury factors of `modifications` on the base network over its minimal-rank basis, built
-from the island labels `labeler(BA, arc_sus, modifications, n_bus)` of the modified network.
+from the islands `_post_islands(core, modifications, labeler)` of the modified network.
 `columns(basis)` gives `B⁻¹U` for a basis and `arc_columns()` the arc-form `B⁻¹U` of every
 modification, used when the node-pair basis is singular.
 """
@@ -702,21 +686,21 @@ function _base_network_factors(
     signs = core.arc_susceptance_signs
     arc_sus = core.arc_susceptances
     _check_changed_arcs_have_susceptance(arc_sus, modifications)
-    post_labels = labeler(BA, arc_sus, modifications, size(BA, 1))
-    basis = _woodbury_basis(core, ArcModification[], Int[], modifications, post_labels)
+    post_labels, reference_labels, live_post = _post_islands(core, modifications, labeler)
+    live_start = fill(true, size(BA, 1))
+    basis = _woodbury_basis(core, ArcModification[], live_start, modifications, live_post)
     arc_out = _arcs_fully_opened(core, modifications)
-    ref_positions = _ref_bus_positions(core)
     arc_fallback =
-        () -> _arc_form_factors(
+        () -> _woodbury_factors_from_Z(
             arc_columns(),
             _arc_form_basis(core, modifications),
             BA,
             signs,
             arc_sus,
             modifications,
-            arc_out,
+            arc_out;
             post_labels,
-            ref_positions,
+            reference_labels,
         )
     return _woodbury_factors_from_basis(
         columns(basis),
@@ -727,7 +711,7 @@ function _base_network_factors(
         modifications,
         arc_out,
         post_labels,
-        ref_positions,
+        reference_labels,
         arc_fallback,
     )
 end
@@ -737,8 +721,8 @@ end
 
 Woodbury factors of `modifications` over their minimal-rank basis, solved on `core`'s
 factorization. The island labels of the modified network come from
-`labeler(BA, arc_sus, modifications, n_bus)`. Solves and the scratch slot go through
-`with_solver`, which holds the core's `solver_lock`.
+`labeler(BA, arc_sus, modifications, n_bus)` when a modification removes an arc. Solves and
+the scratch slot go through `with_solver`, which holds the core's `solver_lock`.
 """
 function _compute_woodbury_factors(
     core::FactorCore,
@@ -813,36 +797,6 @@ function _tier2_columns(
 end
 
 """
-    _tier2_arc_form_factors(column, core, topology_wf, change, arc_out, post_labels) -> WoodburyFactors
-
-Arc-form `WoodburyFactors` of the tier-2 modification `change` on the topology K whose
-base-network factors are `topology_wf`, with columns from [`_tier2_columns`](@ref) over the
-base solves `column(p, q)`. `arc_out` says per modification of `change` whether K ∪ c opens
-every member of its arc, and `post_labels` are the island labels on K ∪ c.
-"""
-function _tier2_arc_form_factors(
-    column::F,
-    core::FactorCore,
-    topology_wf::WoodburyFactors,
-    change::Vector{ArcModification},
-    arc_out::Vector{Bool},
-    post_labels::Vector{Int},
-)::WoodburyFactors where {F}
-    basis = _arc_form_basis(core, change)
-    return _arc_form_factors(
-        _tier2_columns(column, topology_wf, basis, change),
-        basis,
-        core.BA,
-        core.arc_susceptance_signs,
-        core.arc_susceptances,
-        change,
-        arc_out,
-        post_labels,
-        _ref_bus_positions(core),
-    )
-end
-
-"""
     _tier2_factors(column, core, topology_wf, topology, tier2, post) -> WoodburyFactors
 
 Woodbury factors of the tier-2 modification `tier2` on a topology K other than the base
@@ -866,26 +820,36 @@ function _tier2_factors(
     BA = core.BA
     signs = core.arc_susceptance_signs
     arc_sus = core.arc_susceptances
-    n_bus = size(BA, 1)
-    ref_positions = _ref_bus_positions(core)
-    start_labels = topology_wf.bus_island_labels
-    live_start = _live_buses(start_labels, ref_positions, n_bus)
+    live_start =
+        _live_buses(topology_wf.bus_island_labels, _ref_bus_positions(core), size(BA, 1))
     change = _start_live_change(core, live_start, _arc_modification_vector(tier2))
     _check_changed_arcs_have_susceptance(arc_sus, change)
     post_modifications = _arc_modification_vector(post)
-    post_labels = _post_contingency_bus_labels(BA, arc_sus, post_modifications, n_bus)
+    post_labels, reference_labels, live_post =
+        _post_islands(core, post_modifications, _post_contingency_bus_labels)
     basis = _woodbury_basis(
         core,
         _arc_modification_vector(topology),
-        start_labels,
+        live_start,
         change,
-        post_labels,
+        live_post,
     )
     arc_out =
         Bool[_opens_every_member_at(core, post_modifications, m.arc_index) for m in change]
-    arc_fallback =
-        () ->
-            _tier2_arc_form_factors(column, core, topology_wf, change, arc_out, post_labels)
+    arc_fallback = function ()
+        arc_basis = _arc_form_basis(core, change)
+        return _woodbury_factors_from_Z(
+            _tier2_columns(column, topology_wf, arc_basis, change),
+            arc_basis,
+            BA,
+            signs,
+            arc_sus,
+            change,
+            arc_out;
+            post_labels,
+            reference_labels,
+        )
+    end
     return _woodbury_factors_from_basis(
         _tier2_columns(column, topology_wf, basis, change),
         basis,
@@ -895,7 +859,7 @@ function _tier2_factors(
         change,
         arc_out,
         post_labels,
-        ref_positions,
+        reference_labels,
         arc_fallback,
     )
 end
@@ -915,38 +879,16 @@ end
     _outside_reference_islands(core, wf, m) -> Bool
 
 Whether monitored arc `m` lies outside the islands holding a reference bus on the network whose
-factors are `wf`: `wf` islands and the label of `m`'s from bus is no reference bus's label.
+factors are `wf`: `wf` carries island labels and the label of `m`'s from bus is none of
+`wf.reference_labels`.
 """
 function _outside_reference_islands(
     core::FactorCore,
     wf::WoodburyFactors,
     m::Int,
 )::Bool
-    wf.is_islanding || return false
-    labels = wf.bus_island_labels
-    label = labels[first(_arc_ends(core, m))]
-    n_ref = length(core.bus_to_valid_idx) - length(core.valid_ix)
-    for j in 1:n_ref
-        labels[_reference_position(core.valid_ix, j)] == label && return false
-    end
-    return true
-end
-
-# Position of the `j`-th reference bus in ascending order, without allocating. The ascending
-# valid positions `valid` skip exactly the reference positions, so `valid[k] - k` reference
-# positions precede `valid[k]`; the `j`-th one follows the `k - 1` valid positions before the
-# first `k` with `valid[k] - k >= j`.
-function _reference_position(valid::Vector{Int}, j::Int)::Int
-    lo, hi = 1, length(valid) + 1
-    while lo < hi
-        mid = (lo + hi) >>> 1
-        if valid[mid] - mid >= j
-            hi = mid
-        else
-            lo = mid + 1
-        end
-    end
-    return lo - 1 + j
+    isempty(wf.reference_labels) && return false
+    return !(wf.bus_island_labels[first(_arc_ends(core, m))] in wf.reference_labels)
 end
 
 # --- Row plans: the one path from a monitored arc's base solve to its post-modification rows ---

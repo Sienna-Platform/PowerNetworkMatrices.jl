@@ -84,9 +84,12 @@ const _CORRIDOR_RANKS = [
     for (names, rank, arc_form) in _CORRIDOR_RANKS
         mods = PNM._arc_modification_vector(
             NetworkModification(vmodf, sys, _out_set(sys, names)))
+        n_bus = size(core.BA, 1)
         labels = PNM._post_contingency_bus_labels(core.BA, core.arc_susceptances, mods,
-            size(core.BA, 1))
-        basis = PMC._woodbury_basis(core, PNM.ArcModification[], Int[], mods, labels)
+            n_bus)
+        live = PMC._live_buses(labels, PNM.get_ref_bus_position(core), n_bus)
+        basis = PMC._woodbury_basis(core, PNM.ArcModification[], fill(true, n_bus), mods,
+            live)
         @test length(basis) == rank
         @test basis.arc_form == arc_form
         @test length(basis) <= length(mods)
@@ -116,7 +119,10 @@ const _CORRIDOR_TIER2 = [
             start, n_bus)
         post_labels = PNM._post_contingency_bus_labels(core.BA, core.arc_susceptances,
             PNM._arc_modification_vector(post), n_bus)
-        basis = PMC._woodbury_basis(core, start, start_labels, change, post_labels)
+        refs = PNM.get_ref_bus_position(core)
+        basis =
+            PMC._woodbury_basis(core, start, PMC._live_buses(start_labels, refs, n_bus),
+                change, PMC._live_buses(post_labels, refs, n_bus))
         @test length(basis) == rank
         @test basis.arc_form == arc_form
         @test _basis_identity_error(core, basis, start, start_labels,
@@ -138,7 +144,8 @@ end
             PNM._woodbury_factors_from_Z(
                 PMC._base_woodbury_columns(core, K, w, length(t), mods),
                 PMC._arc_form_basis(core, mods), core.BA, core.arc_susceptance_signs,
-                core.arc_susceptances, mods, PNM._arcs_fully_opened(core, mods))
+                core.arc_susceptances, mods, PNM._arcs_fully_opened(core, mods);
+                post_labels = Int[], reference_labels = Int[])
         end
         @test basis_factors.basis.arc_form
         @test _bitwise_equal(basis_factors.Z, per_arc_factors.Z) &&
@@ -399,9 +406,10 @@ end
     core = PNM.get_core(vmodf)
     mods = PNM._arc_modification_vector(
         NetworkModification(vmodf, sys, _out_set(sys, names)))
-    labels = PNM._post_contingency_bus_labels(core.BA, core.arc_susceptances, mods,
-        size(core.BA, 1))
-    basis = PMC._woodbury_basis(core, PNM.ArcModification[], Int[], mods, labels)
+    labels, reference_labels, live =
+        PMC._post_islands(core, mods, PNM._post_contingency_bus_labels)
+    basis = PMC._woodbury_basis(core, PNM.ArcModification[], fill(true, size(core.BA, 1)),
+        mods, live)
     @test !basis.arc_form
     Z, arc_Z = PNM.with_solver(core.K, core.work_ba_col, core.temp_data,
         core.solver_lock) do K, w, t
@@ -409,17 +417,16 @@ end
             PMC._base_woodbury_columns(core, K, w, length(t), mods))
     end
     arc_out = PNM._arcs_fully_opened(core, mods)
-    refs = PNM.get_ref_bus_position(core)
     fallback_calls = Ref(0)
     fallback = function ()
         fallback_calls[] += 1
-        return PMC._arc_form_factors(arc_Z, PMC._arc_form_basis(core, mods), core.BA,
-            core.arc_susceptance_signs, core.arc_susceptances, mods, arc_out, labels,
-            refs)
+        return PMC._woodbury_factors_from_Z(arc_Z, PMC._arc_form_basis(core, mods),
+            core.BA, core.arc_susceptance_signs, core.arc_susceptances, mods, arc_out;
+            post_labels = labels, reference_labels)
     end
     wf = PMC._woodbury_factors_from_basis(Z, _singular_basis(basis, Z), core.BA,
-        core.arc_susceptance_signs, core.arc_susceptances, mods, arc_out, labels, refs,
-        fallback)
+        core.arc_susceptance_signs, core.arc_susceptances, mods, arc_out, labels,
+        reference_labels, fallback)
     @test fallback_calls[] == 1
     @test wf.basis.arc_form
     @test wf.is_islanding
@@ -432,6 +439,16 @@ end
         builder = _node_breaker_corridor, islands = islands) < 1e-10
 end
 
+# The arc-form factors of the tier-2 change `change` on the topology whose factors are
+# `topology_wf`, the fallback `_tier2_factors` takes for a singular node-pair basis.
+function _tier2_arc_form_factors(column, core, topology_wf, change, arc_out, labels,
+    reference_labels)
+    basis = PMC._arc_form_basis(core, change)
+    return PMC._woodbury_factors_from_Z(PMC._tier2_columns(column, topology_wf, basis, change),
+        basis, core.BA, core.arc_susceptance_signs, core.arc_susceptances, change, arc_out;
+        post_labels = labels, reference_labels)
+end
+
 @testset "a singular S on a topology falls back to the tier-2 arc-form factors" begin
     k, c = ["L56", "s15", "s67"], ["L78", "s83"]
     sys, vmodf, ids = _two_tier_fixture(_node_breaker_corridor, [c])
@@ -441,25 +458,25 @@ end
     topology_wf = PNM._get_woodbury_factors(vmodf, net.topology)
     change = PNM._arc_modification_vector(net.tier2)
     post = PNM._arc_modification_vector(net.post_contingency)
-    labels = PNM._post_contingency_bus_labels(core.BA, core.arc_susceptances, post,
-        size(core.BA, 1))
+    labels, reference_labels, live_post =
+        PMC._post_islands(core, post, PNM._post_contingency_bus_labels)
+    live_start = PMC._live_buses(topology_wf.bus_island_labels,
+        PNM.get_ref_bus_position(core), size(core.BA, 1))
     basis = PMC._woodbury_basis(core, PNM._arc_modification_vector(net.topology),
-        topology_wf.bus_island_labels, change, labels)
+        live_start, change, live_post)
     @test !basis.arc_form
     column = _tier2_column(vmodf)
     Z = PMC._tier2_columns(column, topology_wf, basis, change)
     arc_out = Bool[PMC._opens_every_member_at(core, post, m.arc_index) for m in change]
-    refs = PNM.get_ref_bus_position(core)
     fallback_calls = Ref(0)
     fallback = function ()
         fallback_calls[] += 1
-        return PMC._tier2_arc_form_factors(column, core, topology_wf, change, arc_out,
-            labels)
+        return _tier2_arc_form_factors(column, core, topology_wf, change, arc_out, labels,
+            reference_labels)
     end
     wf = PMC._woodbury_factors_from_basis(Z, _singular_basis(basis, Z), core.BA,
         core.arc_susceptance_signs, core.arc_susceptances, change, arc_out, labels,
-        refs,
-        fallback)
+        reference_labels, fallback)
     @test fallback_calls[] == 1
     @test wf.basis.arc_form
     PNM.get_tier2_factor_cache(vmodf)[net] = wf
@@ -480,41 +497,40 @@ end
     arc_Z =
         PMC._tier2_columns(column, topology_wf, PMC._arc_form_basis(core, change), change)
     @test padded_Z == arc_Z
-    padded_wf =
-        PMC._tier2_arc_form_factors(column, core, topology_wf, padded, padded_out, labels)
+    padded_wf = _tier2_arc_form_factors(column, core, topology_wf, padded, padded_out,
+        labels, reference_labels)
     @test _bitwise_equal(padded_wf.Z, wf.Z) && _bitwise_equal(padded_wf.W_inv, wf.W_inv)
     @test padded_wf.arc_indices == wf.arc_indices
 end
 
-# The starting network with the corridor's tap buses 5-9 dead, its labels and the network
-# after `change_names` on top.
+# The starting network with the corridor's tap buses 5-9 dead, its live buses, and the
+# islands of the network after `change_names` on top.
 function _dead_corridor_start(vmodf, sys, change_names)
     core = PNM.get_core(vmodf)
-    n_bus = size(core.BA, 1)
     k = ["s15", "s83", "s92"]
     topology = NetworkModification(vmodf, sys, _out_set(sys, k))
     post = NetworkModification(vmodf, sys, _out_set(sys, [k; change_names]))
     change = PNM._arc_modification_vector(PNM._tier2_modification(post, topology))
     start = PNM._arc_modification_vector(topology)
-    start_labels =
-        PNM._post_contingency_bus_labels(core.BA, core.arc_susceptances, start, n_bus)
-    post_labels = PNM._post_contingency_bus_labels(core.BA, core.arc_susceptances,
-        PNM._arc_modification_vector(post), n_bus)
-    return start, start_labels, change, post_labels
+    labeler = PNM._post_contingency_bus_labels
+    _, _, live_start = PMC._post_islands(core, start, labeler)
+    post_labels, reference_labels, live_post =
+        PMC._post_islands(core, PNM._arc_modification_vector(post), labeler)
+    return (; start, live_start, change, post_labels, reference_labels, live_post)
 end
 
 @testset "changed arcs dead on the starting network leave the basis" begin
     sys = _node_breaker_corridor()
     vmodf = VirtualMODF(VirtualPTDF(sys), sys)
     core = PNM.get_core(vmodf)
-    start, start_labels, change, post_labels = _dead_corridor_start(vmodf, sys, ["L78"])
-    basis = PMC._woodbury_basis(core, start, start_labels, change, post_labels)
+    (; start, live_start, change, live_post) = _dead_corridor_start(vmodf, sys, ["L78"])
+    basis = PMC._woodbury_basis(core, start, live_start, change, live_post)
     @test length(basis) == 0
     @test !basis.arc_form
 
-    start, start_labels, change, post_labels =
+    (; start, live_start, change, live_post) =
         _dead_corridor_start(vmodf, sys, ["L78", "L24"])
-    basis = PMC._woodbury_basis(core, start, start_labels, change, post_labels)
+    basis = PMC._woodbury_basis(core, start, live_start, change, live_post)
     @test basis.arc_form
     l24 = PNM.get_arc_lookup(vmodf)[_arc_numbers(_transmission(sys, "L24"))]
     _test_arc_form_columns(core, basis, [m for m in change if m.arc_index == l24])
@@ -524,7 +540,8 @@ end
     sys = _node_breaker_corridor()
     vmodf = VirtualMODF(VirtualPTDF(sys), sys)
     core = PNM.get_core(vmodf)
-    start, _, change, post_labels = _dead_corridor_start(vmodf, sys, ["L78"])
+    (; start, change, post_labels, reference_labels) =
+        _dead_corridor_start(vmodf, sys, ["L78"])
     topology_wf = PNM._compute_woodbury_factors(core, start)
     basis = PMC._arc_form_basis(core, change)
     arc_out = fill(true, length(change))
@@ -532,18 +549,20 @@ end
         PMC._tier2_columns(_tier2_column(vmodf), topology_wf, basis, change), basis,
         core.BA,
         core.arc_susceptance_signs, core.arc_susceptances, change, arc_out, post_labels,
-        PNM.get_ref_bus_position(core), () -> error("no fallback expected"))
+        reference_labels, () -> error("no fallback expected"))
     @test wf.is_islanding
     @test wf.bus_island_labels == post_labels
+    @test wf.reference_labels == reference_labels
 end
 
 @testset "a change that revives a dead bus is rejected" begin
     sys = _node_breaker_corridor()
     vmodf = VirtualMODF(VirtualPTDF(sys), sys)
     core = PNM.get_core(vmodf)
-    start, start_labels, _, _ = _dead_corridor_start(vmodf, sys, String[])
+    (; start, live_start) = _dead_corridor_start(vmodf, sys, String[])
     err = try
-        PMC._woodbury_basis(core, start, start_labels, PNM.ArcModification[], Int[])
+        PMC._woodbury_basis(core, start, live_start, PNM.ArcModification[],
+            fill(true, size(core.BA, 1)))
         nothing
     catch e
         e

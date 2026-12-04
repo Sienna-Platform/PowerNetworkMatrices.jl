@@ -1,24 +1,5 @@
 _c_sys14() = PSB.build_system(PSB.PSITestSystems, "c_sys14")
 
-function _max_row_error(rows, builder, out_names, vptdf; skip_arc = nothing)
-    sys_ref = builder()
-    for n in out_names
-        PSY.set_available!(PSY.get_component(PSY.Line, sys_ref, n), false)
-    end
-    ref = PTDF(sys_ref)
-    arc_lookup = PNM.get_arc_lookup(ref)
-    bus_lookup = PNM.get_bus_lookup(ref)
-    err = 0.0
-    for arc in PNM.get_arc_axis(vptdf)
-        (!haskey(arc_lookup, arc) || arc == skip_arc) && continue
-        row = rows(arc)
-        for (j, bus) in enumerate(PNM.get_bus_axis(vptdf))
-            err = max(err, abs(row[j] - ref[arc_lookup[arc], bus_lookup[bus]]))
-        end
-    end
-    return err
-end
-
 @testset "TopologySequence rows, indices and arcs out" begin
     sys = _c_sys14()
     vptdf = VirtualPTDF(sys)
@@ -37,7 +18,6 @@ end
     @test get_topology_index(ts, 5) == 0
     @test !has_network_modification(ts, 1)
     @test has_network_modification(ts, 2)
-    @test get_network_modification(ts, 2) isa NetworkModification
     err = @test_throws ArgumentError get_network_modification(ts, 1)
     @test occursin("step 1", sprint(showerror, err.value))
     @test get_topology_index(ts, 2) == get_topology_index(ts, 3)
@@ -58,7 +38,7 @@ end
             haskey(ref_arc_lookup, arc) || continue
             expected =
                 [ptdf_ref[ref_arc_lookup[arc], ref_bus_lookup[bus]] for bus in bus_ax]
-            @test isapprox(ts[arc, t], expected; atol = 1e-6)
+            @test isapprox(ts[arc, t], expected; atol = 1e-10)
         end
     end
     first_arc = PNM.get_arc_axis(vptdf)[1]
@@ -172,10 +152,11 @@ end
         @test NetworkModification(vptdf, dup).arc_modifications ==
               partial.arc_modifications
 
-        for (mod, names, skip) in
-            ((partial, ["dup"], nothing), (full, ["dup", PSY.get_name(base)], arc))
-            err = _max_row_error(
-                a -> vptdf[a, mod], builder, names, vptdf; skip_arc = skip,
+        for (mod, names) in ((partial, ["dup"]), (full, ["dup", PSY.get_name(base)]))
+            err = _max_error_against_rebuild(
+                a -> vptdf[a, mod], PNM.get_arc_axis(vptdf), PNM.get_bus_axis(vptdf),
+                names;
+                builder = builder,
             )
             @test err < 1e-9
         end
@@ -196,10 +177,12 @@ end
         @test is_arc_out(ts, arc, 3)
         other_arc = first(a for a in PNM.get_arc_axis(vptdf) if a != arc)
         @test isempty(get_in_service_members(ts, other_arc, 1))
-        @test _max_row_error(a -> ts[a, 2], builder, ["dup"], vptdf) < 1e-9
-        @test _max_row_error(
-            a -> ts[a, 3], builder, ["dup", PSY.get_name(base)], vptdf; skip_arc = arc,
-        ) < 1e-9
+        for (t, names) in ((2, ["dup"]), (3, ["dup", PSY.get_name(base)]))
+            @test _max_error_against_rebuild(
+                a -> ts[a, t], PNM.get_arc_axis(vptdf), PNM.get_bus_axis(vptdf), names;
+                builder = builder,
+            ) < 1e-9
+        end
 
         # a planned set and a contingency still resolve jointly
         ctg = PNM._post_contingency_modification(ts, get_topology_index(ts, 2), [base])
@@ -381,22 +364,25 @@ end
 
 function _reference_in_service_entry(ts, arc, t)
     nr = get_network_reduction_data(ts.vmodf)
-    entry, _ = PNM._resolve_arc_entry(nr, arc)
+    _, entry = PNM._resolve_arc_entry(nr, arc)
     k = get_topology_index(ts, t)
-    k == 0 && return entry
-    removed = Base.IdSet{PSY.ACTransmission}(
-        c for c in ts.removed[k] if c isa PSY.ACTransmission
-    )
+    iszero(k) && return entry
+    removed = Base.IdSet{PSY.ACTransmission}()
+    for c in ts.removed[k]
+        PNM._push_if_branch!(removed, c)
+    end
     return PNM._in_service_entry(entry, nr, arc, removed)
 end
 
 function _same_entry(a, b)
     a === b && return true
     typeof(a) == typeof(b) || return false
-    return a isa PNM.AbstractBranchesParallel &&
-           Set(collect(a)) == Set(collect(b)) &&
-           PNM.get_arc_tuple(a) == PNM.get_arc_tuple(b)
+    return _same_group(a, b)
 end
+
+_same_group(::PSY.ACTransmission, ::PSY.ACTransmission) = false
+_same_group(a::PNM.AbstractBranchesParallel, b::PNM.AbstractBranchesParallel) =
+    Set(collect(a)) == Set(collect(b)) && PNM.get_arc_tuple(a) == PNM.get_arc_tuple(b)
 
 function _untouched_entry_allocations(ts, arc, t)
     get_in_service_entry(ts, arc, t)
@@ -602,7 +588,7 @@ end
         ref_sys = build()
         PSY.set_available!(PSY.get_component(PSY.Line, ref_sys, "L_10_3"), false)
         ref_nr = get_network_reduction_data(Ybus(ref_sys; network_reductions = reductions))
-        ref_entry, _ = PNM._resolve_arc_entry(ref_nr, arc)
+        _, ref_entry = PNM._resolve_arc_entry(ref_nr, arc)
         @test PNM._finite_series_susceptance(entry, nr) ≈
               PNM._finite_series_susceptance(ref_entry, ref_nr) rtol = 1e-12
         @test PNM.get_equivalent_emergency_rating(entry) ==
@@ -700,11 +686,14 @@ function _row_batch_schedule(sys, vmodf)
     return TopologySequence(vmodf, sys, removed)
 end
 
+_vptdf_with_tol(sys, ::Nothing) = VirtualPTDF(sys)
+_vptdf_with_tol(sys, tol::Float64) = VirtualPTDF(sys; tol = tol)
+
 @testset "Rows of one arc on every topology equal per-topology rows bit for bit" begin
     sys = _c_sys14_for_row_batches()
     for tol in (nothing, 1e-3)
         new_vmodf() = VirtualMODF(
-            isnothing(tol) ? VirtualPTDF(sys) : VirtualPTDF(sys; tol = tol),
+            _vptdf_with_tol(sys, tol),
             sys;
             automatically_register_outages = false,
         )
@@ -954,4 +943,187 @@ end
         end
     end
     @test has_contingency == [true, false, true]
+end
+
+# Every query on the reverse of `arc` gives the forward answer, with the shift injection in
+# the reversed frame.
+function _test_reverse_queries(ts, arc, t)
+    rev = reverse(arc)
+    @test is_arc_out(ts, rev, t) == is_arc_out(ts, arc, t)
+    @test get_in_service_members(ts, rev, t) == get_in_service_members(ts, arc, t)
+    @test get_arc_shift_injection(ts, rev, t) == -get_arc_shift_injection(ts, arc, t)
+    is_arc_out(ts, arc, t) && return
+    nr = get_network_reduction_data(ts.vmodf)
+    @test _equivalent_entry(
+        get_in_service_entry(ts, rev, t),
+        get_in_service_entry(ts, arc, t),
+        nr,
+    )
+end
+
+# Entries that may be rebuilt per query: same type, frame, leaves and susceptance.
+_equivalent_entry(a, b, nr) =
+    typeof(a) == typeof(b) &&
+    PNM.get_arc_tuple(a, nr) == PNM.get_arc_tuple(b, nr) &&
+    Set(_leaves(a)) == Set(_leaves(b)) &&
+    get_dc_arc_susceptance(a, nr) == get_dc_arc_susceptance(b, nr)
+
+# The arcs of `vmodf`'s axis whose reverse is not an arc of its own.
+_one_way_arcs(vmodf) =
+    [a for a in PNM.get_arc_axis(vmodf) if reverse(a) ∉ PNM.get_arc_axis(vmodf)]
+
+@testset "Arc queries throw on an unknown arc" begin
+    sys = _c_sys14()
+    vmodf = VirtualMODF(VirtualPTDF(sys), sys; automatically_register_outages = false)
+    line = first(sort!(collect(PSY.get_components(PSY.Line, sys)); by = PSY.get_name))
+    ts = TopologySequence(vmodf, sys, [Set{PSY.Component}(), Set{PSY.Component}([line])])
+    unknown = (9999, 10000)
+    for t in 1:2
+        err = @test_throws ArgumentError is_arc_out(ts, unknown, t)
+        @test occursin(string(unknown), sprint(showerror, err.value))
+        @test occursin("added-arc impedance", sprint(showerror, err.value))
+        @test_throws ArgumentError get_arc_shift_injection(ts, unknown, t)
+        @test_throws ArgumentError get_in_service_entry(ts, unknown, t)
+        @test_throws ArgumentError get_in_service_members(ts, unknown, t)
+    end
+end
+
+@testset "Arc queries agree on both orientations of direct, parallel and shifted arcs" begin
+    sys = _c_sys14_for_row_batches()
+    vmodf = VirtualMODF(VirtualPTDF(sys), sys; automatically_register_outages = false)
+    ts = _row_batch_schedule(sys, vmodf)
+    nr = get_network_reduction_data(vmodf)
+    arcs = _one_way_arcs(vmodf)
+    @test any(a -> haskey(PNM.get_parallel_branch_map(nr), a), arcs)
+    @test any(a -> !iszero(PNM.arc_dc_shift_injection(nr, a)), arcs)
+    for arc in arcs, t in 1:7
+        _test_reverse_queries(ts, arc, t)
+    end
+end
+
+@testset "Arc queries agree on both orientations of series arcs" begin
+    reductions =
+        NetworkReduction[DegreeTwoReduction(; reduce_reactive_power_injectors = false)]
+    n_series = 0
+    for build in (
+        build_antiparallel_chain_segment_system,
+        build_grouped_chains_with_parallel_segment,
+    )
+        sys = build()
+        vmodf = VirtualMODF(
+            VirtualPTDF(sys; network_reductions = reductions),
+            sys;
+            automatically_register_outages = false,
+        )
+        nr = get_network_reduction_data(vmodf)
+        line = PSY.get_component(PSY.Line, sys, "L_10_3")
+        ts =
+            TopologySequence(vmodf, sys, [Set{PSY.Component}(), Set{PSY.Component}([line])])
+        arcs = _one_way_arcs(vmodf)
+        n_series += count(a -> haskey(PNM.get_series_branch_map(nr), a), arcs)
+        for arc in arcs, t in 1:2
+            _test_reverse_queries(ts, arc, t)
+        end
+    end
+    @test n_series > 0
+end
+
+@testset "Arc queries agree on both orientations of Ward-equivalent arcs" begin
+    sys = _c_sys14()
+    # The study area files its Ward equivalent alone on 4-6.
+    reductions = NetworkReduction[WardReduction([1, 2, 3, 4, 5, 6])]
+    vmodf = VirtualMODF(
+        VirtualPTDF(sys; network_reductions = reductions),
+        sys;
+        automatically_register_outages = false,
+    )
+    nr = get_network_reduction_data(vmodf)
+    line = PNM.get_direct_branch_map(nr)[(4, 5)]
+    ts = TopologySequence(vmodf, sys, [Set{PSY.Component}(), Set{PSY.Component}([line])])
+    arcs = _one_way_arcs(vmodf)
+    added_only = [
+        a for a in keys(PNM.get_added_arc_impedance_map(nr)) if
+        !haskey(PNM.get_direct_branch_map(nr), a)
+    ]
+    @test added_only == [(4, 6)]
+    @test (4, 6) in arcs
+    for arc in arcs, t in 1:2
+        _test_reverse_queries(ts, arc, t)
+    end
+end
+
+# c_sys14 with a purely resistive line beside Trans4 (7-8), Trans4 the only other branch to
+# bus 8. Returns the system, Trans4 and the resistive line.
+function _c_sys14_with_resistive_line_beside_trans4()
+    sys = deepcopy(_c_sys14())
+    trans4 = PSY.get_component(PSY.TwoWindingTransformer, sys, "Trans4")
+    line = PSY.Line(;
+        input_basis = u"CU",
+        name = "resistive",
+        available = true,
+        active_power_flow = 0.0,
+        reactive_power_flow = 0.0,
+        arc = PSY.get_arc(trans4),
+        r = 0.05,
+        x = 0.0,
+        b = (from = 0.0, to = 0.0),
+        rating = 10.0,
+        angle_limits = (min = -1.5, max = 1.5),
+    )
+    PSY.add_component!(sys, line; skip_validation = true)
+    return sys, trans4, line
+end
+
+@testset "zero-susceptance remainder: in service but cut off" begin
+    sys, trans4, line = _c_sys14_with_resistive_line_beside_trans4()
+    vmodf = VirtualMODF(VirtualPTDF(sys), sys; automatically_register_outages = false)
+    arc = _arc_numbers(trans4)
+    @test arc == (7, 8)
+    ts = TopologySequence(vmodf, sys, [Set{PSY.Component}(), Set{PSY.Component}([trans4])])
+    # A member is still closed, so the arc is not out.
+    @test !is_arc_out(ts, arc, 2)
+    @test get_in_service_entry(ts, arc, 2) === line
+    # The remaining member has no DC susceptance, so the arc no longer joins its buses.
+    @test iszero(get_dc_arc_susceptance(line, get_network_reduction_data(vmodf)))
+    islands, refs = get_islands(ts, 2)
+    k = only(k for (k, island) in enumerate(islands) if 8 in island)
+    @test islands[k] == [8]
+    @test k ∉ refs
+    base_islands, _ = get_islands(ts, 1)
+    @test length(islands) == length(base_islands) + 1
+end
+
+# The node-breaker corridor with switch s92 at r = x = 0 and branch status `status`.
+function _corridor_with_zero_impedance_s92(status)
+    sys = _node_breaker_corridor(; reactances = Dict("s92" => 0.0))
+    PSY.set_branch_status!(_transmission(sys, "s92"), status)
+    return sys
+end
+
+@testset "Opening a zero-impedance closed switch through a TopologySequence matches a rebuild" begin
+    sys = _corridor_with_zero_impedance_s92(PSY.DiscreteControlledBranchStatus.OPEN)
+    switch = _transmission(sys, "s92")
+    arc = _arc_numbers(switch)
+    vptdf = VirtualPTDF(sys; closed_switches = [switch])
+    vmodf = VirtualMODF(vptdf, sys; automatically_register_outages = false)
+    nr = get_network_reduction_data(vmodf)
+    @test PNM.get_direct_branch_map(nr)[arc] === switch
+    @test get_dc_arc_susceptance(switch, nr) == 1 / PNM.ZERO_IMPEDANCE_X_EPSILON
+    ts = TopologySequence(vmodf, sys, [Set{PSY.Component}(), Set{PSY.Component}([switch])])
+    @test !is_arc_out(ts, arc, 1)
+    @test is_arc_out(ts, arc, 2)
+
+    # The rebuild closes s92 by its status and keeps its buses so that it stays an arc.
+    closed =
+        () -> _corridor_with_zero_impedance_s92(PSY.DiscreteControlledBranchStatus.CLOSED)
+    arcs = PNM.get_arc_axis(vmodf)
+    buses = PNM.get_bus_axis(vmodf)
+    for (t, names) in ((1, String[]), (2, ["s92"]))
+        err = _max_error_against_rebuild(
+            a -> ts[a, t], arcs, buses, names;
+            builder = closed,
+            irreducible_buses = bus_number_selector(collect(arc)),
+        )
+        @test err < 1e-10
+    end
 end

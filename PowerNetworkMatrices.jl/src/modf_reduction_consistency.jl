@@ -68,9 +68,9 @@ query is read from. Both need their arc to survive the reduction.
 Outaged *injectors* are excluded. They register with an empty `NetworkModification`, so no
 reduction can invalidate them.
 """
-_push_if_branch!(branches::Set{PSY.ACTransmission}, c::PSY.ACTransmission) =
+_push_if_branch!(branches::AbstractSet{PSY.ACTransmission}, c::PSY.ACTransmission) =
     push!(branches, c)
-_push_if_branch!(::Set{PSY.ACTransmission}, ::PSY.Component) = nothing
+_push_if_branch!(::AbstractSet{PSY.ACTransmission}, ::PSY.Component) = nothing
 
 function _contingency_relevant_branches(sys::PSY.System)
     branches = Set{PSY.ACTransmission}()

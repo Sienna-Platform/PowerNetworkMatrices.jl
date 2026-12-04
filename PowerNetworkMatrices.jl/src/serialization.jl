@@ -112,7 +112,7 @@ function _build_branch_arc_table(nr::NetworkReductionData, arc_ax::Vector{Tuple{
     table = BranchArcTable(Int[], Int[], Int[], Int[], Float64[], Float64[], length(arc_ax))
     added = get_added_arc_impedance_map(nr)
     for (k, arc) in enumerate(arc_ax)
-        entry, _ = _resolve_arc_entry(nr, arc)
+        _, entry = _resolve_arc_entry(nr, arc)
         has_ward = haskey(added, arc)
         if has_ward && added[arc] === entry
             _push_ward!(table, entry, -k, nr)

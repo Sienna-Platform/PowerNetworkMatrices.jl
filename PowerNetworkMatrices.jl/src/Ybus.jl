@@ -399,8 +399,7 @@ function add_branch_entries_to_ybus!(
     br::PSY.ACTransmission,
     nr::NetworkReductionData,
 )
-    _warn_if_zero_impedance(br, _minimum_retained_impedance(nr))
-    _warn_if_purely_resistive(br)
+    _warn_if_degenerate_impedance(br, _minimum_retained_impedance(nr))
     Y11, Y12, Y21, Y22 = ybus_branch_entries(br, nr)
     y11[branch_ix] = Y11
     y12[branch_ix] = Y12
@@ -544,8 +543,7 @@ function _ybus!(
         fb[offset_ix + ix + n_entries] = term_ix
         tb[offset_ix + ix + n_entries] = star_ix
         winding = ThreeWindingTransformerCircuit(br, circuit, i)
-        _warn_if_zero_impedance(winding, _minimum_retained_impedance(nr))
-        _warn_if_purely_resistive(winding)
+        _warn_if_degenerate_impedance(winding, _minimum_retained_impedance(nr))
         (Y11, Y12, Y21, Y22) = ybus_branch_entries(winding, nr)
         y11[offset_ix + ix + n_entries] = Y11
         y12[offset_ix + ix + n_entries] = Y12
@@ -685,6 +683,45 @@ function _buildybus!(
     return (y11, y12, y21, y22, ysh, fb, tb, sb)
 end
 
+# `sparse` sums a bus's diagonal entries in `YBUS_ELTYPE`, rounding after every term. Next to
+# the ~1e6 pu term of a zero-impedance closed switch, each rounding is as large as half a
+# Float32 step there. This sums every diagonal in ComplexF64 and narrows it once, so the stored
+# diagonal is within `eps(Float32(abs(Y[i, i])))/2` of the sum of its entries.
+function _narrow_diagonal_once!(
+    ybus::SparseArrays.SparseMatrixCSC{YBUS_ELTYPE, Int},
+    y11::Vector{YBUS_ELTYPE},
+    y12::Vector{YBUS_ELTYPE},
+    y21::Vector{YBUS_ELTYPE},
+    y22::Vector{YBUS_ELTYPE},
+    ysh::Vector{YBUS_ELTYPE},
+    fb::Vector{Int},
+    tb::Vector{Int},
+    sb::Vector{Int},
+)
+    diagonal = zeros(ComplexF64, size(ybus, 1))
+    for k in eachindex(fb)
+        diagonal[fb[k]] += y11[k]
+        diagonal[tb[k]] += y22[k]
+        if fb[k] == tb[k]
+            diagonal[fb[k]] += y12[k] + y21[k]
+        end
+    end
+    for k in eachindex(sb)
+        diagonal[sb[k]] += ysh[k]
+    end
+    rows = SparseArrays.rowvals(ybus)
+    values = SparseArrays.nonzeros(ybus)
+    for i in axes(ybus, 2)
+        for p in SparseArrays.nzrange(ybus, i)
+            if rows[p] == i
+                values[p] = YBUS_ELTYPE(diagonal[i])
+                break
+            end
+        end
+    end
+    return
+end
+
 function _is_available_shunt(x::PSY.StaticInjection)::Bool
     return PSY.get_available(x) && PSY.get_bustype(PSY.get_bus(x)) != ACBusTypes.ISOLATED
 end
@@ -786,7 +823,14 @@ and network reductions while maintaining connectivity analysis.
 - `closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch}`: switches included as
   closed regardless of `branch_status`, provided they are available; their names are
   recorded in the reduction container (`get_closed_switches`). The reductions keep their
-  buses as irreducible buses. Each must be a component of `sys`.
+  buses as irreducible buses. Each must be a component of `sys`. A switch that
+  `ZeroImpedanceBranchReduction` would merge (series admittance at or above its
+  susceptance threshold; `r == x == 0` takes `1/min_x_eps`, 1e6 pu by default) stays an arc
+  instead. It is exact in the DC matrices (`BA_Matrix`, `ABA_Matrix`, Float64) but
+  approximate in the `YBUS_ELTYPE` (ComplexF32) Y-bus: each bus diagonal is summed in
+  Float64 and stored once, so it is within `eps(Float32(abs(Y[i, i])))/2` of its exact
+  value, about 0.03125 pu near 1e6 pu and 0.0625 pu near 2e6 pu. Building with such a
+  switch warns once per switch.
 
 # Returns
 - `Ybus`: Constructed Y-bus matrix with network topology and electrical parameters
@@ -946,6 +990,7 @@ function _build_ybus(
         busnumber,  # size (rows) - setting this explicitly is necessary for the case there are no branches
         busnumber,  # size (columns) - setting this explicitly is necessary for the case there are no branches
     )
+    _narrow_diagonal_once!(ybus, y11, y12, y21, y22, ysh, fb, tb, sb)
     SparseArrays.dropzeros!(ybus)
 
     if make_arc_admittance_matrices

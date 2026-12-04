@@ -47,7 +47,7 @@ end
     forward = (1, 2)
     reverse = (2, 1)
 
-    # Only the group maps are probed in reverse, and only the phase shift negates.
+    # A group found under its reverse key: only the phase shift negates.
     @test PNM.arc_dc_phase_shift(nr, reverse) ≈ -PNM.arc_dc_phase_shift(nr, forward)
     @test PNM._arc_dc_susceptance(nr, reverse) ≈ PNM._arc_dc_susceptance(nr, forward)
     @test PNM.arc_dc_resistance(nr, reverse) ≈ PNM.arc_dc_resistance(nr, forward)
@@ -59,9 +59,12 @@ end
           length(PNM.arc_equivalent_branches(nr, forward))
     @test PNM._reduced_arc_equivalent_branch(nr, reverse) isa PNM.EquivalentBranch
 
-    # The DIRECT map is probed forward only, so a reversed direct arc is a miss, not a hit.
-    @test_throws ErrorException PNM.arc_dc_phase_shift(nr, (3, 2))
-    @test_throws ErrorException PNM.arc_equivalent_branch(nr, (3, 2))
+    # A direct arc is probed in reverse once no map holds the forward key, so a reversed
+    # direct arc resolves to the direct entry, in the reverse frame.
+    @test PNM.arc_dc_phase_shift(nr, (3, 2)) == -PNM.arc_dc_phase_shift(nr, (2, 3))
+    @test PNM._arc_dc_susceptance(nr, (3, 2)) == PNM._arc_dc_susceptance(nr, (2, 3))
+    @test PNM.get_equivalent_x(PNM.arc_equivalent_branch(nr, (3, 2))) ≈
+          PNM.get_equivalent_x(PNM.arc_equivalent_branch(nr, (2, 3)))
     @test isnothing(PNM._reduced_arc_equivalent_branch(nr, (3, 2)))
 end
 
@@ -87,11 +90,11 @@ end
     nr = _arc_resolution_fixtures()
     missing_arc = (7, 9)
 
-    @test_throws ErrorException PNM.arc_dc_phase_shift(nr, missing_arc)
-    @test_throws ErrorException PNM._arc_dc_susceptance(nr, missing_arc)
-    @test_throws ErrorException PNM.arc_dc_resistance(nr, missing_arc)
-    @test_throws ErrorException PNM.arc_equivalent_branch(nr, missing_arc)
-    @test_throws ErrorException PNM.arc_equivalent_branches(nr, missing_arc)
+    @test_throws ArgumentError PNM.arc_dc_phase_shift(nr, missing_arc)
+    @test_throws ArgumentError PNM._arc_dc_susceptance(nr, missing_arc)
+    @test_throws ArgumentError PNM.arc_dc_resistance(nr, missing_arc)
+    @test_throws ArgumentError PNM.arc_equivalent_branch(nr, missing_arc)
+    @test_throws ArgumentError PNM.arc_equivalent_branches(nr, missing_arc)
     # The lone non-throwing member of the family.
     @test isnothing(PNM._reduced_arc_equivalent_branch(nr, missing_arc))
 end

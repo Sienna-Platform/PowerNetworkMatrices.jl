@@ -171,7 +171,7 @@ end
                 checked_groups += 1
                 continue
             end
-            entry = first(PNM._resolve_arc_entry(nr, arc))
+            entry = last(PNM._resolve_arc_entry(nr, arc))
             b_component = PNM._finite_series_susceptance(entry, nr)
             @test isfinite(b_component)
             i = PNM.get_bus_index(arc[1], bus_lookup, nr)
@@ -220,7 +220,7 @@ end
     absent = (typemax(Int) - 1, typemax(Int))
     @test !haskey(PNM.get_direct_branch_map(nr), absent)
     @test !haskey(PNM.get_parallel_branch_map(nr), absent)
-    @test_throws ErrorException PNM._ba_arc_susceptance(nr, absent)
+    @test_throws ArgumentError PNM._ba_arc_susceptance(nr, absent)
 end
 
 @testset "BA/ABA: an anti-parallel pair is counted once per arc key" begin

@@ -256,7 +256,8 @@ function _arcs_outside_reference_islands(
 )::Set{Int}
     outside = Set{Int}()
     labels = topology_wf.bus_island_labels
-    reference = Set{Int}(labels[p] for p in _ref_bus_positions(core))
+    isempty(labels) && return outside
+    reference = topology_wf.reference_labels
     for mod in net.tier2.arc_modifications
         iszero(mod.delta_b) && continue
         e = mod.arc_index
@@ -476,7 +477,8 @@ _cached_bytes(basis::WoodburyBasis) =
 
 _cached_bytes(wf::WoodburyFactors) =
     sizeof(wf.Z) + sizeof(wf.W_inv) + sizeof(wf.arc_indices) + sizeof(wf.delta_b) +
-    sizeof(wf.arc_out) + sizeof(wf.bus_island_labels) + _cached_bytes(wf.basis)
+    sizeof(wf.arc_out) + sizeof(wf.bus_island_labels) + sizeof(wf.reference_labels) +
+    _cached_bytes(wf.basis)
 
 function _factor_statistics(factors::Dict)
     return (;
