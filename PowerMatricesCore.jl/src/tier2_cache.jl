@@ -207,30 +207,18 @@ end
 # --- Post-contingency rows ---
 
 # `net`'s rows live, on the base topology, in the tier-1 row cache of its tier-2 modification;
-# otherwise in the network's own tier-2 row cache.
-function _has_cached_post_contingency_row(
+# otherwise in the network's own tier-2 row cache. The result is `_EMPTY_ROW_CACHE` when `net`
+# has no row cache, and is only read.
+function _post_contingency_row_cache(
     cache::Tier2Cache,
     row_caches::Dict{NetworkModification, RowCache{RowCacheValue}},
     net::PostContingencyNetwork,
-    m::Int,
-)::Bool
-    _on_base_topology(net) && return _has_cached_row(row_caches, net.tier2, m)
-    return _has_cached_row(get_tier2_row_caches(cache), net, m)
+)::RowCache{RowCacheValue}
+    _on_base_topology(net) && return get(row_caches, net.tier2, _EMPTY_ROW_CACHE)
+    return get(get_tier2_row_caches(cache), net, _EMPTY_ROW_CACHE)
 end
 
-_has_cached_row(caches::Dict, key, m::Int) = haskey(caches, key) && haskey(caches[key], m)
-
-# The cached row of monitored arc `m` on `net`; see `_has_cached_post_contingency_row`.
-function _cached_post_contingency_row(
-    cache::Tier2Cache,
-    row_caches::Dict{NetworkModification, RowCache{RowCacheValue}},
-    net::PostContingencyNetwork,
-    m::Int,
-)::RowCacheValue
-    _on_base_topology(net) && return row_caches[net.tier2][m]
-    return get_tier2_row_caches(cache)[net][m]
-end
-
+# `net`'s row cache, created on a miss.
 function _post_contingency_row_cache!(
     cache::Tier2Cache,
     row_caches::Dict{NetworkModification, RowCache{RowCacheValue}},
@@ -430,8 +418,9 @@ function _post_contingency_ptdf_rows!(
     stored = Dict{PostContingencyNetwork, RowCacheValue}()
     pending = PostContingencyNetwork[]
     for net in unique(networks)
-        if _has_cached_post_contingency_row(cache, row_caches, net, m)
-            stored[net] = _cached_post_contingency_row(cache, row_caches, net, m)
+        rc = _post_contingency_row_cache(cache, row_caches, net)
+        if haskey(rc, m)
+            stored[net] = rc[m]
         else
             push!(pending, net)
         end

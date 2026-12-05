@@ -482,9 +482,8 @@ function Base.getindex(vmodf::VirtualMODF, monitored_idx::Int, mod::NetworkModif
     row_caches = get_row_caches(vmodf)
     cutoff = get_cutoff(vmodf)
     return @lock core.solver_lock begin
-        if _has_cached_row(row_caches, mod, monitored_idx)
-            return copy(row_caches[mod][monitored_idx])
-        end
+        rc = get(row_caches, mod, _EMPTY_ROW_CACHE)
+        haskey(rc, monitored_idx) && return copy(rc[monitored_idx])
         row = _compute_modf_entry(vmodf, monitored_idx, mod)
         stored = apply_cutoff(cutoff, row)
         # The row cache is created once the row exists, so a solve that throws leaves none.

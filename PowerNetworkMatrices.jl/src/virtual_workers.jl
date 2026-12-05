@@ -112,7 +112,8 @@ function get_post_modification_ptdf_row(
     # The core's `solver_lock` guards every VirtualMODF dictionary.
     mod = @lock core.solver_lock begin
         resolved = _resolve_modification(vmodf, contingency)
-        _has_cached_row(row_caches, resolved, m) && return copy(row_caches[resolved][m])
+        rc = get(row_caches, resolved, _EMPTY_ROW_CACHE)
+        haskey(rc, m) && return copy(rc[m])
         resolved
     end
     # The base network needs no correction, so it has no factors.

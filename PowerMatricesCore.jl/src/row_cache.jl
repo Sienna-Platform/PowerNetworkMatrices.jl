@@ -61,6 +61,13 @@ function RowCache(max_cache_size::Int, persistent_rows::Set{Int}, row_size, n_ro
     )
 end
 
+# The row cache of a key that has none, so a lookup takes one hash: `get(caches, key,
+# _EMPTY_ROW_CACHE)` and then `haskey` on the result. It is shared and never written; writes go
+# through `get!`. The fields are set directly, since the size-checking constructor rejects a
+# cache with no capacity.
+const _EMPTY_ROW_CACHE =
+    RowCache{RowCacheValue}(Dict{Int, RowCacheValue}(), Set{Int}(), 0, Int[])
+
 """
 Check if cache is empty.
 """
