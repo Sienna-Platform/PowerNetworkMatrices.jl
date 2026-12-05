@@ -439,13 +439,13 @@ end
         builder = _node_breaker_corridor, islands = islands) < 1e-10
 end
 
-# `column` with the base solve of the rank-one node-pair `basis` shifted so that the node-pair
-# update of `change` on the topology whose factors are `topology_wf` has `S = I + D K` exactly
-# singular. Every other pair is solved as by `column`.
-function _singular_node_pair_column(column, topology_wf, basis, change)
+# `column` with the base solve of the rank-one node-pair `basis` shifted so that its update on
+# the topology whose factors are `topology_wf` has `S = I + D K` exactly singular. Every other
+# pair is solved as by `column`.
+function _singular_node_pair_column(column, topology_wf, basis)
     @test length(basis) == 1
     p, q, scale = basis.p[1], basis.q[1], basis.scale[1]
-    Z = PMC._tier2_columns(column, topology_wf, basis, change)
+    Z = PMC._tier2_columns(column, topology_wf, basis)
     K = scale * (Z[p, 1] - Z[q, 1])
     shifted = copy(column(p, q))
     shifted[min(p, q)] += (-inv(basis.D[1, 1]) - K) / scale^2
@@ -473,7 +473,7 @@ end
     # The arc-form fallback solves the changed arcs' own pairs, which the shift leaves alone.
     pair = minmax(basis.p[1], basis.q[1])
     @test all(m -> minmax(PMC._arc_ends(core, m.arc_index)...) != pair, change)
-    column = _singular_node_pair_column(_tier2_column(vmodf), topology_wf, basis, change)
+    column = _singular_node_pair_column(_tier2_column(vmodf), topology_wf, basis)
     wf = PMC._tier2_factors(column, core, topology_wf, net.topology, net.tier2,
         net.post_contingency)
     @test wf.basis.arc_form
@@ -542,7 +542,7 @@ end
     basis = PMC._arc_form_basis(core, change)
     arc_out = fill(true, length(change))
     wf = PMC._woodbury_factors_from_basis(
-        PMC._tier2_columns(_tier2_column(vmodf), topology_wf, basis, change), basis,
+        PMC._tier2_columns(_tier2_column(vmodf), topology_wf, basis), basis,
         core.BA,
         core.arc_susceptance_signs, core.arc_susceptances, change, arc_out, post_labels,
         reference_labels, () -> error("no fallback expected"))

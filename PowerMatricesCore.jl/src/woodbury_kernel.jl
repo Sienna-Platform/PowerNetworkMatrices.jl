@@ -763,20 +763,18 @@ function _pair_Z!(
 end
 
 """
-    _tier2_columns(column, topology_wf, basis, change) -> Matrix{Float64}
+    _tier2_columns(column, topology_wf, basis) -> Matrix{Float64}
 
 `B_K⁻¹U` for the columns `U` of `basis`, on the topology K whose base-network factors are
 `topology_wf`. `column(p, q)` returns the base solve `B⁻¹(e_a − e_b)` for
 `(a, b) = (min(p, q), max(p, q))`, which this function does not mutate. Each column is
 `scale · B⁻¹(e_p − e_q)` from it, corrected by `topology_wf` and zeroed outside the island of
-`p` on K. An arc-form basis of `change` gives one column per arc of
-`_changed_modifications(change)`, as `_woodbury_factors_from_Z` expects.
+`p` on K.
 """
 function _tier2_columns(
     column::F,
     topology_wf::WoodburyFactors,
     basis::WoodburyBasis,
-    change::Vector{ArcModification},
 )::Matrix{Float64} where {F}
     n_bus = size(topology_wf.Z, 1)
     rank_k = _woodbury_rank(topology_wf)
@@ -844,7 +842,7 @@ function _tier2_factors(
     arc_fallback = function ()
         arc_basis = _arc_form_basis(core, change)
         return _woodbury_factors_from_Z(
-            _tier2_columns(column, topology_wf, arc_basis, change),
+            _tier2_columns(column, topology_wf, arc_basis),
             arc_basis,
             BA,
             signs,
@@ -856,7 +854,7 @@ function _tier2_factors(
         )
     end
     return _woodbury_factors_from_basis(
-        _tier2_columns(column, topology_wf, basis, change),
+        _tier2_columns(column, topology_wf, basis),
         basis,
         BA,
         signs,
