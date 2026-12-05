@@ -650,8 +650,9 @@ end
     clear_caches!(vmodf::VirtualMODF)
 
 Clear the Woodbury, row and base-solve caches, those of post-contingency networks on
-scheduled topologies included, and zero the base-solve cache's hit and miss counts. Does NOT clear the
-contingency registration cache — registered outages remain valid and can be queried again.
+scheduled topologies included, and zero the base-solve cache's hit and miss counts. Does
+NOT clear the contingency registration cache — registered outages remain valid and can be
+queried again.
 """
 function clear_caches!(vmodf::VirtualMODF)
     core = get_core(vmodf)
@@ -707,10 +708,10 @@ base-solve cache, with its hit and miss counts, are also kept.
 Every other row cache is emptied, those of retained modifications and networks included, and
 so is the contingency-stage factor cache. Rows and contingency-stage factors therefore live
 for one build, while the factors of the topologies and contingencies still in use, and the
-base solves, serve the next one. The set of modifications is not bounded by `vmodf`, so a caller that queries new
-modifications over its life, such as a topology sequence rebuilt for each simulation
-window, calls this once per build. The registrations are kept, so an evicted contingency is
-recomputed on its next query.
+base solves, serve the next one. The set of modifications is not bounded by `vmodf`, so a
+caller that queries new modifications over its life, such as a topology sequence rebuilt
+for each simulation window, calls this once per build. The registrations are kept, so an
+evicted contingency is recomputed on its next query.
 """
 function retain_modifications!(vmodf::VirtualMODF, keep)
     core = get_core(vmodf)

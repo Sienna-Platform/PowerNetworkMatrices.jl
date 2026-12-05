@@ -122,7 +122,7 @@ end
     @test relabeled_base == base
     @test hash(relabeled_base) == hash(base)
     @test_throws MethodError PMC.PostContingencyNetwork(
-        net.topology, net.post_contingency, net.contingency_change, 1, net.key_hash)
+        net.topology, net.post_contingency, net.contingency_change, 1)
 end
 
 # (arcs out on K, contingency arcs)

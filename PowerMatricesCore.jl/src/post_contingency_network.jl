@@ -75,8 +75,9 @@ end
 """
     get_contingency_change(net::PostContingencyNetwork) -> NetworkModification
 
-The contingency change Δ of `net`: the change that takes its topology K to K ∪ c, with
-entries that are zero in every field dropped.
+The contingency change Δ of `net`, which takes its topology K to K ∪ c. Δ is
+`post_contingency` − `topology` with entries that are zero in every field dropped, except on
+the base topology, where Δ is `post_contingency` itself with all its entries.
 """
 get_contingency_change(net::PostContingencyNetwork) = net.contingency_change
 

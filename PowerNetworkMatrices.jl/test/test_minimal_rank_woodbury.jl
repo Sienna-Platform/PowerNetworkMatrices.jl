@@ -113,7 +113,7 @@ const _CORRIDOR_CONTINGENCY_CHANGES = [
     for (start_names, change_names, rank, arc_form) in _CORRIDOR_CONTINGENCY_CHANGES
         topology = NetworkModification(vmodf, sys, _out_set(sys, start_names))
         post = NetworkModification(vmodf, sys, _out_set(sys, [start_names; change_names]))
-        change = PNM._arc_modification_vector(PNM._contingency_change(post, topology))
+        change = PNM._arc_modification_vector(PMC._contingency_change(post, topology))
         start = PNM._arc_modification_vector(topology)
         start_labels = PNM._post_contingency_bus_labels(core.BA, core.arc_susceptances,
             start, n_bus)
@@ -448,7 +448,11 @@ end
     mods = PNM._arc_modification_vector(
         NetworkModification(vmodf, sys, _out_set(sys, ["L56", "s15", "s67"])))
     labeler = PNM._post_contingency_bus_labels
-    labels, reference_labels, _ = PMC._post_islands(core, mods, labeler)
+    labels, reference_labels, live = PMC._post_islands(core, mods, labeler)
+    basis = PMC._woodbury_basis(core, PNM.ArcModification[], fill(true, size(core.BA, 1)),
+        mods, live)
+    @test !basis.arc_form
+    @test length(basis) == 1
     solved(b) =
         PNM.with_solver(core.K, core.work_ba_col, core.temp_data,
             core.solver_lock) do K, w, t
@@ -544,7 +548,7 @@ function _dead_corridor_start(vmodf, sys, change_names)
     k = ["s15", "s83", "s92"]
     topology = NetworkModification(vmodf, sys, _out_set(sys, k))
     post = NetworkModification(vmodf, sys, _out_set(sys, [k; change_names]))
-    change = PNM._arc_modification_vector(PNM._contingency_change(post, topology))
+    change = PNM._arc_modification_vector(PMC._contingency_change(post, topology))
     start = PNM._arc_modification_vector(topology)
     labeler = PNM._post_contingency_bus_labels
     _, _, live_start = PMC._post_islands(core, start, labeler)

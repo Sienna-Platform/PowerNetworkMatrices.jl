@@ -314,7 +314,6 @@ import PowerMatricesCore:
     WoodburyFlowScratch,
     PostContingencyNetwork,
     _on_base_topology,
-    _contingency_change,
     ContingencyStageCache,
     get_contingency_factor_cache,
     get_contingency_change,

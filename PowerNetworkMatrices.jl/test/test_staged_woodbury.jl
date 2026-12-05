@@ -152,7 +152,7 @@ end
     ts = TopologySequence(vmodf, sys, [Set{PSY.Component}([_staged_line(sys, "Line7")])])
     network = get_post_contingency_network(ts, 1, ids["Line3"])
     @test network.contingency_change ==
-          PNM._contingency_change(network.post_contingency, network.topology)
+          PMC._contingency_change(network.post_contingency, network.topology)
     @test network.contingency_change != network.post_contingency
     @test_throws MethodError PostContingencyNetwork(
         network.topology,
