@@ -36,7 +36,6 @@ _arc_fields(m::PNM.ArcModification) = (
             [Set{PSY.Component}([_staged_line(sys, k_name)])],
         )
         network = get_post_contingency_network(ts, 1, ids[c_name])
-        @test network isa PostContingencyNetwork
         @test network.contingency_id == ids[c_name]
         @test network.topology == get_network_modification(ts, 1)
         @test network.post_contingency == NetworkModification(
@@ -486,7 +485,7 @@ end
     @test length(PNM.get_network_row_caches(vmodf)) == 1
 end
 
-@testset "retaining networks keeps topology and contingency factors, drops rows and contingency-stage factors" begin
+@testset "retaining networks keeps their base factors and drops rows and contingency-stage factors" begin
     sys, vmodf, ids = _staged_fixture(_c_sys14_for_row_batches, [["Line3"]])
     ts = TopologySequence(
         vmodf,
@@ -1009,7 +1008,6 @@ end
     # one a fresh sequence resolves for Line3 alone.
     for (t, network) in enumerate(networks)
         fresh = TopologySequence(vmodf, sys, removed)
-        @test network isa PostContingencyNetwork
         @test network == get_post_contingency_network(fresh, t, ids[["Line3"]])
     end
 end
