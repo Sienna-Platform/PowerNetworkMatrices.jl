@@ -58,12 +58,12 @@ function _test_arc_form_columns(core, basis, change)
     @test basis.D == LinearAlgebra.diagm(signed_delta_b)
 end
 
-# The base solves `(p, q) -> B⁻¹(e_min − e_max)` of `vmodf`'s tier-2 column cache, read under
-# the core's `solver_lock` as every `Tier2Cache` function requires.
-function _tier2_column(vmodf)
+# The base solves `(p, q) -> B⁻¹(e_min − e_max)` of `vmodf`'s base-solve cache, read under
+# the core's `solver_lock` as every `ContingencyStageCache` function requires.
+function _base_solve(vmodf)
     core = PNM.get_core(vmodf)
-    cache = PNM.get_tier2_cache(vmodf)
-    return (p, q) -> @lock core.solver_lock PMC._cached_column!(cache, core, p, q)
+    cache = PNM.get_contingency_stage_cache(vmodf)
+    return (p, q) -> @lock core.solver_lock PMC._cached_base_solve!(cache, core, p, q)
 end
 
 # (components out, minimal rank, arc form)
@@ -100,7 +100,7 @@ const _CORRIDOR_RANKS = [
 end
 
 # (components out on the starting network, components the change adds, minimal rank, arc form)
-const _CORRIDOR_TIER2 = [
+const _CORRIDOR_CONTINGENCY_CHANGES = [
     (["s15"], ["L24"], 1, true),
     (["L56", "s15", "s67"], ["L78", "s83"], 1, false),
 ]
@@ -110,10 +110,10 @@ const _CORRIDOR_TIER2 = [
     vmodf = VirtualMODF(VirtualPTDF(sys), sys)
     core = PNM.get_core(vmodf)
     n_bus = size(core.BA, 1)
-    for (start_names, change_names, rank, arc_form) in _CORRIDOR_TIER2
+    for (start_names, change_names, rank, arc_form) in _CORRIDOR_CONTINGENCY_CHANGES
         topology = NetworkModification(vmodf, sys, _out_set(sys, start_names))
         post = NetworkModification(vmodf, sys, _out_set(sys, [start_names; change_names]))
-        change = PNM._arc_modification_vector(PNM._tier2_modification(post, topology))
+        change = PNM._arc_modification_vector(PNM._contingency_change(post, topology))
         start = PNM._arc_modification_vector(topology)
         start_labels = PNM._post_contingency_bus_labels(core.BA, core.arc_susceptances,
             start, n_bus)
@@ -202,11 +202,11 @@ end
 
 @testset "workers and populate_cache give a reduced contingency's rows" begin
     names = ["s15", "L56", "s67", "L78", "s83", "L79", "s92"]
-    sys, vmodf, ids = _two_tier_fixture(_node_breaker_corridor, [names])
+    sys, vmodf, ids = _staged_fixture(_node_breaker_corridor, [names])
     ctg = PNM.get_registered_contingencies(vmodf)[ids[names]]
     arcs = PNM.get_arc_axis(vmodf)
     reference = Dict(a => vmodf[a, ctg] for a in arcs)
-    _, vmodf2, ids2 = _two_tier_fixture(_node_breaker_corridor, [names])
+    _, vmodf2, ids2 = _staged_fixture(_node_breaker_corridor, [names])
     populate_cache(vmodf2, [ids2[names]]; monitored = arcs)
     worker = PNM.worker_core(vmodf2)
     for a in arcs
@@ -219,7 +219,7 @@ end
 
 @testset "base-network modification and contingency rows match the row plan" begin
     names = ["s15", "s83", "s92"]
-    sys, vmodf, ids = _two_tier_fixture(_node_breaker_corridor, [names])
+    sys, vmodf, ids = _staged_fixture(_node_breaker_corridor, [names])
     core = PNM.get_core(vmodf)
     ctg = PNM.get_registered_contingencies(vmodf)[ids[names]]
     net = PostContingencyNetwork(vmodf, ids[names])
@@ -254,30 +254,32 @@ end
     end
 end
 
-# (components out at K, contingency, minimal tier-2 rank, or 0 with no tier-2 factors)
-const _CORRIDOR_TIER2_ROWS = [
+# (components out at K, contingency, minimal contingency-stage rank, or 0 with no
+# contingency-stage factors)
+const _CORRIDOR_STAGED_ROWS = [
     (["L56", "s15", "s67"], ["L78", "s83"], 1),
     (["L56", "s15", "s67"], ["L79", "s92"], 1),
     (["L56", "s15", "s67"], ["L78", "s83", "L79", "s92"], 1),
     (["L24"], ["s15", "L56", "s67", "L78", "s83", "L79", "s92"], 2),
-    # The contingency lies outside K's reference islands: K's rows, no tier-2 factors.
+    # The contingency lies outside K's reference islands: K's rows, no contingency-stage
+    # factors.
     (["s15", "s83", "s92"], ["L78"], 0),
 ]
 
-@testset "minimal-rank tier-2 rows match rebuilt systems" begin
+@testset "minimal-rank contingency-stage rows match rebuilt systems" begin
     sys, vmodf, ids =
-        _two_tier_fixture(_node_breaker_corridor, [c[2] for c in _CORRIDOR_TIER2_ROWS])
-    topologies = unique([c[1] for c in _CORRIDOR_TIER2_ROWS])
+        _staged_fixture(_node_breaker_corridor, [c[2] for c in _CORRIDOR_STAGED_ROWS])
+    topologies = unique([c[1] for c in _CORRIDOR_STAGED_ROWS])
     ts = TopologySequence(vmodf, sys, [_out_set(sys, k) for k in topologies])
     arcs = PNM.get_arc_axis(vmodf)
-    for (k, c, rank) in _CORRIDOR_TIER2_ROWS
+    for (k, c, rank) in _CORRIDOR_STAGED_ROWS
         net = get_post_contingency_network(ts, findfirst(==(k), topologies), ids[c])
         rows = Dict(
             a => only(get_post_contingency_ptdf_rows(vmodf, a, [net])) for a in arcs
         )
-        tier2_factors = PNM.get_tier2_factor_cache(vmodf)
-        if haskey(tier2_factors, net)
-            @test PNM._woodbury_rank(tier2_factors[net]) == rank
+        contingency_factors = PNM.get_contingency_factor_cache(vmodf)
+        if haskey(contingency_factors, net)
+            @test PNM._woodbury_rank(contingency_factors[net]) == rank
         else
             @test rank == 0
         end
@@ -291,51 +293,51 @@ const _CORRIDOR_TIER2_ROWS = [
     end
 end
 
-@testset "a tier-2 column shared by two topologies is solved once" begin
+@testset "a base solve shared by two topologies runs once" begin
     c = ["L79", "s92"]
-    sys, vmodf, ids = _two_tier_fixture(_node_breaker_corridor, [c])
+    sys, vmodf, ids = _staged_fixture(_node_breaker_corridor, [c])
     ts = TopologySequence(vmodf, sys,
         [_out_set(sys, ["L56", "s15", "s67"]), _out_set(sys, ["L24"])])
     nets = [get_post_contingency_network(ts, t, ids[c]) for t in 1:2]
     get_post_contingency_ptdf_rows(vmodf, (1, 2), nets)
     stats = cache_statistics(vmodf)
-    @test stats.columns.misses == 1
-    @test stats.columns.hits >= 1
+    @test stats.base_solves.misses == 1
+    @test stats.base_solves.hits >= 1
     clear_caches!(vmodf)
-    @test cache_statistics(vmodf).columns ==
+    @test cache_statistics(vmodf).base_solves ==
           (; entries = 0, bytes = 0, hits = 0, misses = 0)
 end
 
-@testset "the column cache is bounded and evicts the least recently used column" begin
-    sys, vmodf0, ids = _two_tier_fixture(_node_breaker_corridor, [["L79", "s92"]])
+@testset "the base-solve cache is bounded and evicts the least recently used solve" begin
+    sys, vmodf0, ids = _staged_fixture(_node_breaker_corridor, [["L79", "s92"]])
     n_bus = size(vmodf0)[2]
     vmodf = VirtualMODF(PNM.get_core(vmodf0), sys;
-        max_column_cache_bytes = 2 * n_bus * sizeof(Float64))
-    column = _tier2_column(vmodf)
+        max_base_solve_cache_bytes = 2 * n_bus * sizeof(Float64))
+    base_solve = _base_solve(vmodf)
     for (p, q) in ((1, 2), (1, 3), (1, 2), (2, 3))
-        column(p, q)
+        base_solve(p, q)
     end
-    @test Set(keys(PMC.get_column_cache(PNM.get_tier2_cache(vmodf)))) ==
+    @test Set(keys(PMC.get_base_solve_cache(PNM.get_contingency_stage_cache(vmodf)))) ==
           Set([(1, 2), (2, 3)])
-    stats = cache_statistics(vmodf).columns
+    stats = cache_statistics(vmodf).base_solves
     @test stats.entries == 2
     @test stats.bytes == 2 * n_bus * sizeof(Float64)
     @test (stats.hits, stats.misses) == (1, 3)
 end
 
-@testset "a rank-0 tier-2 change that kills a bus zeroes its entries" begin
+@testset "a rank-0 contingency change that kills a bus zeroes its entries" begin
     # On K bus 8 hangs from bus 7 by L78 alone; opening L78 kills it with no column.
     k, c = ["s83", "s92"], ["L78"]
-    sys, vmodf, ids = _two_tier_fixture(_node_breaker_corridor, [c])
+    sys, vmodf, ids = _staged_fixture(_node_breaker_corridor, [c])
     ts = TopologySequence(vmodf, sys, [_out_set(sys, k)])
     net = get_post_contingency_network(ts, 1, ids[c])
     arcs = PNM.get_arc_axis(vmodf)
     rows = Dict(
         a => only(get_post_contingency_ptdf_rows(vmodf, a, [net])) for a in arcs
     )
-    tier2 = PNM.get_tier2_factor_cache(vmodf)[net]
-    @test PNM._woodbury_rank(tier2) == 0
-    @test tier2.is_islanding
+    contingency_wf = PNM.get_contingency_factor_cache(vmodf)[net]
+    @test PNM._woodbury_rank(contingency_wf) == 0
+    @test contingency_wf.is_islanding
     bus8 = PNM.get_bus_lookup(vmodf)[8]
     @test all(a -> rows[a][bus8] == 0.0, arcs)
     names = union(k, c)
@@ -345,9 +347,9 @@ end
         builder = _node_breaker_corridor, islands = islands) < 1e-10
 end
 
-@testset "retaining networks keeps factors and columns, drops rows and tier-2 factors" begin
+@testset "retaining networks keeps factors and base solves, drops rows and contingency-stage factors" begin
     c = ["L79", "s92"]
-    sys, vmodf, ids = _two_tier_fixture(_node_breaker_corridor, [c])
+    sys, vmodf, ids = _staged_fixture(_node_breaker_corridor, [c])
     ts = TopologySequence(vmodf, sys, [_out_set(sys, ["L24"])])
     net = get_post_contingency_network(ts, 1, ids[c])
     get_post_contingency_ptdf_rows(vmodf, (1, 2), [net])
@@ -355,10 +357,10 @@ end
     retain_modifications!(vmodf, [net])
     stats = cache_statistics(vmodf)
     @test haskey(PNM.get_woodbury_cache(vmodf), net.topology)
-    @test stats.tier2_factors.entries == 0
-    @test isempty(PNM.get_tier2_row_caches(vmodf))
+    @test stats.contingency_factors.entries == 0
+    @test isempty(PNM.get_network_row_caches(vmodf))
     @test keys(PNM.get_row_caches(vmodf)) == Set([PNM._BASE_NETWORK])
-    @test stats.columns.entries >= 1
+    @test stats.base_solves.entries >= 1
 end
 
 # L78 (x = -0.01) and s83 (x = 0.01) cancel at bus 8, so outaging both leaves a dead block
@@ -380,12 +382,12 @@ _compensated_corridor() = _node_breaker_corridor(; reactances = Dict("L78" => -0
         builder = _compensated_corridor, islands = islands) < 1e-10
 
     k = ["L56", "s15", "s67"]
-    sys, vmodf, ids = _two_tier_fixture(_compensated_corridor, [c])
+    sys, vmodf, ids = _staged_fixture(_compensated_corridor, [c])
     ts = TopologySequence(vmodf, sys, [_out_set(sys, k)])
     net = get_post_contingency_network(ts, 1, ids[c])
     arcs = PNM.get_arc_axis(vmodf)
     rows = Dict(a => only(get_post_contingency_ptdf_rows(vmodf, a, [net])) for a in arcs)
-    @test PNM.get_tier2_factor_cache(vmodf)[net].basis.arc_form
+    @test PNM.get_contingency_factor_cache(vmodf)[net].basis.arc_form
     names = union(k, c)
     islands, _ = _checked_reference_islands(vmodf, sys, _compensated_corridor, names)
     @test _max_error_against_rebuild(a -> rows[a], arcs, PNM.get_bus_axis(vmodf), names;
@@ -473,30 +475,30 @@ end
     @test wf.bus_island_labels == expected.bus_island_labels
 end
 
-# `column` with the base solve of the rank-one node-pair `basis` shifted so that its update on
+# `base_solve` with the solve of the rank-one node-pair `basis` shifted so that its update on
 # the topology whose factors are `topology_wf` has `S = I + D K` exactly singular. Every other
-# pair is solved as by `column`.
-function _singular_node_pair_column(column, topology_wf, basis)
+# pair is solved as by `base_solve`.
+function _singular_node_pair_base_solve(base_solve, topology_wf, basis)
     @test length(basis) == 1
     p, q, scale = basis.p[1], basis.q[1], basis.scale[1]
-    Z = PMC._tier2_columns(column, topology_wf, basis)
+    Z = PMC._contingency_stage_columns(base_solve, topology_wf, basis)
     K = scale * (Z[p, 1] - Z[q, 1])
-    shifted = copy(column(p, q))
+    shifted = copy(base_solve(p, q))
     shifted[min(p, q)] += (-inv(basis.D[1, 1]) - K) / scale^2
     return function (i, j)
         minmax(i, j) == minmax(p, q) && return shifted
-        return column(i, j)
+        return base_solve(i, j)
     end
 end
 
-@testset "a singular S on a topology falls back to the tier-2 arc-form factors" begin
+@testset "a singular S on a topology falls back to the contingency-stage arc-form factors" begin
     k, c = ["L56", "s15", "s67"], ["L78", "s83"]
-    sys, vmodf, ids = _two_tier_fixture(_node_breaker_corridor, [c])
+    sys, vmodf, ids = _staged_fixture(_node_breaker_corridor, [c])
     core = PNM.get_core(vmodf)
     ts = TopologySequence(vmodf, sys, [_out_set(sys, k)])
     net = get_post_contingency_network(ts, 1, ids[c])
     topology_wf = PNM._get_woodbury_factors(vmodf, net.topology)
-    change = PNM._arc_modification_vector(net.tier2)
+    change = PNM._arc_modification_vector(net.contingency_change)
     post = PNM._arc_modification_vector(net.post_contingency)
     _, _, live_post = PMC._post_islands(core, post, PNM._post_contingency_bus_labels)
     live_start = PMC._live_buses(topology_wf.bus_island_labels,
@@ -507,14 +509,15 @@ end
     # The arc-form fallback solves the changed arcs' own pairs, which the shift leaves alone.
     pair = minmax(basis.p[1], basis.q[1])
     @test all(m -> minmax(PMC._arc_ends(core, m.arc_index)...) != pair, change)
-    column = _singular_node_pair_column(_tier2_column(vmodf), topology_wf, basis)
-    wf = PMC._tier2_factors(column, core, topology_wf, net.topology, net.tier2,
+    base_solve = _singular_node_pair_base_solve(_base_solve(vmodf), topology_wf, basis)
+    wf = PMC._contingency_stage_factors(base_solve, core, topology_wf, net.topology,
+        net.contingency_change,
         net.post_contingency)
     @test wf.basis.arc_form
-    PNM.get_tier2_factor_cache(vmodf)[net] = wf
+    PNM.get_contingency_factor_cache(vmodf)[net] = wf
     arcs = PNM.get_arc_axis(vmodf)
     rows = Dict(a => only(get_post_contingency_ptdf_rows(vmodf, a, [net])) for a in arcs)
-    @test PNM.get_tier2_factor_cache(vmodf)[net] === wf
+    @test PNM.get_contingency_factor_cache(vmodf)[net] === wf
     names = union(k, c)
     islands, _ = _checked_reference_islands(vmodf, sys, _node_breaker_corridor, names)
     @test _max_error_against_rebuild(a -> rows[a], arcs, PNM.get_bus_axis(vmodf), names;
@@ -522,12 +525,13 @@ end
 
     # A modification that leaves its arc unchanged gets no column and no factor entry.
     l24 = PNM.get_arc_lookup(vmodf)[_arc_numbers(_transmission(sys, "L24"))]
-    padded = NetworkModification(net.tier2.label,
+    padded = NetworkModification(net.contingency_change.label,
         [change[1]; PNM.ArcModification(l24, 0.0); change[2:end]],
-        PNM.ShuntModification[], net.tier2.is_islanding)
+        PNM.ShuntModification[], net.contingency_change.is_islanding)
     @test length(padded.arc_modifications) == length(change) + 1
-    padded_wf = PMC._tier2_factors(column, core, topology_wf, net.topology, padded,
-        net.post_contingency)
+    padded_wf =
+        PMC._contingency_stage_factors(base_solve, core, topology_wf, net.topology, padded,
+            net.post_contingency)
     @test padded_wf.basis.arc_form
     @test _bitwise_equal(padded_wf.Z, wf.Z) && _bitwise_equal(padded_wf.W_inv, wf.W_inv)
     @test padded_wf.arc_indices == wf.arc_indices
@@ -540,7 +544,7 @@ function _dead_corridor_start(vmodf, sys, change_names)
     k = ["s15", "s83", "s92"]
     topology = NetworkModification(vmodf, sys, _out_set(sys, k))
     post = NetworkModification(vmodf, sys, _out_set(sys, [k; change_names]))
-    change = PNM._arc_modification_vector(PNM._tier2_modification(post, topology))
+    change = PNM._arc_modification_vector(PNM._contingency_change(post, topology))
     start = PNM._arc_modification_vector(topology)
     labeler = PNM._post_contingency_bus_labels
     _, _, live_start = PMC._post_islands(core, start, labeler)
@@ -576,7 +580,7 @@ end
     basis = PMC._arc_form_basis(core, change)
     arc_out = fill(true, length(change))
     wf = PMC._woodbury_factors_from_basis(
-        PMC._tier2_columns(_tier2_column(vmodf), topology_wf, basis), basis,
+        PMC._contingency_stage_columns(_base_solve(vmodf), topology_wf, basis), basis,
         core.BA,
         core.arc_susceptance_signs, core.arc_susceptances, change, arc_out, post_labels,
         reference_labels, () -> error("no fallback expected"))
@@ -641,14 +645,14 @@ end
         builder = _two_subnetwork_corridor, islands = islands) < 1e-10
 
     k = ["L56", "s15", "s67"]
-    sys, vmodf, ids = _two_tier_fixture(_two_subnetwork_corridor, [c])
+    sys, vmodf, ids = _staged_fixture(_two_subnetwork_corridor, [c])
     ts = TopologySequence(vmodf, sys, [_out_set(sys, k)])
     net = get_post_contingency_network(ts, 1, ids[c])
     arcs = PNM.get_arc_axis(vmodf)
     rows = Dict(a => only(get_post_contingency_ptdf_rows(vmodf, a, [net])) for a in arcs)
-    tier2 = PNM.get_tier2_factor_cache(vmodf)[net]
-    @test PNM._woodbury_rank(tier2) == 1
-    @test !tier2.basis.arc_form
+    contingency_wf = PNM.get_contingency_factor_cache(vmodf)[net]
+    @test PNM._woodbury_rank(contingency_wf) == 1
+    @test !contingency_wf.basis.arc_form
     names = union(k, c)
     islands, _ = _checked_reference_islands(vmodf, sys, _two_subnetwork_corridor, names)
     @test _max_error_against_rebuild(a -> rows[a], arcs, PNM.get_bus_axis(vmodf), names;

@@ -1,7 +1,7 @@
 # c_sys14 with a lossy "dup" line parallel to Line1 and an unplanned outage on each of
 # `outage_lines`. Returns the system, a VirtualMODF with the outages registered, and the
 # outage id of each line by name.
-function _two_tier_system(outage_lines::Vector{String})
+function _staged_system(outage_lines::Vector{String})
     sys, _, _ = _c_sys14_with_parallel_pair(; r_scale = 2.0)
     ids = Dict{String, Int}()
     for name in outage_lines
@@ -13,7 +13,7 @@ function _two_tier_system(outage_lines::Vector{String})
     return sys, vmodf, ids
 end
 
-_two_tier_line(sys, name) = PSY.get_component(PSY.Line, sys, name)
+_staged_line(sys, name) = PSY.get_component(PSY.Line, sys, name)
 
 _arc_fields(m::PNM.ArcModification) = (
     m.arc_index,
@@ -26,14 +26,14 @@ _arc_fields(m::PNM.ArcModification) = (
     m.opened,
 )
 
-@testset "tier-2 modification adds back to the post-contingency modification" begin
-    sys, vmodf, ids = _two_tier_system(["Line1", "Line3"])
-    pair_arc = PNM.get_arc_lookup(vmodf)[_arc_numbers(_two_tier_line(sys, "Line1"))]
+@testset "the contingency change adds back to the post-contingency modification" begin
+    sys, vmodf, ids = _staged_system(["Line1", "Line3"])
+    pair_arc = PNM.get_arc_lookup(vmodf)[_arc_numbers(_staged_line(sys, "Line1"))]
     for (k_name, c_name) in (("dup", "Line1"), ("Line7", "Line3"))
         ts = TopologySequence(
             vmodf,
             sys,
-            [Set{PSY.Component}([_two_tier_line(sys, k_name)])],
+            [Set{PSY.Component}([_staged_line(sys, k_name)])],
         )
         network = get_post_contingency_network(ts, 1, ids[c_name])
         @test network isa PostContingencyNetwork
@@ -42,18 +42,19 @@ _arc_fields(m::PNM.ArcModification) = (
         @test network.post_contingency == NetworkModification(
             vmodf,
             sys,
-            [_two_tier_line(sys, k_name), _two_tier_line(sys, c_name)],
+            [_staged_line(sys, k_name), _staged_line(sys, c_name)],
         )
-        @test network.tier2.label == network.post_contingency.label
-        @test network.tier2.is_islanding == network.post_contingency.is_islanding
+        @test network.contingency_change.label == network.post_contingency.label
+        @test network.contingency_change.is_islanding ==
+              network.post_contingency.is_islanding
         @test all(
             m -> any(!iszero, _arc_fields(m)[2:end]),
-            network.tier2.arc_modifications,
+            network.contingency_change.arc_modifications,
         )
         merged = PNM._merge_arc_modifications(
             vcat(
                 collect(network.topology.arc_modifications),
-                collect(network.tier2.arc_modifications),
+                collect(network.contingency_change.arc_modifications),
             ),
         )
         post = collect(network.post_contingency.arc_modifications)
@@ -63,17 +64,17 @@ _arc_fields(m::PNM.ArcModification) = (
         end
     end
     # The contingency opens the remaining member of a group the topology opened partly.
-    ts = TopologySequence(vmodf, sys, [Set{PSY.Component}([_two_tier_line(sys, "dup")])])
+    ts = TopologySequence(vmodf, sys, [Set{PSY.Component}([_staged_line(sys, "dup")])])
     network = get_post_contingency_network(ts, 1, ids["Line1"])
-    tier2_pair = only(network.tier2.arc_modifications)
-    @test tier2_pair.arc_index == pair_arc
-    @test tier2_pair.opened == 1
+    change_pair = only(network.contingency_change.arc_modifications)
+    @test change_pair.arc_index == pair_arc
+    @test change_pair.opened == 1
     @test only(network.post_contingency.arc_modifications).opened == 2
 end
 
 @testset "a contingency already out has no post-contingency network" begin
-    sys, vmodf, ids = _two_tier_system(["Line3"])
-    line3 = _two_tier_line(sys, "Line3")
+    sys, vmodf, ids = _staged_system(["Line3"])
+    line3 = _staged_line(sys, "Line3")
     ts = TopologySequence(
         vmodf,
         sys,
@@ -92,8 +93,8 @@ end
 end
 
 @testset "steps on one topology share one network" begin
-    sys, vmodf, ids = _two_tier_system(["Line3"])
-    line7 = _two_tier_line(sys, "Line7")
+    sys, vmodf, ids = _staged_system(["Line3"])
+    line7 = _staged_line(sys, "Line7")
     ts = TopologySequence(
         vmodf,
         sys,
@@ -114,22 +115,22 @@ end
     @test hash(base_step) == hash(PostContingencyNetwork(vmodf, ids["Line3"]))
 end
 
-@testset "get_tier2_modification returns the network's tier-2 modification" begin
-    sys, vmodf, ids = _two_tier_system(["Line1", "Line3"])
+@testset "get_contingency_change returns the network's contingency change" begin
+    sys, vmodf, ids = _staged_system(["Line1", "Line3"])
     ts = TopologySequence(
         vmodf,
         sys,
-        [Set{PSY.Component}([_two_tier_line(sys, "Line7")])],
+        [Set{PSY.Component}([_staged_line(sys, "Line7")])],
     )
     network = get_post_contingency_network(ts, 1, ids["Line3"])
-    @test get_tier2_modification(network) === network.tier2
+    @test get_contingency_change(network) === network.contingency_change
     base = PostContingencyNetwork(vmodf, ids["Line3"])
-    @test get_tier2_modification(base) === base.tier2
+    @test get_contingency_change(base) === base.contingency_change
 end
 
 @testset "a network hashes by value without walking its modifications" begin
-    sys, vmodf, ids = _two_tier_system(["Line1", "Line3"])
-    line7 = _two_tier_line(sys, "Line7")
+    sys, vmodf, ids = _staged_system(["Line1", "Line3"])
+    line7 = _staged_line(sys, "Line7")
     ts = TopologySequence(vmodf, sys, [Set{PSY.Component}([line7])])
     network = get_post_contingency_network(ts, 1, ids["Line3"])
     relabeled =
@@ -137,7 +138,7 @@ end
     @test relabeled == network
     @test hash(relabeled) == hash(network)
     @test fieldtype(PostContingencyNetwork, :key_hash) === UInt
-    @test network.key_hash == hash((network.topology, network.tier2))
+    @test network.key_hash == hash((network.topology, network.contingency_change))
     @test hash(network, UInt(7)) == hash(network.key_hash, UInt(7))
     other = get_post_contingency_network(ts, 1, ids["Line1"])
     @test other != network
@@ -146,13 +147,13 @@ end
     @test lookup[relabeled] == 1
 end
 
-@testset "a network's tier-2 modification is always derived from its other two" begin
-    sys, vmodf, ids = _two_tier_system(["Line3"])
-    ts = TopologySequence(vmodf, sys, [Set{PSY.Component}([_two_tier_line(sys, "Line7")])])
+@testset "a network's contingency change is always derived from its other two" begin
+    sys, vmodf, ids = _staged_system(["Line3"])
+    ts = TopologySequence(vmodf, sys, [Set{PSY.Component}([_staged_line(sys, "Line7")])])
     network = get_post_contingency_network(ts, 1, ids["Line3"])
-    @test network.tier2 ==
-          PNM._tier2_modification(network.post_contingency, network.topology)
-    @test network.tier2 != network.post_contingency
+    @test network.contingency_change ==
+          PNM._contingency_change(network.post_contingency, network.topology)
+    @test network.contingency_change != network.post_contingency
     @test_throws MethodError PostContingencyNetwork(
         network.topology,
         network.post_contingency,
@@ -162,11 +163,11 @@ end
 end
 
 @testset "a base-topology network is the registered contingency" begin
-    sys, vmodf, ids = _two_tier_system(["Line1", "Line3"])
+    sys, vmodf, ids = _staged_system(["Line1", "Line3"])
     registered = get_registered_contingencies(vmodf)
     for id in values(ids)
         network = PostContingencyNetwork(vmodf, id)
-        @test network.tier2 == registered[id].modification
+        @test network.contingency_change == registered[id].modification
         @test network.post_contingency == registered[id].modification
         @test network.topology == PNM._BASE_NETWORK
         @test network.contingency_id == id
@@ -184,7 +185,7 @@ _case10_beside() = first(_case10_with_transformer_beside_winding())
 _c_sys14_series_compensated() = first(_c_sys14_with_parallel_pair(; x_scale = -2.0))
 
 # (system builder, components out at K, contingency components, whether K ∪ c islands)
-const _TWO_TIER_CASES = [
+const _STAGED_CASES = [
     (_c_sys14_for_row_batches, String[], ["Line3"], false),
     (_c_sys14_for_row_batches, String[], ["Line5", "Line9"], false),
     (_c_sys14_for_row_batches, ["Line7"], ["Line13"], false),
@@ -211,9 +212,9 @@ const _TWO_TIER_CASES = [
 
 # Every case on `builder`, resolved on one VirtualMODF and one sequence, with each arc's rows
 # on every case's network from one call.
-function _two_tier_rows(builder)
-    cases = [c for c in _TWO_TIER_CASES if c[1] === builder]
-    sys, vmodf, ids = _two_tier_fixture(builder, [c[3] for c in cases])
+function _staged_rows(builder)
+    cases = [c for c in _STAGED_CASES if c[1] === builder]
+    sys, vmodf, ids = _staged_fixture(builder, [c[3] for c in cases])
     topologies = unique([c[2] for c in cases])
     ts = TopologySequence(vmodf, sys, [_out_set(sys, k) for k in topologies])
     nets = [
@@ -226,9 +227,9 @@ function _two_tier_rows(builder)
     return (; cases, sys, vmodf, nets, arcs, rows)
 end
 
-@testset "two-tier rows match rebuilt systems" begin
-    for builder in unique(first.(_TWO_TIER_CASES))
-        r = _two_tier_rows(builder)
+@testset "staged rows match rebuilt systems" begin
+    for builder in unique(first.(_STAGED_CASES))
+        r = _staged_rows(builder)
         bus_axis = PNM.get_bus_axis(r.vmodf)
         # Fresh caches on the same factorization, so the comparison is exact on any backend.
         fresh = VirtualMODF(PNM.get_core(r.vmodf), r.sys)
@@ -252,7 +253,10 @@ end
             # On the base topology the rows are the registered contingency's rows, bit for bit.
             if r.nets[i].topology == PNM._BASE_NETWORK
                 for a in r.arcs
-                    @test _bitwise_equal(r.rows[a][i], fresh[a, r.nets[i].tier2])
+                    @test _bitwise_equal(
+                        r.rows[a][i],
+                        fresh[a, r.nets[i].contingency_change],
+                    )
                 end
             end
         end
@@ -260,13 +264,13 @@ end
 end
 
 @testset "opening the last member of a partly out group takes the arc out" begin
-    sys, vmodf, ids = _two_tier_fixture(_c_sys14_for_row_batches, [["Line1"]])
+    sys, vmodf, ids = _staged_fixture(_c_sys14_for_row_batches, [["Line1"]])
     ts = TopologySequence(vmodf, sys, [_out_set(sys, ["dup"])])
     net = get_post_contingency_network(ts, 1, ids[["Line1"]])
     pair = _arc_numbers(_transmission(sys, "dup"))
     m = PNM.get_arc_lookup(vmodf)[pair]
-    @test only(net.tier2.arc_modifications).arc_index == m
-    @test only(net.tier2.arc_modifications).opened == 1
+    @test only(net.contingency_change.arc_modifications).arc_index == m
+    @test only(net.contingency_change.arc_modifications).opened == 1
     arc_sus = PNM._get_arc_susceptances(vmodf)
     @test PMC._post_contingency_arc_out(arc_sus, PNM.get_core(vmodf), m, net)
     arcs = PNM.get_arc_axis(vmodf)
@@ -282,14 +286,14 @@ end
 end
 
 @testset "a monitored arc partly out on K is scaled by its K ∪ c susceptance" begin
-    sys, vmodf, ids = _two_tier_fixture(_c_sys14_for_row_batches, [["Line10"]])
+    sys, vmodf, ids = _staged_fixture(_c_sys14_for_row_batches, [["Line10"]])
     ts = TopologySequence(vmodf, sys, [_out_set(sys, ["dup"])])
     net = get_post_contingency_network(ts, 1, ids[["Line10"]])
     pair = _arc_numbers(_transmission(sys, "dup"))
     m = PNM.get_arc_lookup(vmodf)[pair]
     arc_sus = PNM._get_arc_susceptances(vmodf)
     k_change = only(x for x in net.topology.arc_modifications if x.arc_index == m).delta_b
-    @test all(x -> x.arc_index != m, net.tier2.arc_modifications)
+    @test all(x -> x.arc_index != m, net.contingency_change.arc_modifications)
     b_post = PMC._post_contingency_susceptance(arc_sus, m, net)
     @test b_post == arc_sus[m] + k_change
     @test !isapprox(b_post, arc_sus[m]; rtol = 1e-3)
@@ -307,7 +311,7 @@ end
 const _MV_PAIR = ["MV-SERIES1-i_1", "MV-SERIES1-i_2"]
 
 @testset "a contingency inside a dead section leaves the topology rows" begin
-    sys, vmodf, ids = _two_tier_fixture(_case10, [["SERIES1-SERIES2-i_1"]])
+    sys, vmodf, ids = _staged_fixture(_case10, [["SERIES1-SERIES2-i_1"]])
     ts = TopologySequence(vmodf, sys, [_out_set(sys, _MV_PAIR)])
     islands, refs = get_islands(ts, 1)
     dead = Set(bus for (k, island) in enumerate(islands) if k ∉ refs for bus in island)
@@ -318,7 +322,7 @@ const _MV_PAIR = ["MV-SERIES1-i_1", "MV-SERIES1-i_2"]
     arcs = PNM.get_arc_axis(vmodf)
     rows = Dict(a => only(get_post_contingency_ptdf_rows(vmodf, a, [net])) for a in arcs)
     @test PNM.get_woodbury_cache(vmodf)[net.topology].is_islanding
-    @test isempty(PNM.get_tier2_factor_cache(vmodf))
+    @test isempty(PNM.get_contingency_factor_cache(vmodf))
     tripped = _arc_numbers(_transmission(sys, "SERIES1-SERIES2-i_1"))
     @test all(iszero, rows[tripped])
     for a in arcs
@@ -331,7 +335,7 @@ end
     # SERIES1-SERIES2 lies in the section K cuts off; HV-LOOP2 in the reference island.
     c = ["SERIES1-SERIES2-i_1", "HV-LOOP2-i_1"]
     live = ["HV-LOOP2-i_1"]
-    sys, vmodf, ids = _two_tier_fixture(_case10, [c, live])
+    sys, vmodf, ids = _staged_fixture(_case10, [c, live])
     ts = TopologySequence(vmodf, sys, [_out_set(sys, _MV_PAIR)])
     net = get_post_contingency_network(ts, 1, ids[c])
     live_net = get_post_contingency_network(ts, 1, ids[live])
@@ -341,7 +345,7 @@ end
     for a in arcs
         @test _bitwise_equal(rows[a][1], rows[a][2])
     end
-    @test only(keys(PNM.get_tier2_factor_cache(vmodf))) == live_net
+    @test only(keys(PNM.get_contingency_factor_cache(vmodf))) == live_net
     names = union(_MV_PAIR, c)
     err = _max_error_against_rebuild(
         a -> rows[a][1],
@@ -376,22 +380,24 @@ end
         (_case10_resistive_loop, ["LOOP1-LOOP2-i_1", "HV-LOOP2-i_1"]),
         (_case10_resistive_series, ["SERIES1-SERIES2-i_1", "HV-LOOP2-i_1"]),
     )
-        sys, vmodf, ids = _two_tier_fixture(builder, [c])
+        sys, vmodf, ids = _staged_fixture(builder, [c])
         ts = TopologySequence(vmodf, sys, [_out_set(sys, _MV_PAIR)])
         net = get_post_contingency_network(ts, 1, ids[c])
         lookup = PNM.get_arc_lookup(vmodf)
         unchanged = lookup[_arc_numbers(_transmission(sys, first(c)))]
         live = lookup[_arc_numbers(_transmission(sys, last(c)))]
-        @test [m.arc_index for m in net.tier2.arc_modifications] == sort!([unchanged, live])
+        @test [m.arc_index for m in net.contingency_change.arc_modifications] ==
+              sort!([unchanged, live])
         @test iszero(
             only(
-                m for m in net.tier2.arc_modifications if m.arc_index == unchanged
+                m for
+                m in net.contingency_change.arc_modifications if m.arc_index == unchanged
             ).delta_b,
         )
         arcs = PNM.get_arc_axis(vmodf)
         rows =
             Dict(a => only(get_post_contingency_ptdf_rows(vmodf, a, [net])) for a in arcs)
-        @test PNM.get_tier2_factor_cache(vmodf)[net].arc_indices == [live]
+        @test PNM.get_contingency_factor_cache(vmodf)[net].arc_indices == [live]
         @test all(row -> all(isfinite, row), values(rows))
         names = union(_MV_PAIR, c)
         err = _max_error_against_rebuild(
@@ -407,7 +413,7 @@ end
 end
 
 @testset "a contingency that islands K further zeroes the disconnected buses" begin
-    sys, vmodf, ids = _two_tier_fixture(_c_sys14_for_row_batches, [["Trans3"]])
+    sys, vmodf, ids = _staged_fixture(_c_sys14_for_row_batches, [["Trans3"]])
     ts = TopologySequence(vmodf, sys, [_out_set(sys, ["Line16"])])
     @test length(first(get_islands(ts, 1))) == 1
     net = get_post_contingency_network(ts, 1, ids[["Trans3"]])
@@ -422,7 +428,7 @@ end
     bus_axis = PNM.get_bus_axis(vmodf)
     rows = Dict(a => only(get_post_contingency_ptdf_rows(vmodf, a, [net])) for a in arcs)
     @test !PNM.get_woodbury_cache(vmodf)[net.topology].is_islanding
-    @test PNM.get_tier2_factor_cache(vmodf)[net].is_islanding
+    @test PNM.get_contingency_factor_cache(vmodf)[net].is_islanding
     cut_off = [j for (j, bus) in enumerate(bus_axis) if bus ∉ only(islands)]
     @test sort!(bus_axis[cut_off]) == [7, 8]
     @test (7, 8) in arcs
@@ -440,7 +446,7 @@ end
 
 @testset "a series-compensated group partly out keeps its sign frame" begin
     sys, vmodf, ids =
-        _two_tier_fixture(_c_sys14_series_compensated, [["Line10"], ["dup"], ["Line1"]])
+        _staged_fixture(_c_sys14_series_compensated, [["Line10"], ["dup"], ["Line1"]])
     pair = _arc_numbers(_transmission(sys, "dup"))
     m = PNM.get_arc_lookup(vmodf)[pair]
     arc_sus = PNM._get_arc_susceptances(vmodf)
@@ -467,8 +473,8 @@ end
     end
 end
 
-@testset "steps on one topology share tier-2 factors and rows" begin
-    sys, vmodf, ids = _two_tier_fixture(_c_sys14_for_row_batches, [["Line3"]])
+@testset "steps on one topology share contingency-stage factors and rows" begin
+    sys, vmodf, ids = _staged_fixture(_c_sys14_for_row_batches, [["Line3"]])
     k = _out_set(sys, ["Line7"])
     ts = TopologySequence(vmodf, sys, [k, Set{PSY.Component}(), k])
     first_step, third_step =
@@ -476,12 +482,12 @@ end
     rows = get_post_contingency_ptdf_rows(vmodf, (2, 4), [first_step, third_step])
     @test _bitwise_equal(rows[1], rows[2])
     @test rows[1] !== rows[2]
-    @test length(PNM.get_tier2_factor_cache(vmodf)) == 1
-    @test length(PNM.get_tier2_row_caches(vmodf)) == 1
+    @test length(PNM.get_contingency_factor_cache(vmodf)) == 1
+    @test length(PNM.get_network_row_caches(vmodf)) == 1
 end
 
-@testset "retaining networks keeps topology and contingency factors, drops rows and tier-2 factors" begin
-    sys, vmodf, ids = _two_tier_fixture(_c_sys14_for_row_batches, [["Line3"]])
+@testset "retaining networks keeps topology and contingency factors, drops rows and contingency-stage factors" begin
+    sys, vmodf, ids = _staged_fixture(_c_sys14_for_row_batches, [["Line3"]])
     ts = TopologySequence(
         vmodf,
         sys,
@@ -491,16 +497,17 @@ end
     arc = (2, 5)
     rows = get_post_contingency_ptdf_rows(vmodf, arc, [net, other, base])
     get_ptdf_row(vmodf, arc)
-    tier2_factors = PNM.get_tier2_factor_cache(vmodf)
+    contingency_factors = PNM.get_contingency_factor_cache(vmodf)
     woodbury = PNM.get_woodbury_cache(vmodf)
-    @test Set(keys(tier2_factors)) == Set([net, other])
-    @test Set(keys(woodbury)) == Set([net.topology, other.topology, base.tier2])
-    @test haskey(PNM.get_row_caches(vmodf), base.tier2)
-    @test !isempty(PNM.get_tier2_row_caches(vmodf))
+    @test Set(keys(contingency_factors)) == Set([net, other])
+    @test Set(keys(woodbury)) ==
+          Set([net.topology, other.topology, base.contingency_change])
+    @test haskey(PNM.get_row_caches(vmodf), base.contingency_change)
+    @test !isempty(PNM.get_network_row_caches(vmodf))
 
     retain_modifications!(vmodf, [net.topology, net])
-    @test isempty(tier2_factors)
-    @test isempty(PNM.get_tier2_row_caches(vmodf))
+    @test isempty(contingency_factors)
+    @test isempty(PNM.get_network_row_caches(vmodf))
     @test Set(keys(woodbury)) == Set([net.topology])
     @test keys(PNM.get_row_caches(vmodf)) == Set([PNM._BASE_NETWORK])
     kept = woodbury[net.topology]
@@ -510,20 +517,20 @@ end
     # A retained network on the base topology keeps its contingency's factors.
     get_post_contingency_ptdf_rows(vmodf, arc, [other, base])
     retain_modifications!(vmodf, [other, base])
-    @test isempty(tier2_factors)
-    @test Set(keys(woodbury)) == Set([other.topology, base.tier2])
+    @test isempty(contingency_factors)
+    @test Set(keys(woodbury)) == Set([other.topology, base.contingency_change])
     @test keys(PNM.get_row_caches(vmodf)) == Set([PNM._BASE_NETWORK])
 
     clear_caches!(vmodf)
-    @test isempty(tier2_factors)
-    @test isempty(PNM.get_tier2_row_caches(vmodf))
+    @test isempty(contingency_factors)
+    @test isempty(PNM.get_network_row_caches(vmodf))
     @test isempty(woodbury)
     again = get_post_contingency_ptdf_rows(vmodf, arc, [net, other, base])
     @test all(_bitwise_equal.(again, rows))
 
     PNM.clear_all_caches!(vmodf)
-    @test isempty(tier2_factors)
-    @test isempty(PNM.get_tier2_row_caches(vmodf))
+    @test isempty(contingency_factors)
+    @test isempty(PNM.get_network_row_caches(vmodf))
 end
 
 # c_sys14 with "dup" parallel to Line1 at zero reactance: a lossy member with no DC
@@ -538,9 +545,9 @@ function _c_sys14_resistive_line()
     return sys
 end
 
-@testset "a tier-2 arc whose susceptance is unchanged leaves the Woodbury set" begin
+@testset "a contingency-change arc whose susceptance is unchanged leaves the Woodbury set" begin
     c = ["dup", "Line10"]
-    sys, vmodf, ids = _two_tier_fixture(_c_sys14_resistive_member, [c])
+    sys, vmodf, ids = _staged_fixture(_c_sys14_resistive_member, [c])
     ts = TopologySequence(vmodf, sys, [_out_set(sys, ["Line1"])])
     net = get_post_contingency_network(ts, 1, ids[c])
     lookup = PNM.get_arc_lookup(vmodf)
@@ -548,14 +555,16 @@ end
     line10 = lookup[_arc_numbers(_transmission(sys, "Line10"))]
     # Line1 out leaves the resistive member alone on the arc, so opening it changes the
     # arc's Pi model but not its susceptance.
-    @test [m.arc_index for m in net.tier2.arc_modifications] == sort!([pair, line10])
-    unchanged = only(m for m in net.tier2.arc_modifications if m.arc_index == pair)
+    @test [m.arc_index for m in net.contingency_change.arc_modifications] ==
+          sort!([pair, line10])
+    unchanged =
+        only(m for m in net.contingency_change.arc_modifications if m.arc_index == pair)
     @test iszero(unchanged.delta_b)
     @test unchanged.opened == 1
     @test !iszero(unchanged.delta_y12)
     arcs = PNM.get_arc_axis(vmodf)
     rows = Dict(a => only(get_post_contingency_ptdf_rows(vmodf, a, [net])) for a in arcs)
-    @test PNM.get_tier2_factor_cache(vmodf)[net].arc_indices == [line10]
+    @test PNM.get_contingency_factor_cache(vmodf)[net].arc_indices == [line10]
     @test all(row -> all(isfinite, row), values(rows))
     err = _max_error_against_rebuild(
         a -> rows[a],
@@ -569,7 +578,7 @@ end
 
 @testset "a contingency arc with no susceptance leaves the Woodbury set" begin
     c = ["Line13", "Line10"]
-    sys, vmodf, ids = _two_tier_fixture(_c_sys14_resistive_line, [c])
+    sys, vmodf, ids = _staged_fixture(_c_sys14_resistive_line, [c])
     mod = get_registered_contingencies(vmodf)[ids[c]].modification
     lookup = PNM.get_arc_lookup(vmodf)
     line13 = lookup[_arc_numbers(_transmission(sys, "Line13"))]
@@ -668,7 +677,7 @@ end
         (_case10, [["LOOP1-LOOP2-i_1"]]),
     )
     for (builder, contingencies) in cases
-        sys, _, ids = _two_tier_fixture(builder, contingencies)
+        sys, _, ids = _staged_fixture(builder, contingencies)
         buses = sort!([PSY.get_number(b) for b in PSY.get_components(PSY.ACBus, sys)])
         slack = Dict(b => Float64(k) for (k, b) in enumerate(buses))
         vptdf = VirtualPTDF(sys; dist_slack = slack)
@@ -705,7 +714,7 @@ end
         end
     end
     # Distributed slack is not supported for a contingency that islands the network.
-    sys, _, ids = _two_tier_fixture(_case10, [["HV-LV-MV-i_1"]])
+    sys, _, ids = _staged_fixture(_case10, [["HV-LV-MV-i_1"]])
     buses = [PSY.get_number(b) for b in PSY.get_components(PSY.ACBus, sys)]
     vptdf = VirtualPTDF(sys; dist_slack = Dict(b => 1.0 for b in buses))
     outage = PSY.get_supplemental_attribute(sys, ids[["HV-LV-MV-i_1"]])
@@ -850,9 +859,16 @@ end
         @test any(a -> !_bitwise_equal(scaled[a], base_rows[a]), arcs)
         mismatches = Tuple{String, String, Tuple{Int, Int}}[]
         for (label, net) in networks
-            rows = _base_topology_entry_point_rows(core, sys, vptdf, net.tier2, net, arcs)
+            rows = _base_topology_entry_point_rows(
+                core,
+                sys,
+                vptdf,
+                net.contingency_change,
+                net,
+                arcs,
+            )
             expected = rows["row function"]
-            on_base = net.tier2 == PNM._BASE_NETWORK
+            on_base = net.contingency_change == PNM._BASE_NETWORK
             @test all(row -> all(isfinite, row), values(expected))
             for (name, by_arc) in rows, a in arcs
                 want = expected[a]
@@ -866,8 +882,8 @@ end
                     _bitwise_equal(expected[a], base_rows[a]) ||
                         push!(mismatches, (label, "get_ptdf_row", a))
                 end
-            elseif isempty(net.tier2.arc_modifications)
-                @test !isempty(net.tier2.shunt_modifications)
+            elseif isempty(net.contingency_change.arc_modifications)
+                @test !isempty(net.contingency_change.shunt_modifications)
                 for a in arcs
                     _bitwise_equal(expected[a], scaled[a]) ||
                         push!(mismatches, (label, "(x / b) * b", a))
@@ -880,7 +896,7 @@ end
 end
 
 @testset "a contingency whose every arc has no susceptance leaves the base rows" begin
-    sys, vmodf, ids = _two_tier_fixture(_c_sys14_resistive_line, [["Line13"]])
+    sys, vmodf, ids = _staged_fixture(_c_sys14_resistive_line, [["Line13"]])
     mod = get_registered_contingencies(vmodf)[ids[["Line13"]]].modification
     line13 = _arc_numbers(_transmission(sys, "Line13"))
     @test iszero(PNM._get_arc_susceptances(vmodf)[PNM.get_arc_lookup(vmodf)[line13]])
@@ -932,7 +948,7 @@ end
         (["L35"], ["ZI2", "L23"]),
         (["L35"], ["ZI2", "L23", "L34"]),
     ]
-    sys, vmodf, ids = _two_tier_fixture(_ring_with_cancelling_chord, unique(last.(cases)))
+    sys, vmodf, ids = _staged_fixture(_ring_with_cancelling_chord, unique(last.(cases)))
     chord = PNM.get_arc_lookup(vmodf)[_arc_numbers(_transmission(sys, "ZI2"))]
     @test iszero(PNM._get_arc_susceptances(vmodf)[chord])
     arcs = PNM.get_arc_axis(vmodf)
@@ -940,7 +956,9 @@ end
         ts = TopologySequence(vmodf, sys, [_out_set(sys, k)])
         net = get_post_contingency_network(ts, 1, ids[c])
         @test net.topology != PNM._BASE_NETWORK
-        change = only(m for m in net.tier2.arc_modifications if m.arc_index == chord)
+        change = only(
+            m for m in net.contingency_change.arc_modifications if m.arc_index == chord
+        )
         @test !iszero(change.delta_b)
         @test_throws r"zero DC susceptance" foreach(
             a -> get_post_contingency_ptdf_rows(vmodf, a, [net]),
@@ -951,7 +969,7 @@ end
 end
 
 @testset "a supplemental attribute that is not an outage raises an error" begin
-    sys, vmodf, _ = _two_tier_system(String[])
+    sys, vmodf, _ = _staged_system(String[])
     bus = argmin(PSY.get_number, PSY.get_components(PSY.ACBus, sys))
     geo =
         IS.GeographicInfo(; geo_json = Dict("type" => "Point", "coordinates" => [1.0, 2.0]))
@@ -968,7 +986,7 @@ end
         return sys
     end
     with_unavailable = ["Line3", "Line5"]
-    sys, vmodf, ids = _two_tier_fixture(builder, [["Line3"], with_unavailable])
+    sys, vmodf, ids = _staged_fixture(builder, [["Line3"], with_unavailable])
     line7 = _transmission(sys, "Line7")
     removed = [
         Set{PSY.Component}([line7]),
@@ -1000,15 +1018,15 @@ end
     result = _concurrent_post_contingency_rows(4)
     @test result.same
     @test result.off_base == 2
-    @test result.stats.tier2_factors.entries == 2
-    @test result.stats.columns.misses == result.stats.columns.entries
+    @test result.stats.contingency_factors.entries == 2
+    @test result.stats.base_solves.misses == result.stats.base_solves.entries
 
     # The test worker runs one thread; repeat on four real threads in a subprocess.
     script = """
     include($(repr(joinpath(@__DIR__, "includes.jl"))))
     r = _concurrent_post_contingency_rows(4 * Threads.nthreads())
     println("nthreads=", Threads.nthreads(), " same=", r.same,
-        " misses_equal_entries=", r.stats.columns.misses == r.stats.columns.entries)
+        " misses_equal_entries=", r.stats.base_solves.misses == r.stats.base_solves.entries)
     """
     project = "--project=$(Base.active_project())"
     cmd = `$(Base.julia_cmd()) -t 4 --startup-file=no $project -e $script`
@@ -1050,7 +1068,7 @@ end
     net = get_post_contingency_network(ts, 1, id)
     @test net == PostContingencyNetwork(vmodf, id)
     @test hash(net) == hash(PostContingencyNetwork(vmodf, id))
-    @test net.tier2 == registered
+    @test net.contingency_change == registered
     arcs = PNM.get_arc_axis(vmodf)
     for arc in arcs
         get_post_contingency_ptdf_rows(vmodf, arc, [net])
@@ -1070,7 +1088,7 @@ end
     base_net = PostContingencyNetwork(vmodf, id)
     @test net == base_net
     @test hash(net) == hash(base_net)
-    @test net.tier2 == registered
+    @test net.contingency_change == registered
     arcs = PNM.get_arc_axis(vmodf)
     rows =
         Dict(arc => only(get_post_contingency_ptdf_rows(vmodf, arc, [net])) for arc in arcs)
@@ -1082,8 +1100,8 @@ end
     @test collect(keys(row_caches)) == [registered]
     @test length(row_caches[registered]) == length(arcs)
     @test collect(keys(PNM.get_woodbury_cache(vmodf))) == [registered]
-    @test isempty(PNM.get_tier2_row_caches(vmodf))
-    @test isempty(PNM.get_tier2_factor_cache(vmodf))
+    @test isempty(PNM.get_network_row_caches(vmodf))
+    @test isempty(PNM.get_contingency_factor_cache(vmodf))
 end
 
 # Path 1-2-3 with the pair 1-2 carried by "P1" (x = 0.1), "P2" (x = -0.1) and "P3"
@@ -1103,7 +1121,7 @@ function _path_with_cancelling_pair()
 end
 
 @testset "a contingency reconnecting buses K cuts off raises an error for every arc" begin
-    sys, vmodf, ids = _two_tier_fixture(_path_with_cancelling_pair, [["P2"]])
+    sys, vmodf, ids = _staged_fixture(_path_with_cancelling_pair, [["P2"]])
     ts = TopologySequence(vmodf, sys, [_out_set(sys, ["P3"])])
     islands, refs = get_islands(ts, 1)
     @test Set(Set(island) for island in islands) == Set([Set([1]), Set([2, 3])])

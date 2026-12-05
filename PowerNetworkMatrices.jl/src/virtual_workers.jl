@@ -29,7 +29,8 @@ end
     VirtualMODF(vmodf::VirtualMODF, core::VirtualFactorCore) -> VirtualMODF
 
 `vmodf` (a copy of its registered contingencies, same cache bounds) on `core`, a
-[`worker_core`](@ref) of it, with empty Woodbury, tier-2, row and column caches.
+[`worker_core`](@ref) of it, with empty Woodbury, contingency-stage, row and base-solve
+caches.
 """
 function VirtualMODF(vmodf::VirtualMODF, core::VirtualFactorCore)
     parent = get_core(vmodf)
@@ -39,7 +40,7 @@ function VirtualMODF(vmodf::VirtualMODF, core::VirtualFactorCore)
         core,
         registered,
         get_max_cache_size_bytes(vmodf),
-        get_max_column_cache_bytes(vmodf),
+        get_max_base_solve_cache_bytes(vmodf),
     )
 end
 

@@ -958,12 +958,13 @@ end
             get_network_modification(ts, t) for t in eachindex(removed) if
             has_network_modification(ts, t)
         )
-        base_tier2 = Set(n.tier2 for n in networks if PNM._on_base_topology(n))
+        base_change =
+            Set(n.contingency_change for n in networks if PNM._on_base_topology(n))
         others = Set(n for n in networks if !PNM._on_base_topology(n))
         @test Set(keys(PNM.get_row_caches(vmodf))) ==
-              union(topologies, base_tier2, [PNM._BASE_NETWORK])
-        @test Set(keys(PNM.get_woodbury_cache(vmodf))) == union(topologies, base_tier2)
-        @test Set(keys(PNM.get_tier2_row_caches(vmodf))) == others
+              union(topologies, base_change, [PNM._BASE_NETWORK])
+        @test Set(keys(PNM.get_woodbury_cache(vmodf))) == union(topologies, base_change)
+        @test Set(keys(PNM.get_network_row_caches(vmodf))) == others
         push!(has_contingency, haskey(PNM.get_row_caches(vmodf), contingency))
 
         # Rows resolved after the eviction equal those of a matrix that never evicted.

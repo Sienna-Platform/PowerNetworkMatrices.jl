@@ -555,8 +555,8 @@ _outage_components(::PSY.System, attribute, ::Set{String}) = throw(
 
 The [`PostContingencyNetwork`](@ref) of the contingency registered in `vmodf` under
 `contingency_id`, on the base topology: `topology` is the empty modification, and
-`post_contingency` and `tier2` are the registered modification. Throws when no contingency
-is registered under `contingency_id`.
+`post_contingency` and `contingency_change` are the registered modification. Throws when no
+contingency is registered under `contingency_id`.
 """
 function PostContingencyNetwork(vmodf::VirtualMODF, contingency_id::Int)
     mod = @lock get_core(vmodf).solver_lock _resolve_modification(vmodf, contingency_id)

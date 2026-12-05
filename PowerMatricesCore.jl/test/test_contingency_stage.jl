@@ -34,10 +34,10 @@ function _five_bus_live(core, out)
     return sort!(collect(live))
 end
 
-# Empty tier-1 caches and a `Tier2Cache` for `core`.
+# Empty caches of changes from the base network and a `ContingencyStageCache` for `core`.
 function _five_bus_caches(core)
     return (
-        PMC.Tier2Cache(2^20, size(core.BA, 1)),
+        PMC.ContingencyStageCache(2^20, size(core.BA, 1)),
         Dict{PMC.NetworkModification, PMC.WoodburyFactors}(),
         Dict{PMC.NetworkModification, PMC.RowCache{PMC.RowCacheValue}}(),
     )
@@ -49,7 +49,7 @@ function _five_bus_rows(core, caches, m, nets)
         cache, core, woodbury, rows, 2^20, m, nets)
 end
 
-@testset "a tier-2 modification adds back to the post-contingency modification" begin
+@testset "a contingency change adds back to the post-contingency modification" begin
     # Arc 1 partly out on K and fully out after c; arc 3 out on K only; arc 2 out after c.
     topology = PMC.NetworkModification(
         "K",
@@ -69,29 +69,29 @@ end
         [PMC.ShuntModification(2, ComplexF32(0.5))],
         true,
     )
-    tier2 = PMC._tier2_modification(post, topology)
-    @test tier2.label == "K ∪ c"
-    @test tier2.is_islanding
-    @test [m.arc_index for m in tier2.arc_modifications] == [1, 2, 3]
-    @test [m.delta_b for m in tier2.arc_modifications] == [-6.0, -5.0, 8.0]
-    @test [m.opened for m in tier2.arc_modifications] == [1, 1, -1]
-    @test isempty(tier2.shunt_modifications)
+    change = PMC._contingency_change(post, topology)
+    @test change.label == "K ∪ c"
+    @test change.is_islanding
+    @test [m.arc_index for m in change.arc_modifications] == [1, 2, 3]
+    @test [m.delta_b for m in change.arc_modifications] == [-6.0, -5.0, 8.0]
+    @test [m.opened for m in change.arc_modifications] == [1, 1, -1]
+    @test isempty(change.shunt_modifications)
     merged = PMC._merge_arc_modifications(
-        vcat(collect(topology.arc_modifications), collect(tier2.arc_modifications)),
+        vcat(collect(topology.arc_modifications), collect(change.arc_modifications)),
     )
     @test [(m.arc_index, m.delta_b, m.opened) for m in merged if !PMC._is_zero_change(m)] ==
           [(m.arc_index, m.delta_b, m.opened) for m in post.arc_modifications]
 end
 
-@testset "a tier-2 modification holds no negative zeros" begin
+@testset "a contingency change holds no negative zeros" begin
     topology = PMC.NetworkModification(
         "K",
         [PMC.ArcModification(3, -1.0, 0.0, _Z32, _Z32, _Z32, _Z32, 1)],
         [PMC.ShuntModification(4, ComplexF32(0.5))],
         false,
     )
-    tier2 = PMC._tier2_modification(PMC._BASE_NETWORK, topology)
-    reopened = only(tier2.arc_modifications)
+    change = PMC._contingency_change(PMC._BASE_NETWORK, topology)
+    reopened = only(change.arc_modifications)
     @test reopened.delta_b == 1.0
     @test reopened.delta_shift_injection === 0.0
     @test all(
@@ -99,21 +99,21 @@ end
         (reopened.delta_y11, reopened.delta_y12,
             reopened.delta_y21, reopened.delta_y22),
     )
-    @test only(tier2.shunt_modifications).delta_y === ComplexF32(-0.5)
+    @test only(change.shunt_modifications).delta_y === ComplexF32(-0.5)
     @test reopened == PMC.ArcModification(3, 1.0, 0.0, _Z32, _Z32, _Z32, _Z32, -1)
 end
 
-@testset "post-contingency networks key by topology and tier-2 modification" begin
+@testset "post-contingency networks key by topology and contingency change" begin
     net = _five_bus_network([6], [1], 1)
     relabeled = _five_bus_network([6], [1], 2)
     @test net == relabeled
     @test hash(net) == hash(relabeled)
-    @test net.key_hash == hash((net.topology, net.tier2))
+    @test net.key_hash == hash((net.topology, net.contingency_change))
     @test net != _five_bus_network([6], [2])
     @test !PMC._on_base_topology(net)
     base = _five_bus_network(Int[], [1])
     @test PMC._on_base_topology(base)
-    @test base.tier2 === base.post_contingency
+    @test base.contingency_change === base.post_contingency
     # A topology equal to the base network under another label is stored as the base network.
     unlabeled = PMC.NetworkModification("generators out", PMC.ArcModification[])
     relabeled_base = PMC.PostContingencyNetwork(unlabeled, base.post_contingency, 2)
@@ -122,11 +122,11 @@ end
     @test relabeled_base == base
     @test hash(relabeled_base) == hash(base)
     @test_throws MethodError PMC.PostContingencyNetwork(
-        net.topology, net.post_contingency, net.tier2, 1, net.key_hash)
+        net.topology, net.post_contingency, net.contingency_change, 1, net.key_hash)
 end
 
 # (arcs out on K, contingency arcs)
-const _FIVE_BUS_TIER2_CASES = [
+const _FIVE_BUS_STAGED_CASES = [
     ([6], [1]),
     ([6], [2]),
     ([1], [6]),
@@ -135,24 +135,24 @@ const _FIVE_BUS_TIER2_CASES = [
     ([1, 6], [2, 3]),
 ]
 
-@testset "five-bus two-tier rows match a dense post-outage PTDF" begin
+@testset "five-bus staged rows match a dense post-outage PTDF" begin
     core = _five_bus_core()
     n_arc = size(core.BA, 2)
     caches = _five_bus_caches(core)
-    nets = [_five_bus_network(k, c) for (k, c) in _FIVE_BUS_TIER2_CASES]
+    nets = [_five_bus_network(k, c) for (k, c) in _FIVE_BUS_STAGED_CASES]
     for m in 1:n_arc
         rows = _five_bus_rows(core, caches, m, nets)
         @test length(rows) == length(nets)
-        for ((k, c), row) in zip(_FIVE_BUS_TIER2_CASES, rows)
+        for ((k, c), row) in zip(_FIVE_BUS_STAGED_CASES, rows)
             out = union(k, c)
             expected = _five_bus_dense_ptdf(core, out, _five_bus_live(core, out))
             @test row ≈ expected[m, :] atol = 1e-12
         end
     end
     cache, woodbury, _ = caches
-    @test length(PMC.get_tier2_factor_cache(cache)) == length(nets)
+    @test length(PMC.get_contingency_factor_cache(cache)) == length(nets)
     @test Set(keys(woodbury)) == Set(n.topology for n in nets)
-    @test length(PMC.get_tier2_row_caches(cache)) == length(nets)
+    @test length(PMC.get_network_row_caches(cache)) == length(nets)
 end
 
 @testset "five-bus base-topology rows are the modification's rows bit for bit" begin
@@ -163,41 +163,43 @@ end
     for m in 1:size(core.BA, 2)
         row = only(_five_bus_rows(core, caches, m, [net]))
         plan = PMC._modification_row_plan(
-            Dict{PMC.NetworkModification, PMC.WoodburyFactors}(), core, m, net.tier2)
+            Dict{PMC.NetworkModification, PMC.WoodburyFactors}(), core, m,
+            net.contingency_change)
         @test isequal(row, only(PMC._rows_from_plans(core, m, (plan,))))
     end
-    @test isempty(PMC.get_tier2_factor_cache(caches[1]))
-    @test keys(woodbury) == Set([net.tier2])
-    @test keys(row_caches) == Set([net.tier2])
+    @test isempty(PMC.get_contingency_factor_cache(caches[1]))
+    @test keys(woodbury) == Set([net.contingency_change])
+    @test keys(row_caches) == Set([net.contingency_change])
 end
 
-@testset "the five-bus column cache is bounded and evicts the least recently used column" begin
+@testset "the five-bus base-solve cache is bounded and evicts the least recently used solve" begin
     core = _five_bus_core()
     n_bus = size(core.BA, 1)
-    cache = PMC.Tier2Cache(2 * n_bus * sizeof(Float64), n_bus)
+    cache = PMC.ContingencyStageCache(2 * n_bus * sizeof(Float64), n_bus)
     B = _five_bus_laplacian(core, Int[])
     X = zeros(n_bus, n_bus)
     X[2:end, 2:end] = inv(B[2:end, 2:end])
     for (p, q) in ((2, 3), (4, 2), (3, 2), (3, 5))
-        column = @lock core.solver_lock PMC._cached_column!(cache, core, p, q)
+        base_solve = @lock core.solver_lock PMC._cached_base_solve!(cache, core, p, q)
         a, b = minmax(p, q)
-        @test column ≈ X[:, a] .- X[:, b] atol = 1e-12
+        @test base_solve ≈ X[:, a] .- X[:, b] atol = 1e-12
     end
-    @test Set(keys(PMC.get_column_cache(cache))) == Set([(2, 3), (3, 5)])
-    last_use = PMC.get_column_last_use(cache)
+    @test Set(keys(PMC.get_base_solve_cache(cache))) == Set([(2, 3), (3, 5)])
+    last_use = PMC.get_base_solve_last_use(cache)
     @test Set(keys(last_use)) == Set([(2, 3), (3, 5)])
     @test last_use[(2, 3)] < last_use[(3, 5)]
     stats =
         PMC.cache_statistics(cache, Dict{PMC.NetworkModification, PMC.WoodburyFactors}(),
             Dict{PMC.NetworkModification, PMC.RowCache{PMC.RowCacheValue}}())
-    @test stats.columns == (; entries = 2, bytes = 2 * n_bus * sizeof(Float64), hits = 1,
+    @test stats.base_solves ==
+          (; entries = 2, bytes = 2 * n_bus * sizeof(Float64), hits = 1,
         misses = 3)
-    tiny = PMC.Tier2Cache(n_bus * sizeof(Float64) - 1, n_bus)
-    @lock core.solver_lock PMC._cached_column!(tiny, core, 2, 3)
-    @test isempty(PMC.get_column_cache(tiny))
+    tiny = PMC.ContingencyStageCache(n_bus * sizeof(Float64) - 1, n_bus)
+    @lock core.solver_lock PMC._cached_base_solve!(tiny, core, 2, 3)
+    @test isempty(PMC.get_base_solve_cache(tiny))
 end
 
-@testset "emptying network entries keeps the columns; clearing empties all" begin
+@testset "emptying network entries keeps the base solves; clearing empties all" begin
     core = _five_bus_core()
     caches = _five_bus_caches(core)
     cache, woodbury, row_caches = caches
@@ -205,26 +207,26 @@ end
         _five_bus_network(Int[], [2])]
     _five_bus_rows(core, caches, 3, nets)
     stats = PMC.cache_statistics(cache, woodbury, row_caches)
-    @test stats.tier1_factors.entries == 3
-    @test stats.tier2_factors.entries == 2
+    @test stats.base_factors.entries == 3
+    @test stats.contingency_factors.entries == 2
     @test stats.rows.entries == 3
     @test stats.rows.bytes == 3 * size(core.BA, 1) * sizeof(Float64)
-    @test stats.columns.entries > 0
-    @test stats.columns.misses == stats.columns.entries
-    columns = stats.columns
+    @test stats.base_solves.entries > 0
+    @test stats.base_solves.misses == stats.base_solves.entries
+    base_solves = stats.base_solves
     PMC._empty_network_entries!(cache)
-    @test isempty(PMC.get_tier2_factor_cache(cache))
-    @test isempty(PMC.get_tier2_row_caches(cache))
-    @test PMC.cache_statistics(cache, woodbury, row_caches).columns == columns
-    # The second build solves no column the first one cached.
+    @test isempty(PMC.get_contingency_factor_cache(cache))
+    @test isempty(PMC.get_network_row_caches(cache))
+    @test PMC.cache_statistics(cache, woodbury, row_caches).base_solves == base_solves
+    # The second build solves nothing the first one cached.
     _five_bus_rows(core, caches, 3, nets[1:2])
-    again = PMC.cache_statistics(cache, woodbury, row_caches).columns
-    @test again.misses == columns.misses
-    @test again.hits > columns.hits
+    again = PMC.cache_statistics(cache, woodbury, row_caches).base_solves
+    @test again.misses == base_solves.misses
+    @test again.hits > base_solves.hits
     PMC.clear_caches!(cache)
-    @test PMC.cache_statistics(cache, woodbury, row_caches).columns ==
+    @test PMC.cache_statistics(cache, woodbury, row_caches).base_solves ==
           (; entries = 0, bytes = 0, hits = 0, misses = 0)
-    @test isempty(PMC.get_tier2_factor_cache(cache))
-    @test isempty(PMC.get_column_last_use(cache))
-    @test iszero(cache.column_clock)
+    @test isempty(PMC.get_contingency_factor_cache(cache))
+    @test isempty(PMC.get_base_solve_last_use(cache))
+    @test iszero(cache.base_solve_clock)
 end

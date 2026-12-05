@@ -1,105 +1,107 @@
 """
-    Tier2Cache
+    ContingencyStageCache
 
-The caches of post-contingency networks on topologies other than the base network, and the
-base solves their tier-2 factors share. The Woodbury factors and rows of modifications from
-the base network, those of topologies and of contingencies on the base topology, live beside
-it in the caller's tier-1 caches, a `Dict{NetworkModification, WoodburyFactors}` and a
-`Dict{NetworkModification, RowCache{RowCacheValue}}`, which the functions on a `Tier2Cache`
-take as arguments.
+The caches of the contingency stage K → K ∪ c for post-contingency networks on topologies
+other than the base network, and the base solves their contingency-stage factors share. The
+Woodbury factors and rows of changes from the base network, those of topologies and of
+contingencies on the base topology, live beside it in the caller's caches, a
+`Dict{NetworkModification, WoodburyFactors}` and a
+`Dict{NetworkModification, RowCache{RowCacheValue}}`, which the functions on a
+`ContingencyStageCache` take as arguments.
 
-Every function on a `Tier2Cache` requires the caller to hold the `solver_lock` of the
-`FactorCore` the cache serves; the lock guards the cache and the tier-1 caches together.
+Every function on a `ContingencyStageCache` requires the caller to hold the `solver_lock` of
+the `FactorCore` the cache serves; the lock guards the cache and the caller's caches together.
 
 # Fields
-- `tier2_factor_cache::Dict{PostContingencyNetwork, WoodburyFactors}`:
-        Tier-2 Woodbury factors of each post-contingency network on a topology other than
-        the base network. A contingency that changes arcs both inside and outside the
-        islands holding a reference bus of a topology that islands the network has its
+- `contingency_factor_cache::Dict{PostContingencyNetwork, WoodburyFactors}`:
+        Contingency-stage Woodbury factors of each post-contingency network on a topology
+        other than the base network. A contingency that changes arcs both inside and outside
+        the islands holding a reference bus of a topology that islands the network has its
         factors stored under its narrowed network, the contingency without its arcs outside
-        those islands. Those on the base network live in the tier-1 factor cache, under
-        their tier-2 modification.
-- `tier2_row_caches::Dict{PostContingencyNetwork, RowCache{RowCacheValue}}`:
+        those islands. Those on the base network live in the caller's factor cache, under
+        their contingency change.
+- `network_row_caches::Dict{PostContingencyNetwork, RowCache{RowCacheValue}}`:
         One `RowCache` per post-contingency network on a topology other than the base
-        network; those on the base network use the tier-1 row caches.
-- `column_cache::Dict{Tuple{Int, Int}, Vector{Float64}}`:
+        network; those on the base network use the caller's row caches.
+- `base_solve_cache::Dict{Tuple{Int, Int}, Vector{Float64}}`:
         Base solves `B⁻¹(e_p − e_q)` keyed by the bus-position pair `(p, q)`, `p < q`,
-        shared by every network's tier-2 factors.
-- `column_last_use::Dict{Tuple{Int, Int}, Int}`:
-        For each key of `column_cache`, the value of `column_clock` at its last lookup.
-- `column_clock::Int`:
-        Count of column cache lookups and insertions; it orders `column_last_use`.
-- `column_bytes::Int`:
-        Bytes of one base solve, a column of one entry per bus.
-- `max_column_cache_bytes::Int`:
-        Bound on the bytes held by `column_cache`; the least recently used columns are
-        evicted to keep `column_cache` within it.
-- `column_hits::Int`, `column_misses::Int`:
-        Lookups of `column_cache` served from it and solved, since the last
+        shared by every network's contingency-stage factors.
+- `base_solve_last_use::Dict{Tuple{Int, Int}, Int}`:
+        For each key of `base_solve_cache`, the value of `base_solve_clock` at its last
+        lookup.
+- `base_solve_clock::Int`:
+        Count of base-solve cache lookups and insertions; it orders `base_solve_last_use`.
+- `base_solve_bytes::Int`:
+        Bytes of one base solve, a vector of one entry per bus.
+- `max_base_solve_cache_bytes::Int`:
+        Bound on the bytes held by `base_solve_cache`; the least recently used base solves
+        are evicted to keep `base_solve_cache` within it.
+- `base_solve_hits::Int`, `base_solve_misses::Int`:
+        Lookups of `base_solve_cache` served from it and solved, since the last
         [`clear_caches!`](@ref).
 """
-mutable struct Tier2Cache
-    const tier2_factor_cache::Dict{PostContingencyNetwork, WoodburyFactors}
-    const tier2_row_caches::Dict{PostContingencyNetwork, RowCache{RowCacheValue}}
-    const column_cache::Dict{Tuple{Int, Int}, Vector{Float64}}
-    const column_last_use::Dict{Tuple{Int, Int}, Int}
-    column_clock::Int
-    const column_bytes::Int
-    const max_column_cache_bytes::Int
-    column_hits::Int
-    column_misses::Int
+mutable struct ContingencyStageCache
+    const contingency_factor_cache::Dict{PostContingencyNetwork, WoodburyFactors}
+    const network_row_caches::Dict{PostContingencyNetwork, RowCache{RowCacheValue}}
+    const base_solve_cache::Dict{Tuple{Int, Int}, Vector{Float64}}
+    const base_solve_last_use::Dict{Tuple{Int, Int}, Int}
+    base_solve_clock::Int
+    const base_solve_bytes::Int
+    const max_base_solve_cache_bytes::Int
+    base_solve_hits::Int
+    base_solve_misses::Int
 end
 
 """
-    Tier2Cache(max_column_cache_bytes::Int, n_bus::Int) -> Tier2Cache
+    ContingencyStageCache(max_base_solve_cache_bytes::Int, n_bus::Int) -> ContingencyStageCache
 
 Empty caches whose base solves, `n_bus` entries each, are bounded by
-`max_column_cache_bytes`.
+`max_base_solve_cache_bytes`.
 """
-function Tier2Cache(max_column_cache_bytes::Int, n_bus::Int)
-    column_bytes = n_bus * sizeof(Float64)
-    return Tier2Cache(
+function ContingencyStageCache(max_base_solve_cache_bytes::Int, n_bus::Int)
+    base_solve_bytes = n_bus * sizeof(Float64)
+    return ContingencyStageCache(
         Dict{PostContingencyNetwork, WoodburyFactors}(),
         Dict{PostContingencyNetwork, RowCache{RowCacheValue}}(),
         Dict{Tuple{Int, Int}, Vector{Float64}}(),
         Dict{Tuple{Int, Int}, Int}(),
         0,
-        column_bytes,
-        max_column_cache_bytes,
+        base_solve_bytes,
+        max_base_solve_cache_bytes,
         0,
         0,
     )
 end
 
-get_tier2_factor_cache(c::Tier2Cache) = c.tier2_factor_cache
-get_tier2_row_caches(c::Tier2Cache) = c.tier2_row_caches
-get_column_cache(c::Tier2Cache) = c.column_cache
-get_column_last_use(c::Tier2Cache) = c.column_last_use
-get_column_bytes(c::Tier2Cache) = c.column_bytes
-get_max_column_cache_bytes(c::Tier2Cache) = c.max_column_cache_bytes
+get_contingency_factor_cache(c::ContingencyStageCache) = c.contingency_factor_cache
+get_network_row_caches(c::ContingencyStageCache) = c.network_row_caches
+get_base_solve_cache(c::ContingencyStageCache) = c.base_solve_cache
+get_base_solve_last_use(c::ContingencyStageCache) = c.base_solve_last_use
+get_base_solve_bytes(c::ContingencyStageCache) = c.base_solve_bytes
+get_max_base_solve_cache_bytes(c::ContingencyStageCache) = c.max_base_solve_cache_bytes
 
-# --- Column cache ---
+# --- Base-solve cache ---
 
 """
-    _cached_column!(cache::Tier2Cache, core::FactorCore, p, q) -> Vector{Float64}
+    _cached_base_solve!(cache::ContingencyStageCache, core::FactorCore, p, q) -> Vector{Float64}
 
 The base solve `B⁻¹(e_a − e_b)` for `(a, b) = (min(p, q), max(p, q))` in full-bus space,
-from the column cache or solved on `core` and cached on a miss. For `p > q` this is
+from the base-solve cache or solved on `core` and cached on a miss. For `p > q` this is
 `−B⁻¹(e_p − e_q)`; the caller negates it. The returned vector is the cached one and must not
-be mutated. Inserting evicts the least recently used columns to keep the cache within
-`max_column_cache_bytes`; when no column fits in it, the column is returned without being
-cached. The caller holds `core.solver_lock`.
+be mutated. Inserting evicts the least recently used base solves to keep the cache within
+`max_base_solve_cache_bytes`; when no base solve fits in it, the base solve is returned
+without being cached. The caller holds `core.solver_lock`.
 """
-function _cached_column!(cache::Tier2Cache, core::FactorCore, p::Int, q::Int)
+function _cached_base_solve!(cache::ContingencyStageCache, core::FactorCore, p::Int, q::Int)
     key = (min(p, q), max(p, q))
-    column = get(get_column_cache(cache), key, nothing)
-    if !isnothing(column)
-        cache.column_hits += 1
-        _touch_column!(cache, key)
-        return column
+    base_solve = get(get_base_solve_cache(cache), key, nothing)
+    if !isnothing(base_solve)
+        cache.base_solve_hits += 1
+        _touch_base_solve!(cache, key)
+        return base_solve
     end
-    cache.column_misses += 1
-    column = with_solver(
+    cache.base_solve_misses += 1
+    base_solve = with_solver(
         core.K,
         core.work_ba_col,
         core.temp_data,
@@ -119,28 +121,32 @@ function _cached_column!(cache::Tier2Cache, core::FactorCore, p::Int, q::Int)
             lin_solve,
         )
     end
-    _insert_column!(cache, key, column)
-    return column
+    _insert_base_solve!(cache, key, base_solve)
+    return base_solve
 end
 
-function _insert_column!(cache::Tier2Cache, key::Tuple{Int, Int}, column::Vector{Float64})
-    max_columns = fld(get_max_column_cache_bytes(cache), get_column_bytes(cache))
-    iszero(max_columns) && return
-    columns = get_column_cache(cache)
-    last_use = get_column_last_use(cache)
-    while length(columns) >= max_columns
+function _insert_base_solve!(
+    cache::ContingencyStageCache,
+    key::Tuple{Int, Int},
+    base_solve::Vector{Float64},
+)
+    max_solves = fld(get_max_base_solve_cache_bytes(cache), get_base_solve_bytes(cache))
+    iszero(max_solves) && return
+    solves = get_base_solve_cache(cache)
+    last_use = get_base_solve_last_use(cache)
+    while length(solves) >= max_solves
         oldest = _least_recently_used(last_use)
         delete!(last_use, oldest)
-        delete!(columns, oldest)
+        delete!(solves, oldest)
     end
-    columns[key] = column
-    _touch_column!(cache, key)
+    solves[key] = base_solve
+    _touch_base_solve!(cache, key)
     return
 end
 
-function _touch_column!(cache::Tier2Cache, key::Tuple{Int, Int})
-    cache.column_clock += 1
-    get_column_last_use(cache)[key] = cache.column_clock
+function _touch_base_solve!(cache::ContingencyStageCache, key::Tuple{Int, Int})
+    cache.base_solve_clock += 1
+    get_base_solve_last_use(cache)[key] = cache.base_solve_clock
     return
 end
 
@@ -157,15 +163,15 @@ function _least_recently_used(last_use::Dict{Tuple{Int, Int}, Int})
     return oldest
 end
 
-# --- Tier-1 factors and rows ---
+# --- Factors and rows of changes from the base network ---
 
 """
-    _tier1_factors!(woodbury_cache, core, mod) -> WoodburyFactors
+    _factors_from_base!(woodbury_cache, core, mod) -> WoodburyFactors
 
 The Woodbury factors of `mod` on the base network, from `woodbury_cache` or computed on
 `core` and cached on a miss. The caller holds `core.solver_lock`; the solves re-enter it.
 """
-function _tier1_factors!(
+function _factors_from_base!(
     woodbury_cache::Dict{NetworkModification, WoodburyFactors},
     core::FactorCore,
     mod::NetworkModification,
@@ -190,7 +196,7 @@ function _modification_row_plan(
     if mod == _BASE_NETWORK
         return _base_topology_row_plan(core, m, arc_mods, nothing)
     end
-    wf = _tier1_factors!(woodbury_cache, core, mod)
+    wf = _factors_from_base!(woodbury_cache, core, mod)
     return _base_topology_row_plan(core, m, arc_mods, wf)
 end
 
@@ -206,29 +212,30 @@ end
 
 # --- Post-contingency rows ---
 
-# `net`'s rows live, on the base topology, in the tier-1 row cache of its tier-2 modification;
-# otherwise in the network's own tier-2 row cache. The result is `_EMPTY_ROW_CACHE` when `net`
-# has no row cache, and is only read.
+# `net`'s rows live, on the base topology, in the caller's row cache of its contingency
+# change; otherwise in the network's own row cache. The result is `_EMPTY_ROW_CACHE` when
+# `net` has no row cache, and is only read.
 function _post_contingency_row_cache(
-    cache::Tier2Cache,
+    cache::ContingencyStageCache,
     row_caches::Dict{NetworkModification, RowCache{RowCacheValue}},
     net::PostContingencyNetwork,
 )::RowCache{RowCacheValue}
-    _on_base_topology(net) && return get(row_caches, net.tier2, _EMPTY_ROW_CACHE)
-    return get(get_tier2_row_caches(cache), net, _EMPTY_ROW_CACHE)
+    _on_base_topology(net) &&
+        return get(row_caches, net.contingency_change, _EMPTY_ROW_CACHE)
+    return get(get_network_row_caches(cache), net, _EMPTY_ROW_CACHE)
 end
 
 # `net`'s row cache, created on a miss.
 function _post_contingency_row_cache!(
-    cache::Tier2Cache,
+    cache::ContingencyStageCache,
     row_caches::Dict{NetworkModification, RowCache{RowCacheValue}},
     core::FactorCore,
     max_cache_size_bytes::Int,
     net::PostContingencyNetwork,
 )
     new_cache = () -> _network_row_cache(core, max_cache_size_bytes)
-    _on_base_topology(net) && return get!(new_cache, row_caches, net.tier2)
-    return get!(new_cache, get_tier2_row_caches(cache), net)
+    _on_base_topology(net) && return get!(new_cache, row_caches, net.contingency_change)
+    return get!(new_cache, get_network_row_caches(cache), net)
 end
 
 """
@@ -251,7 +258,7 @@ function _arcs_outside_reference_islands(
     n_changed = 0
     labels = topology_wf.bus_island_labels
     reference = topology_wf.reference_labels
-    for mod in net.tier2.arc_modifications
+    for mod in net.contingency_change.arc_modifications
         iszero(mod.delta_b) && continue
         n_changed += 1
         # K's factors carry no island labels when every bus is in an island holding a
@@ -264,7 +271,7 @@ function _arcs_outside_reference_islands(
 end
 
 # `net` with each arc in `arcs` as K leaves it: the post-contingency modification takes K's
-# entry for the arc, or none, and the tier-2 modification is derived again from it.
+# entry for the arc, or none, and the contingency change is derived again from it.
 function _without_arcs(net::PostContingencyNetwork, arcs::Set{Int})
     post = net.post_contingency
     topology_mods = _arc_modification_vector(net.topology)
@@ -306,15 +313,16 @@ end
     _post_contingency_row_plan(cache, core, woodbury_cache, m, net, topology_factors) -> _RowPlan
 
 Plan of monitored arc `m`'s row on `net`, resolving and caching the factors it needs: on the
-base topology the plan of the tier-2 modification from the base network; otherwise K's
-factors in `woodbury_cache` and the tier-2 factors in `cache`. When K islands the network
-and the contingency changes arcs both inside and outside the islands holding a reference
-bus, the tier-2 factors are those of its narrowed network (see `_without_arcs`), cached
-under it. `topology_factors` memoizes K's factors by object identity within one call, so
-networks sharing a topology object hash it once. The caller holds `core.solver_lock`.
+base topology the plan of the contingency change from the base network; otherwise K's
+factors in `woodbury_cache` and the contingency-stage factors in `cache`. When K islands the
+network and the contingency changes arcs both inside and outside the islands holding a
+reference bus, the contingency-stage factors are those of its narrowed network (see
+`_without_arcs`), cached under it. `topology_factors` memoizes K's factors by object identity
+within one call, so networks sharing a topology object hash it once. The caller holds
+`core.solver_lock`.
 """
 function _post_contingency_row_plan(
-    cache::Tier2Cache,
+    cache::ContingencyStageCache,
     core::FactorCore,
     woodbury_cache::Dict{NetworkModification, WoodburyFactors},
     m::Int,
@@ -322,13 +330,13 @@ function _post_contingency_row_plan(
     topology_factors::IdDict{NetworkModification, WoodburyFactors},
 )::_RowPlan
     _on_base_topology(net) &&
-        return _modification_row_plan(woodbury_cache, core, m, net.tier2)
+        return _modification_row_plan(woodbury_cache, core, m, net.contingency_change)
     arc_sus = core.arc_susceptances
     _post_contingency_arc_out(arc_sus, core, m, net) && return _RowPlan(_ZERO_ROW)
     topology_wf = get!(topology_factors, net.topology) do
-        _tier1_factors!(woodbury_cache, core, net.topology)
+        _factors_from_base!(woodbury_cache, core, net.topology)
     end
-    isempty(net.tier2.arc_modifications) &&
+    isempty(net.contingency_change.arc_modifications) &&
         return _unchanged_topology_row_plan(core, arc_sus, m, net.topology, topology_wf)
     live = net
     narrowed = false
@@ -346,21 +354,21 @@ function _post_contingency_row_plan(
             narrowed = true
         end
     end
-    # The tier-2 factors come before the zero row of an arc K cuts off: building them throws
-    # when the contingency reconnects a bus K cuts off, so every row of an in-service arc
-    # throws.
-    tier2_wf = get!(get_tier2_factor_cache(cache), live) do
-        _tier2_factors(
-            (p, q) -> _cached_column!(cache, core, p, q),
+    # The contingency-stage factors come before the zero row of an arc K cuts off: building
+    # them throws when the contingency reconnects a bus K cuts off, so every row of an
+    # in-service arc throws.
+    contingency_wf = get!(get_contingency_factor_cache(cache), live) do
+        _contingency_stage_factors(
+            (p, q) -> _cached_base_solve!(cache, core, p, q),
             core,
             topology_wf,
             live.topology,
-            live.tier2,
+            live.contingency_change,
             live.post_contingency,
         )
     end
     # The narrowed network keeps every outage of K, so the buses K cut off stay cut off.
-    if narrowed && !tier2_wf.is_islanding
+    if narrowed && !contingency_wf.is_islanding
         error(
             "Contingency $(net.contingency_id) on topology \"$(net.topology.label)\" \
             without its arcs outside the islands holding a reference bus leaves no bus cut \
@@ -368,20 +376,21 @@ function _post_contingency_row_plan(
         )
     end
     _outside_reference_islands(core, topology_wf, m) && return _RowPlan(_ZERO_ROW)
-    _outside_reference_islands(core, tier2_wf, m) && return _RowPlan(_ZERO_ROW)
+    _outside_reference_islands(core, contingency_wf, m) && return _RowPlan(_ZERO_ROW)
     b_post = _post_contingency_susceptance(arc_sus, m, live)
     # With no columns and no bus dead on K ∪ c (a bus dead on K counts), the row is K's row
-    # scaled to K ∪ c. Otherwise it takes the tier-2 row, which zeroes the dead buses.
-    if iszero(_woodbury_rank(tier2_wf)) && !tier2_wf.is_islanding
+    # scaled to K ∪ c. Otherwise it takes the contingency-stage row, which zeroes the dead
+    # buses.
+    if iszero(_woodbury_rank(contingency_wf)) && !contingency_wf.is_islanding
         return _RowPlan(_CORRECTED_ROW, topology_wf, b_post)
     end
-    return _RowPlan(_CORRECTED_ROW, topology_wf, tier2_wf, b_post)
+    return _RowPlan(_CORRECTED_ROW, topology_wf, contingency_wf, b_post)
 end
 
 # Rows of monitored arc `m` on each network in `nets`, before the cutoff, from one solve of
 # its base column.
 function _post_contingency_rows(
-    cache::Tier2Cache,
+    cache::ContingencyStageCache,
     core::FactorCore,
     woodbury_cache::Dict{NetworkModification, WoodburyFactors},
     m::Int,
@@ -406,7 +415,7 @@ exist, so a call that throws leaves none. The caller holds `core.solver_lock` an
 returned copies.
 """
 function _post_contingency_ptdf_rows!(
-    cache::Tier2Cache,
+    cache::ContingencyStageCache,
     core::FactorCore,
     woodbury_cache::Dict{NetworkModification, WoodburyFactors},
     row_caches::Dict{NetworkModification, RowCache{RowCacheValue}},
@@ -475,15 +484,16 @@ function _row_statistics(row_caches)
 end
 
 """
-    cache_statistics(cache::Tier2Cache, woodbury_cache, row_caches) -> NamedTuple
+    cache_statistics(cache::ContingencyStageCache, woodbury_cache, row_caches) -> NamedTuple
 
-Entries and bytes of `cache` and of the tier-1 caches beside it:
-- `columns = (; entries, bytes, hits, misses)`: the base solves shared by tier-2 factors,
-  with the lookups served from the cache and solved since the last [`clear_caches!`](@ref);
-- `tier1_factors = (; entries, bytes)`: `woodbury_cache`, the Woodbury factors on the base
+Entries and bytes of `cache` and of the caller's caches beside it:
+- `base_solves = (; entries, bytes, hits, misses)`: the base solves shared by
+  contingency-stage factors, with the lookups served from the cache and solved since the last
+  [`clear_caches!`](@ref);
+- `base_factors = (; entries, bytes)`: `woodbury_cache`, the Woodbury factors on the base
   network of topologies and of contingencies on the base topology;
-- `tier2_factors = (; entries, bytes)`: tier-2 factors of post-contingency networks on other
-  topologies;
+- `contingency_factors = (; entries, bytes)`: contingency-stage factors of post-contingency
+  networks on other topologies;
 - `rows = (; entries, bytes)`: cached PTDF rows of every network, in `row_caches` and
   `cache`.
 
@@ -491,47 +501,47 @@ Bytes count the arrays held, not container overhead. The caller holds the core's
 `solver_lock`.
 """
 function cache_statistics(
-    cache::Tier2Cache,
+    cache::ContingencyStageCache,
     woodbury_cache::Dict{NetworkModification, WoodburyFactors},
     row_caches::Dict{NetworkModification, RowCache{RowCacheValue}},
 )
-    columns = (;
-        entries = length(get_column_cache(cache)),
-        bytes = length(get_column_cache(cache)) * get_column_bytes(cache),
-        hits = cache.column_hits,
-        misses = cache.column_misses,
+    base_solves = (;
+        entries = length(get_base_solve_cache(cache)),
+        bytes = length(get_base_solve_cache(cache)) * get_base_solve_bytes(cache),
+        hits = cache.base_solve_hits,
+        misses = cache.base_solve_misses,
     )
     return (;
-        columns,
-        tier1_factors = _factor_statistics(woodbury_cache),
-        tier2_factors = _factor_statistics(get_tier2_factor_cache(cache)),
-        rows = _row_statistics((row_caches, get_tier2_row_caches(cache))),
+        base_solves,
+        base_factors = _factor_statistics(woodbury_cache),
+        contingency_factors = _factor_statistics(get_contingency_factor_cache(cache)),
+        rows = _row_statistics((row_caches, get_network_row_caches(cache))),
     )
 end
 
 # --- Eviction ---
 
 """
-    clear_caches!(cache::Tier2Cache)
+    clear_caches!(cache::ContingencyStageCache)
 
-Empty the tier-2 factor, row and column caches and zero the column cache's hit and miss
-counts. The caller holds the core's `solver_lock`.
+Empty the contingency-stage factor, row and base-solve caches and zero the base-solve
+cache's hit and miss counts. The caller holds the core's `solver_lock`.
 """
-function clear_caches!(cache::Tier2Cache)
+function clear_caches!(cache::ContingencyStageCache)
     _empty_network_entries!(cache)
-    empty!(get_column_cache(cache))
-    empty!(get_column_last_use(cache))
-    cache.column_clock = 0
-    cache.column_hits = 0
-    cache.column_misses = 0
+    empty!(get_base_solve_cache(cache))
+    empty!(get_base_solve_last_use(cache))
+    cache.base_solve_clock = 0
+    cache.base_solve_hits = 0
+    cache.base_solve_misses = 0
     return
 end
 
-# Empty the tier-2 factors and rows of every network and keep the column cache with its hit
-# and miss counts, so a build's tier-2 entries end with it while the base solves serve the
-# next build. The caller holds the core's `solver_lock`.
-function _empty_network_entries!(cache::Tier2Cache)
-    empty!(get_tier2_factor_cache(cache))
-    empty!(get_tier2_row_caches(cache))
+# Empty the contingency-stage factors and rows of every network and keep the base-solve cache
+# with its hit and miss counts, so a build's contingency-stage entries end with it while the
+# base solves serve the next build. The caller holds the core's `solver_lock`.
+function _empty_network_entries!(cache::ContingencyStageCache)
+    empty!(get_contingency_factor_cache(cache))
+    empty!(get_network_row_caches(cache))
     return
 end

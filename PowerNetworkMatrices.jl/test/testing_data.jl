@@ -1779,7 +1779,7 @@ _out_set(sys, names) = Set{PSY.Component}(_transmission(sys, n) for n in names)
 
 # `builder()` with one registered outage per distinct entry of `contingencies` (component
 # names). Returns the system, a VirtualMODF on it and the outage id of each entry.
-function _two_tier_fixture(builder, contingencies)
+function _staged_fixture(builder, contingencies)
     sys = builder()
     ids = Dict{Vector{String}, Int}()
     for names in contingencies
@@ -1795,12 +1795,12 @@ end
 
 # Post-contingency rows of every arc of c_sys14 with "dup" on Line7-out, dup-out and base
 # topologies, queried serially and then, after `clear_caches!`, from `n_tasks` concurrent
-# tasks that each walk the arcs in their own order and so miss and fill the shared tier-1,
-# tier-2 and column caches at the same time. Returns whether every task's rows equal the
+# tasks that each walk the arcs in their own order and so miss and fill the shared factor,
+# row and base-solve caches at the same time. Returns whether every task's rows equal the
 # serial rows bit for bit, the number of networks off the base topology, and the cache
 # statistics after the concurrent queries.
 function _concurrent_post_contingency_rows(n_tasks::Int)
-    sys, vmodf, ids = _two_tier_fixture(_c_sys14_for_row_batches, [["Line3"]])
+    sys, vmodf, ids = _staged_fixture(_c_sys14_for_row_batches, [["Line3"]])
     ts = TopologySequence(
         vmodf,
         sys,

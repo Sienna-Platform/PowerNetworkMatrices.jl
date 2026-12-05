@@ -113,7 +113,7 @@ export get_arc_shift_injection
 export has_post_contingency_network
 export get_post_contingency_network
 export get_post_contingency_ptdf_rows
-export get_tier2_modification
+export get_contingency_change
 
 using DocStringExtensions
 import InfrastructureSystems as IS
@@ -314,13 +314,13 @@ import PowerMatricesCore:
     WoodburyFlowScratch,
     PostContingencyNetwork,
     _on_base_topology,
-    _tier2_modification,
-    Tier2Cache,
-    get_tier2_factor_cache,
-    get_tier2_modification,
-    get_tier2_row_caches,
-    get_max_column_cache_bytes,
-    _tier1_factors!,
+    _contingency_change,
+    ContingencyStageCache,
+    get_contingency_factor_cache,
+    get_contingency_change,
+    get_network_row_caches,
+    get_max_base_solve_cache_bytes,
+    _factors_from_base!,
     _modification_row_plan,
     _EMPTY_ROW_CACHE,
     _network_row_cache,

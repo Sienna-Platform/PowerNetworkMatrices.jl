@@ -20,7 +20,7 @@ Filter = t -> t in (
     PowerMatricesCore.ContingencySpec,
     PowerMatricesCore.NetworkModification,
     PowerMatricesCore.PostContingencyNetwork,
-    PowerMatricesCore.get_tier2_modification,
+    PowerMatricesCore.get_contingency_change,
     PowerMatricesCore.cache_statistics,
     PowerMatricesCore.clear_caches!,
     PowerMatricesCore.BranchOutageTable,
@@ -60,7 +60,7 @@ These names are documented here but not exported. Use them qualified, for exampl
 Modules = [PowerMatricesCore]
 Filter = t -> t in (
     PowerMatricesCore.Winding,
-    PowerMatricesCore.Tier2Cache,
+    PowerMatricesCore.ContingencyStageCache,
     PowerMatricesCore.worker_core,
     PowerMatricesCore.worker_network_data,
 )

@@ -133,21 +133,22 @@ Use the row of the topology K itself for such a step.
 `PostContingencyNetwork(vmodf, contingency_id)` returns the network of a registered contingency on the base topology.
 
 [`get_post_contingency_ptdf_rows`](@ref) returns one monitored arc's rows on several post-contingency networks from a single solve of its base column.
-On a topology other than the base network, the row is a second Woodbury update from K to K ∪ c of the arc's row on K, so K's factors are computed once and reused by every contingency on it.
+On a topology other than the base network, the row comes from two Woodbury stages: the topology stage takes the base network to K, and the contingency stage takes K to K ∪ c.
+K's factors are computed once and reused by every contingency on it.
 On the base topology, the row equals the registered contingency's row bit for bit.
 Rows on K and on K ∪ c follow the rule for islands without a reference bus: an island that the topology, the contingency, or both cut off from every reference bus has zero rows.
 A monitored arc that the contingency opens has a zero row on K ∪ c, and the row is returned before the islands of K ∪ c are examined.
 The result is correct, since an open arc carries no flow.
 Indexing a [`VirtualMODF`](@ref) with a hand-built [`NetworkModification`](@ref) for K ∪ c gives the same row, but computes the full combined update from the base network instead of reusing K's factors.
 
-Each post-contingency network on a topology other than the base network has its own tier-2 Woodbury factors and its own row cache, held in the `PowerMatricesCore.Tier2Cache` of the [`VirtualMODF`](@ref).
-Tier-2 factors are built from base solves `B⁻¹(e_p − e_q)` held in a column cache shared by every network, so a column common to several topologies is solved once.
-The column cache is bounded by the `max_column_cache_bytes` keyword of the [`VirtualMODF`](@ref) constructors (1 GiB by default) and evicts its least recently used columns.
-[`cache_statistics`](@ref) reports the entries and bytes of each cache, and the hits and misses of the column cache.
+Each post-contingency network on a topology other than the base network has its own contingency-stage Woodbury factors and its own row cache, held in the `PowerMatricesCore.ContingencyStageCache` of the [`VirtualMODF`](@ref).
+Contingency-stage factors are built from base solves `B⁻¹(e_p − e_q)` held in a base-solve cache shared by every network, so a base solve common to several topologies runs once.
+The base-solve cache is bounded by the `max_base_solve_cache_bytes` keyword of the [`VirtualMODF`](@ref) constructors (1 GiB by default) and evicts its least recently used base solves.
+[`cache_statistics`](@ref) reports the entries and bytes of each cache, and the hits and misses of the base-solve cache.
 [`clear_caches!`](@ref) empties these caches together with the Woodbury and row caches of every modification.
 [`retain_modifications!`](@ref) ends a build and accepts post-contingency networks: a retained network keeps its topology's Woodbury factors (on the base topology, those of its registered contingency).
-Every row cache except the base network's is emptied, retained networks included, and so is the tier-2 factor cache, so rows and tier-2 factors live for one build.
-The column cache is kept, so the next build reuses its base solves.
+Every row cache except the base network's is emptied, retained networks included, and so is the contingency-stage factor cache, so rows and contingency-stage factors live for one build.
+The base-solve cache is kept, so the next build reuses its base solves.
 
 ## Arc-Based Indexing
 

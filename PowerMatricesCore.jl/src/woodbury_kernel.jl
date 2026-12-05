@@ -792,16 +792,16 @@ function _pair_Z!(
 end
 
 """
-    _tier2_columns(column, topology_wf, basis) -> Matrix{Float64}
+    _contingency_stage_columns(base_solve, topology_wf, basis) -> Matrix{Float64}
 
 `B_K⁻¹U` for the columns `U` of `basis`, on the topology K whose base-network factors are
-`topology_wf`. `column(p, q)` returns the base solve `B⁻¹(e_a − e_b)` for
+`topology_wf`. `base_solve(p, q)` returns the base solve `B⁻¹(e_a − e_b)` for
 `(a, b) = (min(p, q), max(p, q))`, which this function does not mutate. Each column is
 `scale · B⁻¹(e_p − e_q)` from it, corrected by `topology_wf` and zeroed outside the island of
 `p` on K.
 """
-function _tier2_columns(
-    column::F,
+function _contingency_stage_columns(
+    base_solve::F,
     topology_wf::WoodburyFactors,
     basis::WoodburyBasis,
 )::Matrix{Float64} where {F}
@@ -814,12 +814,12 @@ function _tier2_columns(
     for j in 1:length(basis)
         p, q, scale = basis.p[j], basis.q[j], basis.scale[j]
         z = view(Z, :, j)
-        # `column(p, q)` solves for the ordered pair, so it is negated when `p > q`.
+        # `base_solve(p, q)` solves for the ordered pair, so it is negated when `p > q`.
         oriented_scale = scale
         if p > q
             oriented_scale = -scale
         end
-        z .= oriented_scale .* column(p, q)
+        z .= oriented_scale .* base_solve(p, q)
         _pair_Z!(zm_Z, p, q, scale, topology_wf.Z)
         LinearAlgebra.mul!(coeff, topology_wf.W_inv, zm_Z)
         LinearAlgebra.mul!(z, topology_wf.Z, coeff, -1.0, 1.0)
@@ -829,31 +829,32 @@ function _tier2_columns(
 end
 
 """
-    _tier2_factors(column, core, topology_wf, topology, tier2, post) -> WoodburyFactors
+    _contingency_stage_factors(base_solve, core, topology_wf, topology, contingency_change, post) -> WoodburyFactors
 
-Woodbury factors of the tier-2 modification `tier2` on a topology K other than the base
-network, over its minimal-rank basis on K. `topology` takes the base network to K, whose
-base-network factors are `topology_wf`, and `post` takes it to K ∪ c. The island labels after
-the change and whether each arc is out are taken on K ∪ c, from `post`. Columns come from
-[`_tier2_columns`](@ref) over the base solves `column(p, q)`, so a base solve shared by
-several networks runs once when `column` caches it. Modifications of arcs with both ends dead
-on K are left out. When the node-pair basis is singular, the factors fall back to the arc
-form of the tier-2 modification. A modification that changes the susceptance of an arc
-with no DC susceptance raises an error.
+Woodbury factors of the contingency change `contingency_change` on a topology K other than
+the base network, over its minimal-rank basis on K. `topology` takes the base network to K,
+whose base-network factors are `topology_wf`, and `post` takes it to K ∪ c. The island labels
+after the change and whether each arc is out are taken on K ∪ c, from `post`. Columns come
+from [`_contingency_stage_columns`](@ref) over the base solves `base_solve(p, q)`, so a base
+solve shared by several networks runs once when `base_solve` caches it. Modifications of arcs
+with both ends dead on K are left out. When the node-pair basis is singular, the factors fall
+back to the arc form of the contingency change. A modification that changes the susceptance
+of an arc with no DC susceptance raises an error.
 """
-function _tier2_factors(
-    column::F,
+function _contingency_stage_factors(
+    base_solve::F,
     core::FactorCore,
     topology_wf::WoodburyFactors,
     topology::NetworkModification,
-    tier2::NetworkModification,
+    contingency_change::NetworkModification,
     post::NetworkModification,
 )::WoodburyFactors where {F}
     BA = core.BA
     arc_sus = core.arc_susceptances
     live_start =
         _live_buses(topology_wf.bus_island_labels, _ref_bus_positions(core), size(BA, 1))
-    change = _start_live_change(core, live_start, _arc_modification_vector(tier2))
+    change =
+        _start_live_change(core, live_start, _arc_modification_vector(contingency_change))
     _check_changed_arcs_have_susceptance(arc_sus, change)
     post_modifications = _arc_modification_vector(post)
     post_labels, reference_labels, live_post =
@@ -868,7 +869,7 @@ function _tier2_factors(
     arc_out =
         Bool[_opens_every_member_at(core, post_modifications, m.arc_index) for m in change]
     return _woodbury_factors_with_arc_fallback(
-        b -> _tier2_columns(column, topology_wf, b),
+        b -> _contingency_stage_columns(base_solve, topology_wf, b),
         core,
         basis,
         change,
@@ -916,8 +917,8 @@ How one row is computed from the monitored arc's base solve. `_ZERO_ROW` is all 
 `_BASE_ROW` the base solve itself. `_CORRECTED_ROW` is the base solve corrected by the
 Woodbury factors `start_factors` when there are any, then by `correction`, and scaled by
 `b_post`. `start_factors` take the base network to the network `correction` starts from: they
-are `nothing` for a row from the base network, and a topology K's factors for a tier-2 row on
-K ∪ c, whose `correction` is the tier-2 factors on K.
+are `nothing` for a row from the base network, and a topology K's factors for a
+contingency-stage row on K ∪ c, whose `correction` is the contingency-stage factors on K.
 """
 struct _RowPlan
     kind::_RowKind
