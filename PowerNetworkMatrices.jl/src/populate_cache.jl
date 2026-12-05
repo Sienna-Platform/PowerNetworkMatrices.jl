@@ -232,13 +232,7 @@ function _woodbury_factors_from_base(
             return _basis_columns(core, K_solver, work_ba_col, n_bus, basis, modifications)
         end
     end
-    return _base_network_factors(
-        core,
-        modifications,
-        _post_contingency_bus_labels,
-        columns,
-        arc_columns,
-    )
+    return _base_network_factors(core, modifications, _post_contingency_bus_labels, columns)
 end
 
 """

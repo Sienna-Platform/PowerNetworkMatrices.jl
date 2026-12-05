@@ -439,6 +439,39 @@ end
         builder = _node_breaker_corridor, islands = islands) < 1e-10
 end
 
+@testset "base-network factors take the arc-form fallback columns from `columns`" begin
+    sys = _node_breaker_corridor()
+    vmodf = VirtualMODF(VirtualPTDF(sys), sys)
+    core = PNM.get_core(vmodf)
+    mods = PNM._arc_modification_vector(
+        NetworkModification(vmodf, sys, _out_set(sys, ["L56", "s15", "s67"])))
+    labeler = PNM._post_contingency_bus_labels
+    labels, reference_labels, _ = PMC._post_islands(core, mods, labeler)
+    solved(b) = PNM.with_solver(core.K, core.work_ba_col, core.temp_data,
+        core.solver_lock) do K, w, t
+        PMC._basis_columns(core, K, w, length(t), b, mods)
+    end
+    # The rank-one node-pair columns with `Z[p, 1]` shifted so that `S = I + D K` is zero.
+    function singular_columns(b)
+        Z = solved(b)
+        b.arc_form && return Z
+        @test length(b) == 1
+        K = b.scale[1] * (Z[b.p[1], 1] - Z[b.q[1], 1])
+        Z[b.p[1], 1] += (-inv(b.D[1, 1]) - K) / b.scale[1]
+        return Z
+    end
+    wf = PMC._base_network_factors(core, mods, labeler, singular_columns)
+    @test wf.basis.arc_form
+    arc_basis = PMC._arc_form_basis(core, mods)
+    expected = PMC._woodbury_factors_from_Z(solved(arc_basis), arc_basis, core.BA,
+        core.arc_susceptance_signs, core.arc_susceptances, mods,
+        PNM._arcs_fully_opened(core, mods); post_labels = labels, reference_labels)
+    @test _bitwise_equal(wf.Z, expected.Z) && _bitwise_equal(wf.W_inv, expected.W_inv)
+    @test wf.arc_indices == expected.arc_indices
+    @test wf.arc_out == expected.arc_out
+    @test wf.bus_island_labels == expected.bus_island_labels
+end
+
 # `column` with the base solve of the rank-one node-pair `basis` shifted so that its update on
 # the topology whose factors are `topology_wf` has `S = I + D K` exactly singular. Every other
 # pair is solved as by `column`.

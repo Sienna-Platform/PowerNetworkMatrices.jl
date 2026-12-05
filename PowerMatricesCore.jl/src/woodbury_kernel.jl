@@ -668,32 +668,30 @@ function _post_islands(
 end
 
 """
-    _base_network_factors(core, modifications, labeler, columns, arc_columns) -> WoodburyFactors
+    _woodbury_factors_with_arc_fallback(columns, core, basis, modifications, arc_out, post_labels, reference_labels) -> WoodburyFactors
 
-Woodbury factors of `modifications` on the base network over its minimal-rank basis, built
-from the islands `_post_islands(core, modifications, labeler)` of the modified network.
-`columns(basis)` gives `B⁻¹U` for a basis and `arc_columns()` the arc-form `B⁻¹U` of every
-modification, used when the node-pair basis is singular.
+Woodbury factors of `modifications` over `basis`, from `columns(basis)`, which gives `B⁻¹U`
+for the columns `U` of a basis. When the node-pair basis is singular, the factors are those of
+the arc-form basis of `modifications`, whose `B⁻¹U` also comes from `columns`. `arc_out`,
+`post_labels` and `reference_labels` are as for `_woodbury_factors_from_basis`.
 """
-function _base_network_factors(
-    core::FactorCore,
-    modifications::Vector{ArcModification},
-    labeler::L,
+function _woodbury_factors_with_arc_fallback(
     columns::C,
-    arc_columns::A,
-)::WoodburyFactors where {L, C, A}
+    core::FactorCore,
+    basis::WoodburyBasis,
+    modifications::Vector{ArcModification},
+    arc_out::Vector{Bool},
+    post_labels::Vector{Int},
+    reference_labels::Vector{Int},
+)::WoodburyFactors where {C}
     BA = core.BA
     signs = core.arc_susceptance_signs
     arc_sus = core.arc_susceptances
-    _check_changed_arcs_have_susceptance(arc_sus, modifications)
-    post_labels, reference_labels, live_post = _post_islands(core, modifications, labeler)
-    live_start = fill(true, size(BA, 1))
-    basis = _woodbury_basis(core, ArcModification[], live_start, modifications, live_post)
-    arc_out = _arcs_fully_opened(core, modifications)
-    arc_fallback =
-        () -> _woodbury_factors_from_Z(
-            arc_columns(),
-            _arc_form_basis(core, modifications),
+    arc_fallback = function ()
+        arc_basis = _arc_form_basis(core, modifications)
+        return _woodbury_factors_from_Z(
+            columns(arc_basis),
+            arc_basis,
             BA,
             signs,
             arc_sus,
@@ -702,6 +700,7 @@ function _base_network_factors(
             post_labels,
             reference_labels,
         )
+    end
     return _woodbury_factors_from_basis(
         columns(basis),
         basis,
@@ -713,6 +712,37 @@ function _base_network_factors(
         post_labels,
         reference_labels,
         arc_fallback,
+    )
+end
+
+"""
+    _base_network_factors(core, modifications, labeler, columns) -> WoodburyFactors
+
+Woodbury factors of `modifications` on the base network over its minimal-rank basis, built
+from the islands `_post_islands(core, modifications, labeler)` of the modified network.
+`columns(basis)` gives `B⁻¹U` for a basis, also for the arc-form basis of every modification,
+which the factors fall back to when the node-pair basis is singular.
+"""
+function _base_network_factors(
+    core::FactorCore,
+    modifications::Vector{ArcModification},
+    labeler::L,
+    columns::C,
+)::WoodburyFactors where {L, C}
+    BA = core.BA
+    arc_sus = core.arc_susceptances
+    _check_changed_arcs_have_susceptance(arc_sus, modifications)
+    post_labels, reference_labels, live_post = _post_islands(core, modifications, labeler)
+    live_start = fill(true, size(BA, 1))
+    basis = _woodbury_basis(core, ArcModification[], live_start, modifications, live_post)
+    return _woodbury_factors_with_arc_fallback(
+        columns,
+        core,
+        basis,
+        modifications,
+        _arcs_fully_opened(core, modifications),
+        post_labels,
+        reference_labels,
     )
 end
 
@@ -743,7 +773,6 @@ function _compute_woodbury_factors(
             labeler,
             basis ->
                 _basis_columns(core, K_solver, work_ba_col, n_bus, basis, modifications),
-            () -> _base_woodbury_columns(core, K_solver, work_ba_col, n_bus, modifications),
         )
     end
 end
@@ -821,7 +850,6 @@ function _tier2_factors(
     post::NetworkModification,
 )::WoodburyFactors where {F}
     BA = core.BA
-    signs = core.arc_susceptance_signs
     arc_sus = core.arc_susceptances
     live_start =
         _live_buses(topology_wf.bus_island_labels, _ref_bus_positions(core), size(BA, 1))
@@ -839,31 +867,14 @@ function _tier2_factors(
     )
     arc_out =
         Bool[_opens_every_member_at(core, post_modifications, m.arc_index) for m in change]
-    arc_fallback = function ()
-        arc_basis = _arc_form_basis(core, change)
-        return _woodbury_factors_from_Z(
-            _tier2_columns(column, topology_wf, arc_basis),
-            arc_basis,
-            BA,
-            signs,
-            arc_sus,
-            change,
-            arc_out;
-            post_labels,
-            reference_labels,
-        )
-    end
-    return _woodbury_factors_from_basis(
-        _tier2_columns(column, topology_wf, basis),
+    return _woodbury_factors_with_arc_fallback(
+        b -> _tier2_columns(column, topology_wf, b),
+        core,
         basis,
-        BA,
-        signs,
-        arc_sus,
         change,
         arc_out,
         post_labels,
         reference_labels,
-        arc_fallback,
     )
 end
 
