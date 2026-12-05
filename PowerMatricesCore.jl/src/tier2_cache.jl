@@ -427,28 +427,19 @@ function _post_contingency_ptdf_rows!(
     m::Int,
     networks::AbstractVector{PostContingencyNetwork},
 )::Vector{RowCacheValue}
-    # Each distinct network gets one slot; `slot[i]` is the slot of `networks[i]`.
-    slot_of = Dict{PostContingencyNetwork, Int}()
-    slot = Vector{Int}(undef, length(networks))
-    values = RowCacheValue[]
+    stored = Dict{PostContingencyNetwork, RowCacheValue}()
     pending = PostContingencyNetwork[]
-    pending_slots = Int[]
-    for (i, net) in enumerate(networks)
-        k = get!(slot_of, net, length(slot_of) + 1)
-        slot[i] = k
-        k <= length(values) && continue
+    for net in unique(networks)
         if _has_cached_post_contingency_row(cache, row_caches, net, m)
-            push!(values, _cached_post_contingency_row(cache, row_caches, net, m))
+            stored[net] = _cached_post_contingency_row(cache, row_caches, net, m)
         else
-            push!(values, Float64[])
             push!(pending, net)
-            push!(pending_slots, k)
         end
     end
     if !isempty(pending)
         cutoff = get_cutoff(core)
         rows = _post_contingency_rows(cache, core, woodbury_cache, m, pending)
-        for (net, k, row) in zip(pending, pending_slots, rows)
+        for (net, row) in zip(pending, rows)
             value = apply_cutoff(cutoff, row)
             rc = _post_contingency_row_cache!(
                 cache,
@@ -458,10 +449,10 @@ function _post_contingency_ptdf_rows!(
                 net,
             )
             rc[m] = value
-            values[k] = value
+            stored[net] = value
         end
     end
-    return RowCacheValue[copy(values[k]) for k in slot]
+    return RowCacheValue[copy(stored[net]) for net in networks]
 end
 
 # --- Cache statistics ---
