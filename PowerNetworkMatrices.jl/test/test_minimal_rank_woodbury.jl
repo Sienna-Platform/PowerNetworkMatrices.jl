@@ -447,10 +447,11 @@ end
         NetworkModification(vmodf, sys, _out_set(sys, ["L56", "s15", "s67"])))
     labeler = PNM._post_contingency_bus_labels
     labels, reference_labels, _ = PMC._post_islands(core, mods, labeler)
-    solved(b) = PNM.with_solver(core.K, core.work_ba_col, core.temp_data,
-        core.solver_lock) do K, w, t
-        PMC._basis_columns(core, K, w, length(t), b, mods)
-    end
+    solved(b) =
+        PNM.with_solver(core.K, core.work_ba_col, core.temp_data,
+            core.solver_lock) do K, w, t
+            PMC._basis_columns(core, K, w, length(t), b, mods)
+        end
     # The rank-one node-pair columns with `Z[p, 1]` shifted so that `S = I + D K` is zero.
     function singular_columns(b)
         Z = solved(b)

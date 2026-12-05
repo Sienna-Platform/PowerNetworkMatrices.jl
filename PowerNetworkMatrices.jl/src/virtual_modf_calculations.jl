@@ -537,7 +537,9 @@ function get_post_modification_ptdf_rows(
 )
     # `contingency_id` only labels a network: hashing and equality ignore it.
     networks =
-        PostContingencyNetwork[PostContingencyNetwork(_BASE_NETWORK, mod, 0) for mod in mods]
+        PostContingencyNetwork[
+            PostContingencyNetwork(_BASE_NETWORK, mod, 0) for mod in mods
+        ]
     return get_post_contingency_ptdf_rows(vmodf, monitored, networks)
 end
 

@@ -297,7 +297,8 @@ function _unchanged_topology_row_plan(
     topology_wf::WoodburyFactors,
 )::_RowPlan
     _outside_reference_islands(core, topology_wf, m) && return _RowPlan(_ZERO_ROW)
-    b_topology = _post_modification_susceptance(arc_sus, m, _arc_modification_vector(topology))
+    b_topology =
+        _post_modification_susceptance(arc_sus, m, _arc_modification_vector(topology))
     return _RowPlan(_CORRECTED_ROW, topology_wf, b_topology)
 end
 
