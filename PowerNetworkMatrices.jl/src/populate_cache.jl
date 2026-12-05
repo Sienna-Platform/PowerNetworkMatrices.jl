@@ -232,13 +232,7 @@ function _woodbury_factors_from_base(
             return _basis_columns(core, K_solver, work_ba_col, n_bus, basis, modifications)
         end
     end
-    return _base_network_factors(
-        core,
-        modifications,
-        _post_contingency_bus_labels,
-        columns,
-        arc_columns,
-    )
+    return _base_network_factors(core, modifications, _post_contingency_bus_labels, columns)
 end
 
 """
@@ -312,12 +306,17 @@ function populate_cache(vmodf::VirtualMODF, contingencies; monitored)
                 _woodbury_factors_from_base(core, base_full, arc_mods[k], n_bus)
             end
         end
-        caches = [get!(() -> _new_modf_row_cache(vmodf), row_caches, mod) for mod in mods]
+        # Each modification's row cache, looked up once; a slot stays unassigned until the
+        # modification has a row cache.
+        rcs = Vector{RowCache{RowCacheValue}}(undef, length(mods))
+        for (k, mod) in enumerate(mods)
+            haskey(row_caches, mod) && (rcs[k] = row_caches[mod])
+        end
         for m in mon_idx
             pending = Int[]
-            for (k, rc) in enumerate(caches)
-                if haskey(rc, m)
-                    pin_row!(rc, m)
+            for k in eachindex(mods)
+                if isassigned(rcs, k) && haskey(rcs[k], m)
+                    pin_row!(rcs[k], m)
                 else
                     push!(pending, k)
                 end
@@ -329,8 +328,11 @@ function populate_cache(vmodf::VirtualMODF, contingencies; monitored)
             # base_full[m] is read for no other monitored arc, so its rows may take it.
             z_base = base_full[m] ./ arc_sus[m]
             rows = _evaluate_row_plans(core, m, plans, base_full[m], z_base)
+            # Row caches are created once their rows exist, so a solve that throws leaves none.
             for (k, row) in zip(pending, rows)
-                set_persistent_row!(caches[k], m, apply_cutoff(cutoff, row))
+                isassigned(rcs, k) ||
+                    (rcs[k] = get!(() -> _new_modf_row_cache(vmodf), row_caches, mods[k]))
+                set_persistent_row!(rcs[k], m, apply_cutoff(cutoff, row))
             end
         end
     end

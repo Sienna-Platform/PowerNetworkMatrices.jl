@@ -95,6 +95,42 @@ end
           Set(filter(!isempty, [Set(filter(in(retained), collect(s))) for s in expected]))
 end
 
+function _line_arc(line)
+    arc = PSY.get_arc(line)
+    return (PSY.get_number(PSY.get_from(arc)), PSY.get_number(PSY.get_to(arc)))
+end
+
+@testset "Post-contingency islands are the islands of the topology with the contingency removed" begin
+    sys = PSB.build_system(PSB.PSITestSystems, "case10_radial_series_reductions")
+    bridge = _find_bridge_line(sys)
+    outage = PSY.FixedForcedOutage(; outage_status = 1.0)
+    PSY.add_supplemental_attribute!(sys, bridge, outage)
+    contingency_id = IS.get_id(outage)
+    vmodf = VirtualMODF(VirtualPTDF(sys), sys)
+    other = first(
+        l for
+        l in sort!(collect(PSY.get_components(PSY.Line, sys)); by = PSY.get_name) if
+        l !== bridge
+    )
+    ts = TopologySequence(vmodf, sys, [Set{PSY.Component}(), Set{PSY.Component}([other])])
+    union_ts = TopologySequence(
+        vmodf,
+        sys,
+        [Set{PSY.Component}([bridge]), Set{PSY.Component}([other, bridge])],
+    )
+    for t in 1:2
+        net = get_post_contingency_network(ts, t, contingency_id)
+        islands, refs = get_islands(vmodf, net)
+        union_islands, union_refs = get_islands(union_ts, t)
+        @test length(islands) == length(first(get_islands(ts, t))) + 1
+        @test Set(Set.(islands)) == Set(Set.(union_islands))
+        @test Set(Set(islands[k]) for k in refs) ==
+              Set(Set(union_islands[k]) for k in union_refs)
+        @test is_arc_out(vmodf, net, _line_arc(bridge))
+        @test is_arc_out(vmodf, net, _line_arc(other)) == (t == 2)
+    end
+end
+
 @testset "Parallel group outages with unequal r/x match a rebuilt PTDF" begin
     for r_scale in (1.0, 5.0)
         builder = () -> _c_sys14_with_parallel_pair(; r_scale = r_scale)[1]
@@ -147,6 +183,10 @@ end
                 builder = builder,
             ) < 1e-9
         end
+
+        # a planned set and a contingency still resolve jointly
+        ctg = PNM._post_contingency_modification(ts, get_topology_index(ts, 2), [base])
+        @test ctg == full
     end
 end
 
@@ -718,6 +758,36 @@ end
     @test all(_bitwise_equal.(index_rows, [fresh[arc, mod] for mod in mods]))
 end
 
+@testset "A solve that throws leaves no row cache" begin
+    sys = _c_sys14()
+    line13 = PSY.get_component(PSY.Line, sys, "Line13")
+    PSY.set_x!(line13, 0.0 * u"CU")
+    vmodf = VirtualMODF(VirtualPTDF(sys), sys; automatically_register_outages = false)
+    line1 = PSY.get_component(PSY.Line, sys, "Line1")
+    good = NetworkModification(vmodf, sys, [line1])
+    no_susceptance = PNM.get_arc_lookup(vmodf)[_arc_numbers(line13)]
+    bad = NetworkModification("bad", [PNM.ArcModification(no_susceptance, -1.0)])
+    @test_throws r"zero DC susceptance" get_post_modification_ptdf_rows(
+        vmodf,
+        (1, 2),
+        [good, bad],
+    )
+    @test !haskey(PNM.get_row_caches(vmodf), good)
+    @test !haskey(PNM.get_row_caches(vmodf), bad)
+    @test_throws r"zero DC susceptance" vmodf[(1, 2), bad]
+    @test !haskey(PNM.get_row_caches(vmodf), bad)
+    worker = PNM.worker_core(vmodf)
+    @test_throws r"zero DC susceptance" PNM.get_post_modification_ptdf_row(
+        vmodf,
+        (1, 2),
+        bad,
+        worker,
+    )
+    @test !haskey(PNM.get_row_caches(vmodf), bad)
+    @test_throws r"zero DC susceptance" populate_cache(vmodf, [bad]; monitored = [(1, 2)])
+    @test !haskey(PNM.get_row_caches(vmodf), bad)
+end
+
 _row_batch_component(sys, name) = something(
     PSY.get_component(PSY.Line, sys, name),
     PSY.get_component(PSY.TwoWindingTransformer, sys, name),
@@ -837,6 +907,80 @@ end
     @test isempty(PNM.get_woodbury_cache(vmodf))
 end
 
+# The topologies and post-contingency networks a window of `removed` resolves rows on, and
+# the networks alone.
+function _window_in_use(vmodf, sys, removed, contingency_id)
+    ts = TopologySequence(vmodf, sys, removed)
+    in_use = Set{Union{NetworkModification, PostContingencyNetwork}}()
+    networks = PostContingencyNetwork[]
+    for t in eachindex(removed)
+        has_network_modification(ts, t) && push!(in_use, get_network_modification(ts, t))
+        if has_post_contingency_network(ts, t, contingency_id)
+            net = get_post_contingency_network(ts, t, contingency_id)
+            push!(in_use, net)
+            push!(networks, net)
+        end
+    end
+    return ts, in_use, networks
+end
+
+function _query_window!(vmodf, ts, contingency_id, arcs, n_steps)
+    for t in 1:n_steps, arc in arcs
+        ts[arc, t]
+        has_post_contingency_network(ts, t, contingency_id) || continue
+        net = get_post_contingency_network(ts, t, contingency_id)
+        get_post_contingency_ptdf_rows(vmodf, arc, [net])
+    end
+    return
+end
+
+@testset "A window with an outage at every step evicts the contingency-only caches" begin
+    sys = _c_sys14_for_row_batches()
+    line(name) = PSY.get_component(PSY.Line, sys, name)
+    line7 = line("Line7")
+    outage = PSY.FixedForcedOutage(; outage_status = 1.0)
+    PSY.add_supplemental_attribute!(sys, line7, outage)
+    contingency_id = IS.get_id(outage)
+    vmodf = VirtualMODF(VirtualPTDF(sys), sys)
+    contingency = only(values(get_registered_contingencies(vmodf))).modification
+    arcs = [(1, 2), (2, 3), (4, 5)]
+    windows = [
+        [Set{PSY.Component}(), Set{PSY.Component}([line("Line1")])],
+        [Set{PSY.Component}([line("Line1")]), Set{PSY.Component}([line("dup")])],
+        [Set{PSY.Component}(), Set{PSY.Component}([line("dup")])],
+    ]
+    has_contingency = Bool[]
+    for removed in windows
+        ts, in_use, networks = _window_in_use(vmodf, sys, removed, contingency_id)
+        retain_modifications!(vmodf, in_use)
+        _query_window!(vmodf, ts, contingency_id, arcs, length(removed))
+        topologies = Set(
+            get_network_modification(ts, t) for t in eachindex(removed) if
+            has_network_modification(ts, t)
+        )
+        base_change =
+            Set(n.contingency_change for n in networks if PNM._on_base_topology(n))
+        others = Set(n for n in networks if !PNM._on_base_topology(n))
+        @test Set(keys(PNM.get_row_caches(vmodf))) ==
+              union(topologies, base_change, [PNM._BASE_NETWORK])
+        @test Set(keys(PNM.get_woodbury_cache(vmodf))) == union(topologies, base_change)
+        @test Set(keys(PNM.get_network_row_caches(vmodf))) == others
+        push!(has_contingency, haskey(PNM.get_row_caches(vmodf), contingency))
+
+        # Rows resolved after the eviction equal those of a matrix that never evicted.
+        fresh = VirtualMODF(VirtualPTDF(sys), sys)
+        fresh_ts = TopologySequence(fresh, sys, removed)
+        for t in eachindex(removed), arc in arcs
+            @test ts[arc, t] ≈ fresh_ts[arc, t]
+            net = get_post_contingency_network(ts, t, contingency_id)
+            fresh_net = get_post_contingency_network(fresh_ts, t, contingency_id)
+            @test only(get_post_contingency_ptdf_rows(vmodf, arc, [net])) ≈
+                  only(get_post_contingency_ptdf_rows(fresh, arc, [fresh_net]))
+        end
+    end
+    @test has_contingency == [true, false, true]
+end
+
 # Every query on the reverse of `arc` gives the forward answer, with the shift injection in
 # the reversed frame.
 function _test_reverse_queries(ts, arc, t)
@@ -942,6 +1086,45 @@ end
     for arc in arcs, t in 1:2
         _test_reverse_queries(ts, arc, t)
     end
+end
+
+@testset "Post-contingency is_arc_out throws on an unknown arc and agrees on both orientations" begin
+    sys = _c_sys14_for_row_batches()
+    line3 = PSY.get_component(PSY.Line, sys, "Line3")
+    outage = PSY.FixedForcedOutage(; outage_status = 1.0)
+    PSY.add_supplemental_attribute!(sys, line3, outage)
+    vmodf = VirtualMODF(VirtualPTDF(sys), sys)
+    ts = _row_batch_schedule(sys, vmodf)
+    nr = get_network_reduction_data(vmodf)
+    arc3 = _arc_numbers(line3)
+    @test PNM.get_direct_branch_map(nr)[arc3] === line3
+    unknown = (9999, 10000)
+    for t in 1:7
+        net = get_post_contingency_network(ts, t, IS.get_id(outage))
+        err = @test_throws ArgumentError is_arc_out(vmodf, net, unknown)
+        @test occursin(string(unknown), sprint(showerror, err.value))
+        @test is_arc_out(vmodf, net, arc3)
+        @test is_arc_out(vmodf, net, reverse(arc3))
+        for arc in _one_way_arcs(vmodf)
+            @test is_arc_out(vmodf, net, reverse(arc)) == is_arc_out(vmodf, net, arc)
+        end
+    end
+end
+
+@testset "Post-contingency is_arc_out agrees on both orientations of an added arc" begin
+    sys = _c_sys14()
+    reductions = NetworkReduction[WardReduction([1, 2, 3, 4, 5, 6])]
+    nr = get_network_reduction_data(VirtualPTDF(sys; network_reductions = reductions))
+    line = PNM.get_direct_branch_map(nr)[(4, 5)]
+    outage = PSY.FixedForcedOutage(; outage_status = 1.0)
+    PSY.add_supplemental_attribute!(sys, line, outage)
+    vmodf = VirtualMODF(VirtualPTDF(sys; network_reductions = reductions), sys)
+    @test haskey(PNM.get_added_arc_impedance_map(get_network_reduction_data(vmodf)), (4, 6))
+    ts = TopologySequence(vmodf, sys, [Set{PSY.Component}()])
+    net = get_post_contingency_network(ts, 1, IS.get_id(outage))
+    @test is_arc_out(vmodf, net, (4, 5))
+    @test !is_arc_out(vmodf, net, (4, 6))
+    @test !is_arc_out(vmodf, net, (6, 4))
 end
 
 # c_sys14 with a purely resistive line beside Trans4 (7-8), Trans4 the only other branch to

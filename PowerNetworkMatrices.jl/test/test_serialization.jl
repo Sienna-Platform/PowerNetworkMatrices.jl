@@ -1261,6 +1261,21 @@ const RTS_NR = PNM.get_network_reduction_data(RTS_VMODF)
         _test_modf_rows_equal(vmodf, restored, NetworkModification(vmodf, trf))
     end
 
+    @testset "VirtualMODF restored with a base-solve cache bound" begin
+        sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+        path = joinpath(mktempdir(), "bound.h5")
+        to_hdf5(VirtualMODF(sys), path)
+        @test PNM.get_max_base_solve_cache_bytes(from_hdf5(VirtualMODF, path)) ==
+              PNM.MAX_BASE_SOLVE_CACHE_BYTES
+        restored = from_hdf5(VirtualMODF, path; max_base_solve_cache_bytes = 4096)
+        @test PNM.get_max_base_solve_cache_bytes(restored) == 4096
+        @test_throws ArgumentError from_hdf5(
+            VirtualMODF,
+            path;
+            max_base_solve_cache_bytes = -1,
+        )
+    end
+
     @testset "ACTIVSg2000 large system" begin
         sys = PSB.build_system(PSB.MatpowerTestSystems, "matpower_ACTIVSg2000_sys")
         vptdf, restored, _ = _roundtrip_ptdf(sys; network_reductions = RTS_REDUCTIONS)

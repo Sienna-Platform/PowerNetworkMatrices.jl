@@ -21,6 +21,8 @@ struct TopologySequence{M <: VirtualMODF}
     arcs_out::Vector{Set{Tuple{Int, Int}}}
     islands::Vector{Vector{Vector{Int}}}
     reference_islands::Vector{Set{Int}}
+    contingency_components::Dict{Int, Vector{PSY.Component}}
+    contingency_lock::ReentrantLock
 end
 
 function TopologySequence(
@@ -69,6 +71,8 @@ function TopologySequence(
         arcs_out,
         islands,
         reference_islands,
+        Dict{Int, Vector{PSY.Component}}(),
+        ReentrantLock(),
     )
 end
 
@@ -182,6 +186,21 @@ function get_islands(ts::TopologySequence, t::Int)
 end
 
 """
+    get_islands(vmodf::VirtualMODF, net::PostContingencyNetwork)
+
+Electrical islands of the post-contingency network `net`: its topology with the
+contingency's components removed. Returns `(islands, reference_islands)` in the shape of
+`get_islands(ts, t)`: `islands` holds the bus numbers of each island over the retained buses
+of the reduced network, and `reference_islands` the positions in `islands` of the islands
+that contain a reference bus. The labels are the Woodbury kernel's, so a bus lies outside
+the reference islands exactly when the post-contingency rows give it no entries. Each call
+labels the network anew; callers that query a network repeatedly should keep the result,
+and treat it as read-only.
+"""
+get_islands(vmodf::VirtualMODF, net::PostContingencyNetwork) =
+    _label_islands(vmodf, net.post_contingency)
+
+"""
     is_arc_out(ts::TopologySequence, arc::Tuple{Int, Int}, t::Int) -> Bool
 
 Whether every member of `arc` is out of service at step `t`, so the arc has no entry
@@ -196,6 +215,19 @@ A query on the reverse of a stored arc resolves to the stored key. Throws an
 """
 is_arc_out(ts::TopologySequence, arc::Tuple{Int, Int}, t::Int) =
     _is_key_out(ts, first(_resolve_arc_entry(get_network_reduction_data(ts.vmodf), arc)), t)
+
+"""
+    is_arc_out(vmodf::VirtualMODF, net::PostContingencyNetwork, arc::Tuple{Int, Int}) -> Bool
+
+Whether every member of `arc` is out on the post-contingency network `net`, out on its
+topology or removed by the contingency. A query on the reverse of a stored arc, an added
+arc's included, resolves to the stored key. Throws an `ArgumentError` when no reduction map
+holds `arc` or its reverse. Each call resolves the network's out arcs anew.
+"""
+function is_arc_out(vmodf::VirtualMODF, net::PostContingencyNetwork, arc::Tuple{Int, Int})
+    key, _ = _resolve_arc_entry(get_network_reduction_data(vmodf), arc)
+    return key in _fully_out_arcs(vmodf, net.post_contingency)
+end
 
 # `key` is a stored key, as `_resolve_arc_entry` returns it.
 function _is_key_out(ts::TopologySequence, key::Tuple{Int, Int}, t::Int)
@@ -428,4 +460,105 @@ function get_topology_ptdf_rows(
 )
     mods = NetworkModification[_topology_modification(ts, k) for k in topologies]
     return get_post_modification_ptdf_rows(ts.vmodf, arc, mods)
+end
+
+# The components of `ctg_components` still in service on topology `k`.
+function _remaining_contingency_components(ts::TopologySequence, k::Int, ctg_components)
+    iszero(k) && return collect(PSY.Component, ctg_components)
+    already_out = Base.IdSet{PSY.Component}(ts.removed[k])
+    return PSY.Component[c for c in ctg_components if !(c in already_out)]
+end
+
+# The modification that takes the base network to topology `k` with `remaining`, the
+# contingency's components still in service on `k`, also out, both resolved together. Throws
+# when `remaining` is empty.
+function _post_contingency_modification(ts::TopologySequence, k::Int, remaining)
+    isempty(remaining) && throw(
+        ArgumentError(
+            "Every component of the contingency is already out on topology $k, so it has \
+            no post-contingency modification.",
+        ),
+    )
+    iszero(k) && return NetworkModification(ts.vmodf, ts.sys, remaining)
+    return NetworkModification(ts.vmodf, ts.sys, vcat(ts.removed[k], remaining))
+end
+
+"""
+    has_post_contingency_network(ts::TopologySequence, t::Int, contingency_id::Int) -> Bool
+
+Whether the `PSY.Outage` with IS id `contingency_id` has a post-contingency network at step
+`t`: some of its available associated components are still in service on the topology in
+effect at `t`. When every one of them is already out, the contingency changes nothing at
+`t` and [`get_post_contingency_network`](@ref) throws.
+"""
+function has_post_contingency_network(ts::TopologySequence, t::Int, contingency_id::Int)
+    k = get_topology_index(ts, t)
+    components = _contingency_components(ts, contingency_id)
+    return !isempty(_remaining_contingency_components(ts, k, components))
+end
+
+"""
+    get_post_contingency_network(ts::TopologySequence, t::Int, contingency_id::Int) -> PostContingencyNetwork
+
+The [`PostContingencyNetwork`](@ref) of the `PSY.Outage` with IS id
+`contingency_id` on the topology in effect at step `t`. The outage's available associated
+components are resolved through the sequence's system on the sequence's first query for
+the outage and reused for every later step, and those already out at `t` are dropped.
+Throws an `ArgumentError` when none remain, since the contingency then changes nothing; see
+[`has_post_contingency_network`](@ref).
+
+Steps on the same topology return equal networks, but each call builds K ∪ c anew through
+the system. Callers that need the networks of many steps loop over the distinct topologies,
+as [`get_topology_index`](@ref) numbers them, and reuse each network for every step on it.
+"""
+function get_post_contingency_network(ts::TopologySequence, t::Int, contingency_id::Int)
+    k = get_topology_index(ts, t)
+    components = _contingency_components(ts, contingency_id)
+    remaining = _remaining_contingency_components(ts, k, components)
+    isempty(remaining) && throw(
+        ArgumentError(
+            "The contingency $contingency_id has no post-contingency network at step \
+            $t: every component of it is already out. Check \
+            has_post_contingency_network first.",
+        ),
+    )
+    post = _post_contingency_modification(ts, k, remaining)
+    return PostContingencyNetwork(_topology_modification(ts, k), post, contingency_id)
+end
+
+function _contingency_components(ts::TopologySequence, contingency_id::Int)
+    return lock(ts.contingency_lock) do
+        get!(ts.contingency_components, contingency_id) do
+            closed_switches =
+                get_closed_switches(get_reductions(get_network_reduction_data(ts.vmodf)))
+            attribute = PSY.get_supplemental_attribute(ts.sys, contingency_id)
+            _outage_components(ts.sys, attribute, closed_switches)
+        end
+    end
+end
+
+_outage_components(sys::PSY.System, outage::PSY.Outage, closed_switches::Set{String}) =
+    PSY.Component[
+        c for c in PSY.get_associated_components(sys, outage) if
+        _in_network_candidate(c, closed_switches)
+    ]
+
+_outage_components(::PSY.System, attribute, ::Set{String}) = throw(
+    ArgumentError(
+        "Supplemental attribute $(IS.get_id(attribute)) is a $(typeof(attribute)), not a \
+        PSY.Outage.",
+    ),
+)
+
+"""
+    PostContingencyNetwork(vmodf::VirtualMODF, contingency_id::Int)
+
+The [`PostContingencyNetwork`](@ref) of the contingency registered in `vmodf` under
+`contingency_id`, on the base topology: `topology` is the empty modification, and
+`post_contingency` and `contingency_change` are the registered modification. Throws when no
+contingency is registered under `contingency_id`.
+"""
+function PostContingencyNetwork(vmodf::VirtualMODF, contingency_id::Int)
+    mod = @lock get_core(vmodf).solver_lock _resolve_modification(vmodf, contingency_id)
+    return PostContingencyNetwork(_BASE_NETWORK, mod, contingency_id)
 end

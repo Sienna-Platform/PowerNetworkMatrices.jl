@@ -179,14 +179,10 @@ Base.:(==)(a::NetworkModification, b::NetworkModification) =
 const _BASE_NETWORK = NetworkModification("base", ArcModification[])
 
 # The Woodbury kernel takes a `Vector`: a tuple of unknown length makes its calls dynamic.
-function _arc_modification_vector(mod::NetworkModification)
-    tup = mod.arc_modifications
-    mods = Vector{ArcModification}(undef, length(tup))
-    for i in eachindex(mods)
-        mods[i] = tup[i]
-    end
-    return mods
-end
+_arc_modification_vector(mod::NetworkModification) =
+    collect(ArcModification, mod.arc_modifications)
+_shunt_modification_vector(mod::NetworkModification) =
+    collect(ShuntModification, mod.shunt_modifications)
 
 """
     ContingencySpec

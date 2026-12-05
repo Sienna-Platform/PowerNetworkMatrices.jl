@@ -12,10 +12,14 @@ Internally the factorization and topology live in a private
 the contingency-specific caches. A single core can be shared with a
 `VirtualPTDF` / `VirtualLODF` so the factorization is computed once.
 
-Caching is two-tiered:
+Each contingency has two caches:
 - Woodbury factors (M KLU solves) are cached per contingency
 - PTDF rows (1 KLU solve each) are cached per (monitored_arc, contingency) via
   one RowCache per contingency
+
+A contingency on a topology other than the base network (a [`PostContingencyNetwork`](@ref))
+caches its contingency-stage factors and rows in their own caches; see
+[`get_post_contingency_ptdf_rows`](@ref).
 
 # Thread-safety
 
@@ -37,6 +41,12 @@ solves it wraps all run under a single mutex.
         One `RowCache` per modification.
 - `max_cache_size_bytes::Int`:
         Max cache size in bytes per contingency.
+- `contingency_stage::ContingencyStageCache`:
+        Contingency-stage factors and rows of post-contingency networks on topologies other
+        than the base network, and the base solves their factors share (see
+        [`ContingencyStageCache`](@ref)). Networks on the base topology use `woodbury_cache`
+        and `row_caches`, under their contingency change. The core's `solver_lock` guards it
+        with the other caches.
 """
 struct VirtualMODF{Ax <: NTuple{2, Vector}, L <: NTuple{2, Dict}, K} <:
        PowerNetworkMatrix{Float64}
@@ -45,6 +55,24 @@ struct VirtualMODF{Ax <: NTuple{2, Vector}, L <: NTuple{2, Dict}, K} <:
     woodbury_cache::Dict{NetworkModification, WoodburyFactors}
     row_caches::Dict{NetworkModification, RowCache{RowCacheValue}}
     max_cache_size_bytes::Int
+    contingency_stage::ContingencyStageCache
+end
+
+# A VirtualMODF on `core` with the given registrations and empty caches.
+function VirtualMODF(
+    core::VirtualFactorCore,
+    contingency_cache::Dict{Int, ContingencySpec},
+    max_cache_size_bytes::Int,
+    max_base_solve_cache_bytes::Int,
+)
+    return VirtualMODF(
+        core,
+        contingency_cache,
+        Dict{NetworkModification, WoodburyFactors}(),
+        Dict{NetworkModification, RowCache{RowCacheValue}}(),
+        max_cache_size_bytes,
+        ContingencyStageCache(max_base_solve_cache_bytes, length(get_bus_axis(core))),
+    )
 end
 
 # --- Field forwarding ---
@@ -75,6 +103,13 @@ get_core(M::VirtualMODF) = getfield(M, :core)
 get_woodbury_cache(M::VirtualMODF) = getfield(M, :woodbury_cache)
 get_row_caches(M::VirtualMODF) = getfield(M, :row_caches)
 get_max_cache_size_bytes(M::VirtualMODF) = getfield(M, :max_cache_size_bytes)
+get_contingency_stage_cache(M::VirtualMODF) = getfield(M, :contingency_stage)
+get_contingency_factor_cache(M::VirtualMODF) =
+    get_contingency_factor_cache(get_contingency_stage_cache(M))
+get_network_row_caches(M::VirtualMODF) =
+    get_network_row_caches(get_contingency_stage_cache(M))
+get_max_base_solve_cache_bytes(M::VirtualMODF) =
+    get_max_base_solve_cache_bytes(get_contingency_stage_cache(M))
 
 # Accessors forward to the core; VirtualPTDF and VirtualMODF share them.
 for f in (
@@ -167,6 +202,9 @@ auto-applied during `Ybus` construction.
         (the default) applies a relative per-row cutoff so requested columns stay
         sparse on large systems.
 - `max_cache_size::Int`: Max cache size in MiB per contingency (default: MAX_CACHE_SIZE_MiB)
+- `max_base_solve_cache_bytes::Int`: Bound in bytes on the base solves shared by
+        contingency-stage factors (default: MAX_BASE_SOLVE_CACHE_BYTES, 1 GiB). Zero
+        disables the cache; a negative bound throws an `ArgumentError`.
 - `network_reductions::Vector{NetworkReduction}`: Network reductions to apply
 - `irreducible_buses::IS.ComponentSelector`: Components whose buses the network reductions must
         keep (see [`get_irreducible_bus_numbers`](@ref)). Default: `IS.make_selector()`
@@ -179,6 +217,7 @@ function VirtualMODF(
     linear_solver::String = _default_linear_solver(),
     tol::Union{Float64, AutoTolerance} = DEFAULT_AUTO_TOLERANCE,
     max_cache_size::Int = MAX_CACHE_SIZE_MiB,
+    max_base_solve_cache_bytes::Int = MAX_BASE_SOLVE_CACHE_BYTES,
     network_reductions::Vector{NetworkReduction} = NetworkReduction[],
     irreducible_buses::IS.ComponentSelector = IS.make_selector(),
     automatically_register_outages::Bool = true,
@@ -232,6 +271,7 @@ function VirtualMODF(
         core,
         sys;
         max_cache_size = max_cache_size,
+        max_base_solve_cache_bytes = max_base_solve_cache_bytes,
         automatically_register_outages = automatically_register_outages,
     )
 end
@@ -247,14 +287,18 @@ and monitored buses the way `VirtualMODF(sys; ...)` does. Registration therefore
 each outage against the core's surviving arcs and errors when a reduction ate one. Reduce
 the core with those components in the `irreducible_buses` selector, or build from the system
 instead.
+
+`max_cache_size` (MiB per contingency) and `max_base_solve_cache_bytes` are as for
+`VirtualMODF(sys; ...)`.
 """
 function VirtualMODF(
     core::VirtualFactorCore,
     sys::PSY.System;
     max_cache_size::Int = MAX_CACHE_SIZE_MiB,
+    max_base_solve_cache_bytes::Int = MAX_BASE_SOLVE_CACHE_BYTES,
     automatically_register_outages::Bool = true,
 )
-    vmodf = VirtualMODF(core; max_cache_size = max_cache_size)
+    vmodf = VirtualMODF(core; max_cache_size, max_base_solve_cache_bytes)
 
     # Auto-register all outage attributes from the system
     automatically_register_outages && _register_all_outages!(vmodf, sys)
@@ -263,17 +307,20 @@ function VirtualMODF(
 end
 
 """
-    VirtualMODF(core::VirtualFactorCore; max_cache_size) -> VirtualMODF
+    VirtualMODF(core::VirtualFactorCore; max_cache_size, max_base_solve_cache_bytes) -> VirtualMODF
 
 Wrap `core` in a VirtualMODF with no registered contingencies and empty caches.
 """
-function VirtualMODF(core::VirtualFactorCore; max_cache_size::Int = MAX_CACHE_SIZE_MiB)
+function VirtualMODF(
+    core::VirtualFactorCore;
+    max_cache_size::Int = MAX_CACHE_SIZE_MiB,
+    max_base_solve_cache_bytes::Int = MAX_BASE_SOLVE_CACHE_BYTES,
+)
     return VirtualMODF(
         core,
         Dict{Int, ContingencySpec}(),
-        Dict{NetworkModification, WoodburyFactors}(),
-        Dict{NetworkModification, RowCache{RowCacheValue}}(),
         max_cache_size * MiB,
+        max_base_solve_cache_bytes,
     )
 end
 
@@ -391,14 +438,8 @@ Return cached Woodbury factors for a modification, computing them on a miss.
 Caller holds the core `solver_lock`; the inner `_compute_woodbury_factors`
 re-enters that same lock (it's a `ReentrantLock`).
 """
-function _get_woodbury_factors(vmodf::VirtualMODF, mod::NetworkModification)
-    # Use the do-block form, NOT `get!(dict, key, default)`: Julia evaluates
-    # function arguments eagerly, so the 3-arg form would run the M KLU solves
-    # on every call (cache hit included), defeating the cache.
-    return get!(get_woodbury_cache(vmodf), mod) do
-        _compute_woodbury_factors(vmodf, _arc_modification_vector(mod))
-    end
-end
+_get_woodbury_factors(vmodf::VirtualMODF, mod::NetworkModification) =
+    _factors_from_base!(get_woodbury_cache(vmodf), get_core(vmodf), mod)
 
 """
     _compute_modf_entry(vmodf, monitored_idx, mod) -> Vector{Float64}
@@ -413,28 +454,14 @@ function _compute_modf_entry(
     monitored_idx::Int,
     mod::NetworkModification,
 )::Vector{Float64}
-    plan = _modf_row_plan(vmodf, monitored_idx, mod)
-    return only(_rows_from_plans(get_core(vmodf), monitored_idx, (plan,)))
-end
-
-# Plan of monitored arc `m`'s row under `mod`, from the base network. The modification's
-# factors are cached even when this row is the zero row, since its other rows need them. The
-# base network needs no correction, so it has no factors.
-function _modf_row_plan(vmodf::VirtualMODF, m::Int, mod::NetworkModification)::_RowPlan
-    wf = mod == _BASE_NETWORK ? nothing : _get_woodbury_factors(vmodf, mod)
-    return _base_topology_row_plan(get_core(vmodf), m, _arc_modification_vector(mod), wf)
+    core = get_core(vmodf)
+    plan = _modification_row_plan(get_woodbury_cache(vmodf), core, monitored_idx, mod)
+    return only(_rows_from_plans(core, monitored_idx, (plan,)))
 end
 
 # Per-modification row cache: one n_bus-long row per monitored arc.
-function _new_modf_row_cache(vmodf::VirtualMODF)
-    n_arcs, n_bus = size(vmodf)
-    return RowCache(
-        get_max_cache_size_bytes(vmodf),
-        Set{Int}(),
-        n_bus * sizeof(Float64),
-        n_arcs,
-    )
-end
+_new_modf_row_cache(vmodf::VirtualMODF) =
+    _network_row_cache(get_core(vmodf), get_max_cache_size_bytes(vmodf))
 
 # --- getindex: by integer monitored index + NetworkModification ---
 
@@ -443,6 +470,8 @@ Get the post-modification PTDF row for monitored arc `monitored_idx` under `mod`
 Uses per-modification RowCache for LRU-eviction caching.
 An arc in an island that holds no base reference bus gets the all-zero row.
 
+For a contingency on a scheduled topology, see [`get_post_contingency_ptdf_rows`](@ref).
+
 $(TYPEDSIGNATURES)
 """
 function Base.getindex(vmodf::VirtualMODF, monitored_idx::Int, mod::NetworkModification)
@@ -450,13 +479,12 @@ function Base.getindex(vmodf::VirtualMODF, monitored_idx::Int, mod::NetworkModif
     row_caches = get_row_caches(vmodf)
     cutoff = get_cutoff(vmodf)
     return @lock core.solver_lock begin
-        rc = get!(() -> _new_modf_row_cache(vmodf), row_caches, mod)
-        if haskey(rc, monitored_idx)
-            return copy(rc[monitored_idx])
-        end
+        rc = get(row_caches, mod, _EMPTY_ROW_CACHE)
+        haskey(rc, monitored_idx) && return copy(rc[monitored_idx])
         row = _compute_modf_entry(vmodf, monitored_idx, mod)
         stored = apply_cutoff(cutoff, row)
-        rc[monitored_idx] = stored
+        # The row cache is created once the row exists, so a solve that throws leaves none.
+        get!(() -> _new_modf_row_cache(vmodf), row_caches, mod)[monitored_idx] = stored
         copy(stored)
     end
 end
@@ -476,6 +504,8 @@ end
 
 """
 Arc-tuple indexed version of getindex for VirtualMODF with NetworkModification.
+
+For a contingency on a scheduled topology, see [`get_post_contingency_ptdf_rows`](@ref).
 
 $(TYPEDSIGNATURES)
 """
@@ -501,42 +531,71 @@ modification's Woodbury factors are cached as for `getindex`.
 Rows are read from and written to the per-modification row caches exactly as
 `vmodf[monitored, mods[i]]` would, so mixing this function with `getindex` sees one cache
 state. A modification whose row is cached needs no correction; when every row is cached no
-solve runs. The core's `solver_lock` is held for the whole call. The caller owns the
-returned copies.
+solve runs. Row caches are created only once the rows exist, so a call that throws leaves
+none. The core's `solver_lock` is held for the whole call. The caller owns the returned
+copies.
 """
 function get_post_modification_ptdf_rows(
     vmodf::VirtualMODF,
     monitored::Union{Int, Tuple{Int, Int}},
     mods::AbstractVector{NetworkModification},
 )
+    # `contingency_id` only labels a network: hashing and equality ignore it.
+    networks =
+        PostContingencyNetwork[
+            PostContingencyNetwork(_BASE_NETWORK, mod, 0) for mod in mods
+        ]
+    return get_post_contingency_ptdf_rows(vmodf, monitored, networks)
+end
+
+# --- Post-contingency rows on scheduled topologies (staged Woodbury) ---
+
+"""
+    get_post_contingency_ptdf_rows(vmodf::VirtualMODF, monitored, networks::AbstractVector{PostContingencyNetwork}) -> Vector{Union{Vector{Float64}, SparseVector{Float64, Int}}}
+
+The PTDF rows of one monitored arc (an index or a bus pair) on each post-contingency network
+in `networks`, from a single solve of the arc's base column. Each row is the arc's row on the
+network K ∪ c, referenced to the reference buses, with `vmodf`'s cutoff applied.
+
+On a topology K other than the base network, the row is a second Woodbury update, the
+contingency stage K → K ∪ c, of the arc's row on K, with no further solve: the topology stage
+gives `B_K⁻¹ν` of the arc once per distinct topology, and each network corrects its own copy
+with its contingency-stage factors and scales by the arc's susceptance on K ∪ c. On the base
+topology the row equals `vmodf[monitored, network.contingency_change]` bit for bit.
+
+A monitored arc out of service on K ∪ c gives the zero row. When K's factors island the
+network and every arc the contingency changes lies outside the islands holding a reference
+bus, the row is the arc's row on K. When it changes arcs both inside and outside those
+islands, the rows are those of the contingency without its arcs outside them, which join
+only buses K cut off.
+
+Rows after a contingency on a scheduled topology come from this function. Querying
+`vmodf[monitored, mod]` with a hand-built `NetworkModification` for K ∪ c gives a correct
+row, but computes the full combined update from the base network and bypasses the reuse of
+K's factors that the second update provides.
+
+Rows are read from and written to the row caches, and contingency-stage factors are cached,
+per network: networks on the base topology share `vmodf`'s contingency caches, the others
+have their own. These rows and contingency-stage factors last until the next
+[`retain_modifications!`](@ref), which ends a build. The core's `solver_lock` is held for the
+whole call. The caller owns the returned copies.
+"""
+function get_post_contingency_ptdf_rows(
+    vmodf::VirtualMODF,
+    monitored::Union{Int, Tuple{Int, Int}},
+    networks::AbstractVector{PostContingencyNetwork},
+)
     core = get_core(vmodf)
     m = _resolve_monitored_index(vmodf, monitored)
-    row_caches = get_row_caches(vmodf)
-    cutoff = get_cutoff(vmodf)
-    return @lock core.solver_lock begin
-        stored = Dict{NetworkModification, RowCacheValue}()
-        pending = NetworkModification[]
-        seen = Set{NetworkModification}()
-        for mod in mods
-            mod in seen && continue
-            push!(seen, mod)
-            rc = get!(() -> _new_modf_row_cache(vmodf), row_caches, mod)
-            if haskey(rc, m)
-                stored[mod] = rc[m]
-            else
-                push!(pending, mod)
-            end
-        end
-        if !isempty(pending)
-            plans = [_modf_row_plan(vmodf, m, mod) for mod in pending]
-            for (mod, row) in zip(pending, _rows_from_plans(core, m, plans))
-                value = apply_cutoff(cutoff, row)
-                row_caches[mod][m] = value
-                stored[mod] = value
-            end
-        end
-        RowCacheValue[copy(stored[mod]) for mod in mods]
-    end
+    return @lock core.solver_lock _post_contingency_ptdf_rows!(
+        get_contingency_stage_cache(vmodf),
+        core,
+        get_woodbury_cache(vmodf),
+        get_row_caches(vmodf),
+        get_max_cache_size_bytes(vmodf),
+        m,
+        networks,
+    )
 end
 
 """
@@ -552,34 +611,36 @@ function get_ptdf_row(vmodf::VirtualMODF, arc::Tuple{Int, Int})
     return vmodf[_monitored_arc_index(vmodf, arc), _BASE_NETWORK]
 end
 
-# --- getindex: by ContingencySpec (delegates to NetworkModification) ---
+# --- getindex: by ContingencySpec or PSY.Outage (the contingency on the base network) ---
 
 """
-Get the post-contingency PTDF row for monitored arc under a ContingencySpec.
+Get the post-contingency PTDF row for monitored arc `monitored` (an index or a bus pair) under
+a `ContingencySpec`: `vmodf[monitored, contingency.modification]`, which is also the row on
+its [`PostContingencyNetwork`](@ref) on the base topology.
 
 $(TYPEDSIGNATURES)
 """
-function Base.getindex(vmodf::VirtualMODF, monitored_idx::Int, contingency::ContingencySpec)
-    return vmodf[monitored_idx, contingency.modification]
-end
-
 function Base.getindex(
     vmodf::VirtualMODF,
-    monitored::Tuple{Int, Int},
+    monitored::Union{Int, Tuple{Int, Int}},
     contingency::ContingencySpec,
 )
     return vmodf[monitored, contingency.modification]
 end
 
-# --- getindex: by PSY.Outage (id lookup → ContingencySpec → NetworkModification) ---
-
 """
-Get the post-contingency PTDF row for monitored arc `monitored` when outage `outage` trips.
+Get the post-contingency PTDF row for monitored arc `monitored` (an index or a bus pair) when
+outage `outage` trips: `vmodf[monitored, mod]` for the outage's registered modification
+`mod`, which is also the row on its [`PostContingencyNetwork`](@ref) on the base topology.
 The outage must have been registered at VirtualMODF construction time.
 
 $(TYPEDSIGNATURES)
 """
-function Base.getindex(vmodf::VirtualMODF, monitored::Int, outage::PSY.Outage)
+function Base.getindex(
+    vmodf::VirtualMODF,
+    monitored::Union{Int, Tuple{Int, Int}},
+    outage::PSY.Outage,
+)
     # Pair with the locked `empty!` in `clear_all_caches!`; without it, a
     # concurrent clear could rehash the contingency cache mid-lookup.
     mod = @lock get_core(vmodf).solver_lock _resolve_modification(vmodf, outage)
@@ -587,46 +648,71 @@ function Base.getindex(vmodf::VirtualMODF, monitored::Int, outage::PSY.Outage)
 end
 
 """
-Arc-tuple indexed version of getindex by PSY.Outage.
-
-$(TYPEDSIGNATURES)
-"""
-function Base.getindex(vmodf::VirtualMODF, monitored::Tuple{Int, Int}, outage::PSY.Outage)
-    m_idx = _monitored_arc_index(vmodf, monitored)
-    return vmodf[m_idx, outage]
-end
-
-"""
     clear_caches!(vmodf::VirtualMODF)
 
-Clear Woodbury and row caches. Does NOT clear the contingency registration
-cache — registered outages remain valid and can be queried again.
+Clear the Woodbury, row and base-solve caches, those of post-contingency networks on
+scheduled topologies included, and zero the base-solve cache's hit and miss counts. Does
+NOT clear the contingency registration cache — registered outages remain valid and can be
+queried again.
 """
 function clear_caches!(vmodf::VirtualMODF)
     core = get_core(vmodf)
-    @lock core.solver_lock begin
-        empty!(get_woodbury_cache(vmodf))
-        empty!(get_row_caches(vmodf))
-    end
+    @lock core.solver_lock _empty_factor_and_row_caches!(vmodf)
     return
+end
+
+function _empty_factor_and_row_caches!(vmodf::VirtualMODF)
+    empty!(get_woodbury_cache(vmodf))
+    empty!(get_row_caches(vmodf))
+    clear_caches!(get_contingency_stage_cache(vmodf))
+    return
+end
+
+"""
+    cache_statistics(vmodf::VirtualMODF) -> NamedTuple
+
+Entries and bytes of each cache of `vmodf`:
+- `base_solves = (; entries, bytes, hits, misses)`: the base solves shared by
+  contingency-stage factors, with the lookups served from the cache and solved since the last
+  [`clear_caches!`](@ref);
+- `base_factors = (; entries, bytes)`: Woodbury factors on the base network, of topologies
+  and of contingencies on the base topology;
+- `contingency_factors = (; entries, bytes)`: contingency-stage factors of post-contingency
+  networks on other topologies;
+- `rows = (; entries, bytes)`: cached PTDF rows of every network.
+
+Bytes count the arrays held, not container overhead. The core's `solver_lock` is held for
+the call.
+"""
+function cache_statistics(vmodf::VirtualMODF)
+    core = get_core(vmodf)
+    return @lock core.solver_lock cache_statistics(
+        get_contingency_stage_cache(vmodf),
+        get_woodbury_cache(vmodf),
+        get_row_caches(vmodf),
+    )
 end
 
 """
     retain_modifications!(vmodf::VirtualMODF, keep)
 
-End a build: evict the cached rows, and the Woodbury factors of every modification not
-named in `keep`.
+End a build: evict the cached rows and contingency-stage factors, and the Woodbury factors
+of every modification not named in `keep`.
 
 Kept are the Woodbury factors of the base network and of every modification in `keep`,
-matched by value, so a modification rebuilt from the same components is retained. The
-base-network rows are also kept.
+matched by value, so a modification rebuilt from the same components is retained. `keep` may
+also hold [`PostContingencyNetwork`](@ref)s. A retained network keeps its topology's factors,
+so the topology need not be named. On the base topology it keeps the factors of its
+registered contingency, the network's contingency change. The base-network rows and the
+base-solve cache, with its hit and miss counts, are also kept.
 
-Every other row cache is emptied, those of retained modifications included. Rows therefore
-live for one build, while the factors of the modifications still in use serve the next one.
-The set of modifications is not bounded by `vmodf`, so a caller that queries new
-modifications over its life, such as a topology sequence rebuilt for each simulation
-window, calls this once per build. The registrations are kept, so an evicted contingency is
-recomputed on its next query.
+Every other row cache is emptied, those of retained modifications and networks included, and
+so is the contingency-stage factor cache. Rows and contingency-stage factors therefore live
+for one build, while the factors of the topologies and contingencies still in use, and the
+base solves, serve the next one. The set of modifications is not bounded by `vmodf`, so a
+caller that queries new modifications over its life, such as a topology sequence rebuilt
+for each simulation window, calls this once per build. The registrations are kept, so an
+evicted contingency is recomputed on its next query.
 """
 function retain_modifications!(vmodf::VirtualMODF, keep)
     core = get_core(vmodf)
@@ -637,12 +723,18 @@ function retain_modifications!(vmodf::VirtualMODF, keep)
         end
         filter!(entry -> first(entry) in retained, get_woodbury_cache(vmodf))
         filter!(entry -> first(entry) == _BASE_NETWORK, get_row_caches(vmodf))
+        _empty_network_entries!(get_contingency_stage_cache(vmodf))
     end
     return
 end
 
 _retain!(retained::Set{NetworkModification}, mod::NetworkModification) =
     push!(retained, mod)
+
+function _retain!(retained::Set{NetworkModification}, net::PostContingencyNetwork)
+    _on_base_topology(net) && return push!(retained, net.contingency_change)
+    return push!(retained, net.topology)
+end
 
 """
     clear_all_caches!(vmodf::VirtualMODF)
@@ -656,8 +748,7 @@ function clear_all_caches!(vmodf::VirtualMODF)
     core = get_core(vmodf)
     @lock core.solver_lock begin
         empty!(get_registered_contingencies(vmodf))
-        empty!(get_woodbury_cache(vmodf))
-        empty!(get_row_caches(vmodf))
+        _empty_factor_and_row_caches!(vmodf)
     end
     return
 end
