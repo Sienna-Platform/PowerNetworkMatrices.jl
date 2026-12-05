@@ -548,8 +548,7 @@ Empty the tier-2 factor, row and column caches and zero the column cache's hit a
 counts. The caller holds the core's `solver_lock`.
 """
 function clear_caches!(cache::Tier2Cache)
-    empty!(get_tier2_factor_cache(cache))
-    empty!(get_tier2_row_caches(cache))
+    _empty_network_entries!(cache)
     empty!(get_column_cache(cache))
     empty!(get_column_last_use(cache))
     get_column_clock(cache)[] = 0
@@ -558,16 +557,10 @@ function clear_caches!(cache::Tier2Cache)
     return
 end
 
-"""
-    retain_modifications!(cache::Tier2Cache, in_use)
-
-End a build: evict every tier-2 factor and row, those of the networks in `in_use` included,
-and keep the column cache with its hit and miss counts. Tier-2 factors and rows therefore
-live for one build, while the base solves serve the next one. The factors of the topologies
-in use live in the caller's tier-1 cache, which the caller retains. The caller holds the
-core's `solver_lock`.
-"""
-function retain_modifications!(cache::Tier2Cache, _)
+# Empty the tier-2 factors and rows of every network and keep the column cache with its hit
+# and miss counts, so a build's tier-2 entries end with it while the base solves serve the
+# next build. The caller holds the core's `solver_lock`.
+function _empty_network_entries!(cache::Tier2Cache)
     empty!(get_tier2_factor_cache(cache))
     empty!(get_tier2_row_caches(cache))
     return

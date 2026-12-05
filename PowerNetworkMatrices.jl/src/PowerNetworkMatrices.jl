@@ -325,9 +325,9 @@ import PowerMatricesCore:
     _has_cached_row,
     _network_row_cache,
     _post_contingency_ptdf_rows!,
+    _empty_network_entries!,
     cache_statistics,
-    clear_caches!,
-    retain_modifications!
+    clear_caches!
 
 const KLUWrapper = PMC.KLUWrapper
 const AccelerateWrapper = PMC.AccelerateWrapper

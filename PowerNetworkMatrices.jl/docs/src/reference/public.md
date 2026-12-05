@@ -23,7 +23,6 @@ Filter = t -> t in (
     PowerMatricesCore.get_tier2_modification,
     PowerMatricesCore.cache_statistics,
     PowerMatricesCore.clear_caches!,
-    PowerMatricesCore.retain_modifications!,
     PowerMatricesCore.BranchOutageTable,
     PowerMatricesCore.get_outage_rows,
     PowerMatricesCore.get_outage_ids,

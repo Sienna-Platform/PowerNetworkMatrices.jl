@@ -727,7 +727,7 @@ function retain_modifications!(vmodf::VirtualMODF, keep)
         end
         filter!(entry -> first(entry) in retained, get_woodbury_cache(vmodf))
         filter!(entry -> first(entry) == _BASE_NETWORK, get_row_caches(vmodf))
-        retain_modifications!(get_tier2_cache(vmodf), keep)
+        _empty_network_entries!(get_tier2_cache(vmodf))
     end
     return
 end

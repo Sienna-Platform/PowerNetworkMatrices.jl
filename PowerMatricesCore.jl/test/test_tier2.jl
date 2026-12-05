@@ -198,7 +198,7 @@ end
     @test isempty(PMC.get_column_cache(tiny))
 end
 
-@testset "retaining keeps the columns and drops tier-2 entries; clearing empties all" begin
+@testset "emptying network entries keeps the columns; clearing empties all" begin
     core = _five_bus_core()
     caches = _five_bus_caches(core)
     cache, woodbury, row_caches = caches
@@ -213,7 +213,7 @@ end
     @test stats.columns.entries > 0
     @test stats.columns.misses == stats.columns.entries
     columns = stats.columns
-    PMC.retain_modifications!(cache, nets)
+    PMC._empty_network_entries!(cache)
     @test isempty(PMC.get_tier2_factor_cache(cache))
     @test isempty(PMC.get_tier2_row_caches(cache))
     @test PMC.cache_statistics(cache, woodbury, row_caches).columns == columns
