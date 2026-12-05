@@ -531,18 +531,10 @@ function _contingency_components(ts::TopologySequence, contingency_id::Int)
         get!(ts.contingency_components, contingency_id) do
             closed_switches =
                 get_closed_switches(get_reductions(get_network_reduction_data(ts.vmodf)))
-            _available_contingency_components(ts.sys, contingency_id, closed_switches)
+            attribute = PSY.get_supplemental_attribute(ts.sys, contingency_id)
+            _outage_components(ts.sys, attribute, closed_switches)
         end
     end
-end
-
-function _available_contingency_components(
-    sys::PSY.System,
-    contingency_id::Int,
-    closed_switches::Set{String},
-)
-    attribute = PSY.get_supplemental_attribute(sys, contingency_id)
-    return _outage_components(sys, attribute, closed_switches)
 end
 
 _outage_components(sys::PSY.System, outage::PSY.Outage, closed_switches::Set{String}) =

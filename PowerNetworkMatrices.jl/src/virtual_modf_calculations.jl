@@ -450,13 +450,10 @@ function _compute_modf_entry(
     monitored_idx::Int,
     mod::NetworkModification,
 )::Vector{Float64}
-    plan = _modf_row_plan(vmodf, monitored_idx, mod)
-    return only(_rows_from_plans(get_core(vmodf), monitored_idx, (plan,)))
+    core = get_core(vmodf)
+    plan = _modification_row_plan(get_woodbury_cache(vmodf), core, monitored_idx, mod)
+    return only(_rows_from_plans(core, monitored_idx, (plan,)))
 end
-
-# Plan of monitored arc `m`'s row under `mod`, from the base network.
-_modf_row_plan(vmodf::VirtualMODF, m::Int, mod::NetworkModification)::_RowPlan =
-    _modification_row_plan(get_woodbury_cache(vmodf), get_core(vmodf), m, mod)
 
 # Per-modification row cache: one n_bus-long row per monitored arc.
 _new_modf_row_cache(vmodf::VirtualMODF) =

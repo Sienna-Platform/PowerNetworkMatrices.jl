@@ -232,30 +232,35 @@ function _post_contingency_row_cache!(
 end
 
 """
-    _arcs_outside_reference_islands(core, topology_wf, net) -> Set{Int}
+    _arcs_outside_reference_islands(core, topology_wf, net) -> Tuple{Set{Int}, Int}
 
 On a topology K whose factors island the network, the arcs whose susceptance the contingency
-changes that lie outside the islands of K holding a reference bus. Such an arc joins only
-buses K cut off: taking it out changes no row of an arc inside those islands, and rows of
-arcs outside them are zero. Arcs with no susceptance change never enter the Woodbury update.
-Arcs are placed by their ends, so an arc with no susceptance, whose BA column is empty, is
-placed by the incidence matrix.
+changes that lie outside the islands of K holding a reference bus, and the number of arcs
+whose susceptance it changes. An arc outside those islands joins only buses K cut off: taking
+it out changes no row of an arc inside those islands, and rows of arcs outside them are zero.
+Arcs with no susceptance change never enter the Woodbury update. Arcs are placed by their
+ends, so an arc with no susceptance, whose BA column is empty, is placed by the incidence
+matrix.
 """
 function _arcs_outside_reference_islands(
     core::FactorCore,
     topology_wf::WoodburyFactors,
     net::PostContingencyNetwork,
-)::Set{Int}
+)::Tuple{Set{Int}, Int}
     outside = Set{Int}()
+    n_changed = 0
     labels = topology_wf.bus_island_labels
-    isempty(labels) && return outside
     reference = topology_wf.reference_labels
     for mod in net.tier2.arc_modifications
         iszero(mod.delta_b) && continue
+        n_changed += 1
+        # K's factors carry no island labels when every bus is in an island holding a
+        # reference bus.
+        isempty(labels) && continue
         e = mod.arc_index
         any(b -> labels[b] in reference, _arc_ends(core, e)) || push!(outside, e)
     end
-    return outside
+    return outside, n_changed
 end
 
 # `net` with each arc in `arcs` as K leaves it: the post-contingency modification takes K's
@@ -281,30 +286,19 @@ function _without_arcs(net::PostContingencyNetwork, arcs::Set{Int})
     return PostContingencyNetwork(net.topology, narrowed, net.contingency_id)
 end
 
-# Plan of monitored arc `m`'s row on K, which is its row on `net` when the contingency
-# changes no arc, or only arcs outside the islands of K holding a reference bus.
-function _topology_row_plan(
-    arc_sus::Vector{Float64},
-    m::Int,
-    net::PostContingencyNetwork,
-    topology_wf::WoodburyFactors,
-)::_RowPlan
-    b_topology =
-        _post_modification_susceptance(arc_sus, m, _arc_modification_vector(net.topology))
-    return _RowPlan(_CORRECTED_ROW, topology_wf, b_topology)
-end
-
-# Plan of monitored arc `m`'s row on `net` when the contingency changes no arc of K's islands
-# holding a reference bus: zero for an arc outside those islands, else K's row.
+# Plan of monitored arc `m`'s row on a network when the contingency changes no arc of the
+# islands of its topology K holding a reference bus: zero for an arc outside those islands,
+# else K's row. `topology` takes the base network to K, whose factors are `topology_wf`.
 function _unchanged_topology_row_plan(
     core::FactorCore,
     arc_sus::Vector{Float64},
     m::Int,
-    net::PostContingencyNetwork,
+    topology::NetworkModification,
     topology_wf::WoodburyFactors,
 )::_RowPlan
     _outside_reference_islands(core, topology_wf, m) && return _RowPlan(_ZERO_ROW)
-    return _topology_row_plan(arc_sus, m, net, topology_wf)
+    b_topology = _post_modification_susceptance(arc_sus, m, _arc_modification_vector(topology))
+    return _RowPlan(_CORRECTED_ROW, topology_wf, b_topology)
 end
 
 """
@@ -334,15 +328,19 @@ function _post_contingency_row_plan(
         _tier1_factors!(woodbury_cache, core, net.topology)
     end
     isempty(net.tier2.arc_modifications) &&
-        return _unchanged_topology_row_plan(core, arc_sus, m, net, topology_wf)
+        return _unchanged_topology_row_plan(core, arc_sus, m, net.topology, topology_wf)
     live = net
     narrowed = false
     if topology_wf.is_islanding
-        outside = _arcs_outside_reference_islands(core, topology_wf, net)
+        outside, n_changed = _arcs_outside_reference_islands(core, topology_wf, net)
         if !isempty(outside)
-            n_changed = count(mod -> !iszero(mod.delta_b), net.tier2.arc_modifications)
-            length(outside) == n_changed &&
-                return _unchanged_topology_row_plan(core, arc_sus, m, net, topology_wf)
+            length(outside) == n_changed && return _unchanged_topology_row_plan(
+                core,
+                arc_sus,
+                m,
+                net.topology,
+                topology_wf,
+            )
             live = _without_arcs(net, outside)
             narrowed = true
         end
