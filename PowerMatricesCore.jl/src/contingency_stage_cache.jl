@@ -317,6 +317,27 @@ function _unchanged_topology_row_plan(
     return _RowPlan(_CORRECTED_ROW, topology_wf, b_topology)
 end
 
+# The contingency-stage factors of `net` on its topology K, whose factors are `topology_wf`,
+# from `cache` or built from the cached base solves and cached on a miss. The caller holds
+# `core.solver_lock`.
+function _cached_contingency_stage_factors!(
+    cache::ContingencyStageCache,
+    core::FactorCore,
+    topology_wf::WoodburyFactors,
+    net::PostContingencyNetwork,
+)::WoodburyFactors
+    return get!(get_contingency_factor_cache(cache), net) do
+        _contingency_stage_factors(
+            (p, q) -> _cached_base_solve!(cache, core, p, q),
+            core,
+            topology_wf,
+            net.topology,
+            net.contingency_change,
+            net.post_contingency,
+        )
+    end
+end
+
 """
     _post_contingency_row_plan(cache, core, woodbury_cache, m, net, topology_factors) -> _RowPlan
 
@@ -365,16 +386,7 @@ function _post_contingency_row_plan(
     # The contingency-stage factors come before the zero row of an arc K cuts off: building
     # them throws when the contingency reconnects a bus K cuts off, so every row of an
     # in-service arc throws.
-    contingency_wf = get!(get_contingency_factor_cache(cache), live) do
-        _contingency_stage_factors(
-            (p, q) -> _cached_base_solve!(cache, core, p, q),
-            core,
-            topology_wf,
-            live.topology,
-            live.contingency_change,
-            live.post_contingency,
-        )
-    end
+    contingency_wf = _cached_contingency_stage_factors!(cache, core, topology_wf, live)
     # The narrowed network keeps every outage of K, so the buses K cut off stay cut off.
     if narrowed && !contingency_wf.is_islanding
         error(
