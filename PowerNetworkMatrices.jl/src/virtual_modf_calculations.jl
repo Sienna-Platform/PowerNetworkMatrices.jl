@@ -84,8 +84,7 @@ function Base.getproperty(vmodf::VirtualMODF, name::Symbol)
        name === :contingency_cache ||
        name === :woodbury_cache ||
        name === :row_caches ||
-       name === :max_cache_size_bytes ||
-       name === :tier2
+       name === :max_cache_size_bytes
         return getfield(vmodf, name)
     end
     name === :PTDF_A_diag && return get_PTDF_A_diag(get_core(vmodf))
