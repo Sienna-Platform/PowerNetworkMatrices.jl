@@ -283,19 +283,20 @@ end
 # entry for the arc, or none, and the tier-2 modification is derived again from it.
 function _without_arcs(net::PostContingencyNetwork, arcs::Set{Int})
     post = net.post_contingency
-    at_k = Dict(m.arc_index => m for m in net.topology.arc_modifications)
+    topology_mods = _arc_modification_vector(net.topology)
     arc_mods = ArcModification[]
     for m in post.arc_modifications
         if !(m.arc_index in arcs)
             push!(arc_mods, m)
-        elseif haskey(at_k, m.arc_index)
-            push!(arc_mods, at_k[m.arc_index])
+            continue
         end
+        at_k = _arc_modification_at(topology_mods, m.arc_index)
+        isnothing(at_k) || push!(arc_mods, at_k)
     end
     narrowed = NetworkModification(
         post.label,
         arc_mods,
-        ShuntModification[post.shunt_modifications...],
+        _shunt_modification_vector(post),
         post.is_islanding,
     )
     return PostContingencyNetwork(net.topology, narrowed, net.contingency_id)
