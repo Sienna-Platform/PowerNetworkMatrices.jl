@@ -465,11 +465,7 @@ Get the post-modification PTDF row for monitored arc `monitored_idx` under `mod`
 Uses per-modification RowCache for LRU-eviction caching.
 An arc in an island that holds no base reference bus gets the all-zero row.
 
-Rows after a contingency on a scheduled topology K come from
-[`get_post_contingency_ptdf_rows`](@ref), on the networks of
-[`get_post_contingency_network`](@ref). Indexing with a hand-built `NetworkModification` for
-K ∪ c gives a correct row, but computes the full combined update from the base network and
-bypasses the reuse of K's factors.
+For a contingency on a scheduled topology, see [`get_post_contingency_ptdf_rows`](@ref).
 
 $(TYPEDSIGNATURES)
 """
@@ -504,11 +500,7 @@ end
 """
 Arc-tuple indexed version of getindex for VirtualMODF with NetworkModification.
 
-Rows after a contingency on a scheduled topology K come from
-[`get_post_contingency_ptdf_rows`](@ref), on the networks of
-[`get_post_contingency_network`](@ref). Indexing with a hand-built `NetworkModification` for
-K ∪ c gives a correct row, but computes the full combined update from the base network and
-bypasses the reuse of K's factors.
+For a contingency on a scheduled topology, see [`get_post_contingency_ptdf_rows`](@ref).
 
 $(TYPEDSIGNATURES)
 """
