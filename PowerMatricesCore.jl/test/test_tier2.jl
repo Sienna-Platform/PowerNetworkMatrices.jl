@@ -193,7 +193,6 @@ end
     @test stats.columns == (; entries = 2, bytes = 2 * n_bus * sizeof(Float64), hits = 1,
         misses = 3)
     tiny = PMC.Tier2Cache(n_bus * sizeof(Float64) - 1, n_bus)
-    @test iszero(PMC.get_max_columns(tiny))
     @lock core.solver_lock PMC._cached_column!(tiny, core, 2, 3)
     @test isempty(PMC.get_column_cache(tiny))
 end
@@ -227,5 +226,5 @@ end
           (; entries = 0, bytes = 0, hits = 0, misses = 0)
     @test isempty(PMC.get_tier2_factor_cache(cache))
     @test isempty(PMC.get_column_last_use(cache))
-    @test PMC.get_column_clock(cache)[] == 0
+    @test iszero(cache.column_clock)
 end
