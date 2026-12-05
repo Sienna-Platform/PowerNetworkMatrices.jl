@@ -523,18 +523,7 @@ function get_post_contingency_network(ts::TopologySequence, t::Int, contingency_
         ),
     )
     post = _post_contingency_modification(ts, k, remaining)
-    # A modification keeps entries that change nothing, which deriving a tier-2 modification
-    # drops; taking `post` unchanged on a topology equal to the base network, such as one
-    # that removes only generators, keeps the network equal to the registered contingency's.
-    topology = _topology_modification(ts, k)
-    topology == _BASE_NETWORK && return _base_topology_network(post, contingency_id)
-    return PostContingencyNetwork(
-        _Tier2Derived(),
-        topology,
-        post,
-        _tier2_modification(post, topology),
-        contingency_id,
-    )
+    return PostContingencyNetwork(_topology_modification(ts, k), post, contingency_id)
 end
 
 function _contingency_components(ts::TopologySequence, contingency_id::Int)
@@ -579,5 +568,5 @@ is registered under `contingency_id`.
 """
 function PostContingencyNetwork(vmodf::VirtualMODF, contingency_id::Int)
     mod = @lock get_core(vmodf).solver_lock _resolve_modification(vmodf, contingency_id)
-    return _base_topology_network(mod, contingency_id)
+    return PostContingencyNetwork(_BASE_NETWORK, mod, contingency_id)
 end

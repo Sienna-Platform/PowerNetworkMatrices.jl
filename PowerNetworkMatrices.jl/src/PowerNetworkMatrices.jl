@@ -313,7 +313,6 @@ import PowerMatricesCore:
     arc_flows!,
     WoodburyFlowScratch,
     PostContingencyNetwork,
-    _Tier2Derived,
     _on_base_topology,
     _tier2_modification,
     Tier2Cache,

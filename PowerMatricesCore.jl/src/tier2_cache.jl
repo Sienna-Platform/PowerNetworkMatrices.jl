@@ -298,13 +298,7 @@ function _without_arcs(net::PostContingencyNetwork, arcs::Set{Int})
         ShuntModification[post.shunt_modifications...],
         post.is_islanding,
     )
-    return PostContingencyNetwork(
-        _Tier2Derived(),
-        net.topology,
-        narrowed,
-        _tier2_modification(narrowed, net.topology),
-        net.contingency_id,
-    )
+    return PostContingencyNetwork(net.topology, narrowed, net.contingency_id)
 end
 
 # Plan of monitored arc `m`'s row on K, which is its row on `net` when the contingency

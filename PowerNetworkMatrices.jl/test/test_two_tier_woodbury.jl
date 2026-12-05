@@ -132,13 +132,8 @@ end
     line7 = _two_tier_line(sys, "Line7")
     ts = TopologySequence(vmodf, sys, [Set{PSY.Component}([line7])])
     network = get_post_contingency_network(ts, 1, ids["Line3"])
-    relabeled = PostContingencyNetwork(
-        PNM._Tier2Derived(),
-        network.topology,
-        network.post_contingency,
-        network.tier2,
-        ids["Line1"],
-    )
+    relabeled =
+        PostContingencyNetwork(network.topology, network.post_contingency, ids["Line1"])
     @test relabeled == network
     @test hash(relabeled) == hash(network)
     @test fieldtype(PostContingencyNetwork, :key_hash) === UInt
@@ -835,12 +830,17 @@ end
         registered = get_registered_contingencies(VirtualMODF(core, sys))
         arcs = PNM.get_arc_axis(vptdf)
         networks = Pair{String, PostContingencyNetwork}[
-            join(names, ", ") => PNM._base_topology_network(
+            join(names, ", ") => PostContingencyNetwork(
+                PNM._BASE_NETWORK,
                 registered[ids[names]].modification,
                 ids[names],
             ) for names in contingencies
         ]
-        push!(networks, "base network" => PNM._base_topology_network(PNM._BASE_NETWORK))
+        push!(
+            networks,
+            "base network" =>
+                PostContingencyNetwork(PNM._BASE_NETWORK, PNM._BASE_NETWORK, 0),
+        )
         # The arithmetic of a correction with no Woodbury columns: the base solve divided and
         # multiplied by the arc susceptance; the zero row for an arc with no susceptance.
         lookup = PNM.get_arc_lookup(vptdf)

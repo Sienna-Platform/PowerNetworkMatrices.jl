@@ -9,17 +9,11 @@ function _five_bus_topology(k)
     return _five_bus_modification("K", k)
 end
 
-# The network after `c` on the topology that opens `k`, with its tier-2 modification derived.
+# The network after `c` on the topology that opens `k`.
 function _five_bus_network(k, c, id = 1)
     topology = _five_bus_topology(k)
     post = _five_bus_modification("K ∪ c", union(k, c))
-    return PMC.PostContingencyNetwork(
-        PMC._Tier2Derived(),
-        topology,
-        post,
-        PMC._tier2_modification(post, topology),
-        id,
-    )
+    return PMC.PostContingencyNetwork(topology, post, id)
 end
 
 # Buses connected to reference bus 1 once the arcs `out` open.
@@ -119,9 +113,16 @@ end
     @test !PMC._on_base_topology(net)
     base = _five_bus_network(Int[], [1])
     @test PMC._on_base_topology(base)
-    @test base.tier2 == base.post_contingency
+    @test base.tier2 === base.post_contingency
+    # A topology equal to the base network under another label is stored as the base network.
+    unlabeled = PMC.NetworkModification("generators out", PMC.ArcModification[])
+    relabeled_base = PMC.PostContingencyNetwork(unlabeled, base.post_contingency, 2)
+    @test PMC._on_base_topology(relabeled_base)
+    @test relabeled_base.topology === PMC._BASE_NETWORK
+    @test relabeled_base == base
+    @test hash(relabeled_base) == hash(base)
     @test_throws MethodError PMC.PostContingencyNetwork(
-        net.topology, net.post_contingency, net.tier2, 1)
+        net.topology, net.post_contingency, net.tier2, 1, net.key_hash)
 end
 
 # (arcs out on K, contingency arcs)

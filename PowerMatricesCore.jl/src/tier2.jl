@@ -1,14 +1,14 @@
-# Construction token: only callers that derive `tier2` as `post_contingency` − `topology`
-# pass it, so a network never pairs a topology with a mismatched tier-2 modification.
-struct _Tier2Derived end
-
 """
-    PostContingencyNetwork
+    PostContingencyNetwork(topology::NetworkModification, post_contingency::NetworkModification, contingency_id::Int)
 
 The network after a contingency on a scheduled topology K, keyed by K and the tier-2
 modification Δ that takes K to K ∪ c. `hash` and `==` compare `topology` and `tier2` only,
 so steps that share a topology share one network, and a network on the base topology equals
 the registered contingency's.
+
+The constructor derives Δ from the other two modifications with `_tier2_modification`. On a
+topology equal to the base network, Δ is `post_contingency` itself and `topology` is stored as
+the base network.
 
 # Fields
 - `topology::NetworkModification`: The modification that takes the base network to K; the
@@ -17,12 +17,12 @@ the registered contingency's.
   K ∪ c, with the components out at K and the contingency's remaining components resolved
   together.
 - `tier2::NetworkModification`: Δ = `post_contingency` − `topology`, arc by arc and bus by
-  bus, with entries that are zero in every field dropped.
+  bus, with entries that are zero in every field dropped; `post_contingency` on the base
+  topology.
 - `contingency_id::Int`: IS id of the contingency's outage.
 - `key_hash::UInt`: `hash((topology, tier2))`, computed at construction.
-
-Networks are built with the token `_Tier2Derived()` by callers that derive `tier2` from the
-other two modifications with `_tier2_modification`.
+- `on_base::Bool`: Whether `topology` is the base network. It follows from `topology`, so
+  `hash` and `==` leave it out.
 """
 struct PostContingencyNetwork
     topology::NetworkModification
@@ -30,19 +30,30 @@ struct PostContingencyNetwork
     tier2::NetworkModification
     contingency_id::Int
     key_hash::UInt
+    on_base::Bool
     function PostContingencyNetwork(
-        ::_Tier2Derived,
         topology::NetworkModification,
         post_contingency::NetworkModification,
-        tier2::NetworkModification,
         contingency_id::Int,
     )
+        on_base = topology == _BASE_NETWORK
+        # A modification keeps entries that change nothing, which deriving Δ drops. On a
+        # topology equal to the base network, such as one that removes only generators, Δ is
+        # `post_contingency` unchanged and K is the base network itself, so the network
+        # equals the registered contingency's.
+        if on_base
+            topology = _BASE_NETWORK
+            tier2 = post_contingency
+        else
+            tier2 = _tier2_modification(post_contingency, topology)
+        end
         return new(
             topology,
             post_contingency,
             tier2,
             contingency_id,
             hash((topology, tier2)),
+            on_base,
         )
     end
 end
@@ -68,7 +79,7 @@ get_tier2_modification(net::PostContingencyNetwork) = net.tier2
 
 # Whether `net` is a contingency on the base network, whose rows and factors are those of its
 # tier-2 modification from the base network.
-_on_base_topology(net::PostContingencyNetwork) = net.topology == _BASE_NETWORK
+_on_base_topology(net::PostContingencyNetwork) = net.on_base
 
 # Susceptance of arc `m` on K ∪ c. The tier-2 modification alone would miss the change K
 # already made to a partly out arc.
