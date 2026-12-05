@@ -199,6 +199,15 @@ end
     @test isempty(PMC.get_base_solve_cache(tiny))
 end
 
+@testset "a zero base-solve cache bound caches nothing and a negative one is rejected" begin
+    core = _five_bus_core()
+    n_bus = size(core.BA, 1)
+    off = PMC.ContingencyStageCache(0, n_bus)
+    @lock core.solver_lock PMC._cached_base_solve!(off, core, 2, 3)
+    @test isempty(PMC.get_base_solve_cache(off))
+    @test_throws ArgumentError PMC.ContingencyStageCache(-1, n_bus)
+end
+
 @testset "emptying network entries keeps the base solves; clearing empties all" begin
     core = _five_bus_core()
     caches = _five_bus_caches(core)

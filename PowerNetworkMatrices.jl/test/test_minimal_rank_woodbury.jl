@@ -325,6 +325,11 @@ end
     @test (stats.hits, stats.misses) == (1, 3)
 end
 
+@testset "a VirtualMODF rejects a negative base-solve cache bound" begin
+    sys = _node_breaker_corridor()
+    @test_throws ArgumentError VirtualMODF(sys; max_base_solve_cache_bytes = -1)
+end
+
 @testset "a rank-0 contingency change that kills a bus zeroes its entries" begin
     # On K bus 8 hangs from bus 7 by L78 alone; opening L78 kills it with no column.
     k, c = ["s83", "s92"], ["L78"]

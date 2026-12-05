@@ -56,9 +56,17 @@ end
     ContingencyStageCache(max_base_solve_cache_bytes::Int, n_bus::Int) -> ContingencyStageCache
 
 Empty caches whose base solves, `n_bus` entries each, are bounded by
-`max_base_solve_cache_bytes`.
+`max_base_solve_cache_bytes`. A bound of zero caches no base solve; a negative bound throws
+an `ArgumentError`.
 """
 function ContingencyStageCache(max_base_solve_cache_bytes::Int, n_bus::Int)
+    if max_base_solve_cache_bytes < 0
+        throw(
+            ArgumentError(
+                "max_base_solve_cache_bytes must not be negative, got $max_base_solve_cache_bytes",
+            ),
+        )
+    end
     base_solve_bytes = n_bus * sizeof(Float64)
     return ContingencyStageCache(
         Dict{PostContingencyNetwork, WoodburyFactors}(),

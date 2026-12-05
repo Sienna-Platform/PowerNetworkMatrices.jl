@@ -203,7 +203,8 @@ auto-applied during `Ybus` construction.
         sparse on large systems.
 - `max_cache_size::Int`: Max cache size in MiB per contingency (default: MAX_CACHE_SIZE_MiB)
 - `max_base_solve_cache_bytes::Int`: Bound in bytes on the base solves shared by
-        contingency-stage factors (default: MAX_BASE_SOLVE_CACHE_BYTES, 1 GiB)
+        contingency-stage factors (default: MAX_BASE_SOLVE_CACHE_BYTES, 1 GiB). Zero
+        disables the cache; a negative bound throws an `ArgumentError`.
 - `network_reductions::Vector{NetworkReduction}`: Network reductions to apply
 - `irreducible_buses::IS.ComponentSelector`: Components whose buses the network reductions must
         keep (see [`get_irreducible_bus_numbers`](@ref)). Default: `IS.make_selector()`

@@ -143,7 +143,7 @@ Indexing a [`VirtualMODF`](@ref) with a hand-built [`NetworkModification`](@ref)
 
 Each post-contingency network on a topology other than the base network has its own contingency-stage Woodbury factors and its own row cache, held in the `PowerMatricesCore.ContingencyStageCache` of the [`VirtualMODF`](@ref).
 Contingency-stage factors are built from base solves `B⁻¹(e_p − e_q)` held in a base-solve cache shared by every network, so a base solve common to several topologies runs once.
-The base-solve cache is bounded by the `max_base_solve_cache_bytes` keyword of the [`VirtualMODF`](@ref) constructors (1 GiB by default) and evicts its least recently used base solves.
+The base-solve cache is bounded by the `max_base_solve_cache_bytes` keyword of the [`VirtualMODF`](@ref) constructors and of `from_hdf5(VirtualMODF, filename)` (1 GiB by default; zero disables it) and evicts its least recently used base solves.
 [`cache_statistics`](@ref) reports the entries and bytes of each cache, and the hits and misses of the base-solve cache.
 [`clear_caches!`](@ref) empties these caches together with the Woodbury and row caches of every modification.
 [`retain_modifications!`](@ref) ends a build and accepts post-contingency networks: a retained network keeps its topology's Woodbury factors (on the base topology, those of its registered contingency).
