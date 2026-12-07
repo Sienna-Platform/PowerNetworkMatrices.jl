@@ -74,11 +74,13 @@ end
 _removes_arc(arc_sus::Vector{Float64}, m::ArcModification) =
     abs(arc_sus[m.arc_index] + m.delta_b) < MODF_ISLANDING_TOLERANCE
 
-# Connected-component label (a representative bus position) of every bus in the
-# post-contingency network: the base topology minus the arcs this modification
-# fully outages (post-contingency susceptance ≈ 0). A partially-reduced arc still
-# connects its buses, so it is kept. Reuses the package union-find over each kept
-# arc's endpoints (the ≤ 2 nonzeros of its `BA` column).
+# Connected-component label (a representative bus position) of every bus in the graph of
+# `BA` without the arcs this modification fully outages (post-modification susceptance ≈ 0).
+# A partially-reduced arc still connects its buses, so it is kept. Reuses the package
+# union-find over each kept arc's endpoints (the ≤ 2 nonzeros of its `BA` column). Every
+# labeler `labeler(BA, arc_sus, modifications, n_bus)` gives this partition: connectivity
+# through `BA` with the removals, in which an arc without `BA` entries joins nothing.
+# `_island_labels` adds the arcs a modification gives susceptance.
 function _post_contingency_bus_labels(
     BA::SparseArrays.SparseMatrixCSC{Float64, Int},
     arc_sus::Vector{Float64},
@@ -107,6 +109,48 @@ function _post_contingency_bus_labels(
     end
     return uf
 end
+
+"""
+    _island_labels(core, modifications, labeler) -> Vector{Int}
+
+Island label of every bus in the network `modifications` takes the base network to: two
+buses share a label exactly when they share an island. The labels are
+`labeler(BA, arc_sus, modifications, n_bus)`, connectivity through `BA` with the removed
+arcs left out, with the ends of every arc that gains susceptance joined. `BA` cannot see
+such an arc: its column holds fewer than two entries, and its modification does not remove
+it (`_removes_arc`). When no arc gains susceptance, the labels are the labeler's.
+"""
+function _island_labels(
+    core::FactorCore,
+    modifications::Vector{ArcModification},
+    labeler::F,
+)::Vector{Int} where {F}
+    BA = core.BA
+    n_bus = size(BA, 1)
+    labels = labeler(BA, core.arc_susceptances, modifications, n_bus)
+    any(m -> _gains_susceptance(core, m), modifications) || return labels
+    # A label need not be a union-find parent (`BridgeLabels` gives DFS roots and far-side
+    # child endpoints), so each bus joins the first bus seen with its label.
+    uf = collect(1:n_bus)
+    first_with_label = Dict{Int, Int}()
+    for b in 1:n_bus
+        union_sets!(uf, get!(first_with_label, labels[b], b), b)
+    end
+    for m in modifications
+        _gains_susceptance(core, m) || continue
+        from, to = _arc_ends(core, m.arc_index)
+        union_sets!(uf, from, to)
+    end
+    for b in 1:n_bus
+        uf[b] = get_representative(uf, b)
+    end
+    return uf
+end
+
+# Whether `m` gives susceptance to an arc whose `BA` column joins no buses.
+_gains_susceptance(core::FactorCore, m::ArcModification) =
+    length(SparseArrays.nzrange(core.BA, m.arc_index)) < 2 &&
+    !_removes_arc(core.arc_susceptances, m)
 
 # Labeler for `compute_woodbury_factors`: a modification that fully outages exactly one arc of
 # the base `BA` graph copies the base component labels, O(n_bus) instead of a union-find over
@@ -646,9 +690,11 @@ end
 
 Island labels of the network `modifications` takes the base network to, the labels of its
 islands holding a reference bus, and whether each bus is live, in such an island. Both label
-vectors are `Int[]` when every bus is live. `labeler(BA, arc_sus, modifications, n_bus)` runs
-only when a modification removes an arc (`_removes_arc`); otherwise the modified network has
-the base network's islands.
+vectors are `Int[]` when every bus is live. The labels are
+`_island_labels(core, modifications, labeler)`: the labeler's connectivity through `BA`,
+with the arcs that gain susceptance, which `BA` cannot see, added. They are computed only
+when a modification removes an arc (`_removes_arc`); otherwise every bus is live, as on the
+base network.
 """
 function _post_islands(
     core::FactorCore,
@@ -660,7 +706,7 @@ function _post_islands(
     n_bus = size(BA, 1)
     any(m -> _removes_arc(arc_sus, m), modifications) ||
         return Int[], Int[], fill(true, n_bus)
-    labels = labeler(BA, arc_sus, modifications, n_bus)
+    labels = _island_labels(core, modifications, labeler)
     ref_positions = _ref_bus_positions(core)
     live = _live_buses(labels, ref_positions, n_bus)
     all(live) && return Int[], Int[], live
@@ -751,8 +797,8 @@ end
 
 Woodbury factors of `modifications` over their minimal-rank basis, solved on `core`'s
 factorization. The island labels of the modified network come from
-`labeler(BA, arc_sus, modifications, n_bus)` when a modification removes an arc. Solves and
-the scratch slot go through `with_solver`, which holds the core's `solver_lock`.
+`_island_labels(core, modifications, labeler)` when a modification removes an arc. Solves
+and the scratch slot go through `with_solver`, which holds the core's `solver_lock`.
 """
 function _compute_woodbury_factors(
     core::FactorCore,

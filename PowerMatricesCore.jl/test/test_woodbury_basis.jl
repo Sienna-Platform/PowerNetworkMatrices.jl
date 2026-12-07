@@ -162,3 +162,14 @@ end
     wf = PMC._compute_woodbury_factors(core, zero_delta)
     @test all(isfinite, PMC._apply_woodbury_correction(core, 1, wf))
 end
+
+@testset "island labels join an arc that gains susceptance" begin
+    core = _zero_susceptance_core()
+    mods = [PMC.ArcModification(2, -1.0), PMC.ArcModification(1, 1.0)]
+    plain = PMC._post_contingency_bus_labels(core.BA, core.arc_susceptances, mods, 3)
+    @test plain[1] != plain[2]
+    labels = PMC._island_labels(core, mods, PMC._post_contingency_bus_labels)
+    @test labels[1] == labels[2] == labels[3]
+    removal_only = PMC._island_labels(core, mods[1:1], PMC._post_contingency_bus_labels)
+    @test removal_only[1] != removal_only[2]
+end

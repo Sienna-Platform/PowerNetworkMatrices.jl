@@ -996,6 +996,21 @@ end
     @test all(iszero, only(get_post_contingency_ptdf_rows(vmodf, open_arc, [good])))
 end
 
+@testset "islands count an arc whose cancelling members no longer cancel" begin
+    sys, vmodf, ids = _staged_fixture(_ring_with_cancelling_chord, [["ZI2"]])
+    ts = TopologySequence(vmodf, sys, [_out_set(sys, ["L12", "L23"])])
+    @test get_islands(vmodf, get_post_contingency_network(ts, 1, ids[["ZI2"]])) ==
+          ([[1, 2, 3, 4, 5]], Set([1]))
+    ts = TopologySequence(vmodf, sys, [_out_set(sys, ["L12", "L41", "L23"])])
+    net = get_post_contingency_network(ts, 1, ids[["ZI2"]])
+    @test get_islands(vmodf, net) == ([[1], [2, 3, 4, 5]], Set([1]))
+    @test all(a -> all(iszero, only(get_post_contingency_ptdf_rows(vmodf, a, [net]))),
+        PNM.get_arc_axis(vmodf))
+    ts = TopologySequence(vmodf, sys, [_out_set(sys, ["L12", "L23", "ZI2"])])
+    @test get_islands(ts, 1) == ([[1, 2, 3, 4, 5]], Set([1]))
+    @test_throws r"zero DC susceptance" ts[_arc_numbers(_transmission(sys, "L34")), 1]
+end
+
 @testset "a supplemental attribute that is not an outage raises an error" begin
     sys, vmodf, _ = _staged_system(String[])
     bus = argmin(PSY.get_number, PSY.get_components(PSY.ACBus, sys))

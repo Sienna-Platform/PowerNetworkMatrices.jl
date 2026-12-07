@@ -292,6 +292,7 @@ import PowerMatricesCore:
     _base_network_factors,
     _basis_columns,
     _post_contingency_bus_labels,
+    _island_labels,
     _woodbury_rank,
     _arcs_fully_opened,
     _arc_modification_vector,

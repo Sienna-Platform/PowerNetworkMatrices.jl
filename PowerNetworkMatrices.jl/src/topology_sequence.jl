@@ -106,16 +106,17 @@ function _fully_out_arcs(vmodf::VirtualMODF, mod::NetworkModification)
     )
 end
 
-# The island labels are the Woodbury kernel's, so a bus is outside the reference islands here
-# exactly when the kernel zeroes its entries.
+# The labels follow each arc's susceptance after the modification: an arc joins its buses
+# when it has susceptance on the modified network, also when it has none on the base
+# network. They are the Woodbury kernel's labels, so on a network the kernel accepts, a bus
+# is outside the reference islands here exactly when the kernel zeroes its entries.
 function _label_islands(vmodf::VirtualMODF, mod::NetworkModification)
     core = get_core(vmodf)
     bus_ax = get_bus_axis(vmodf)
-    labels = _post_contingency_bus_labels(
-        core.BA,
-        core.arc_susceptances,
+    labels = _island_labels(
+        core,
         _arc_modification_vector(mod),
-        length(bus_ax),
+        _post_contingency_bus_labels,
     )
     members = Dict{Int, Vector{Int}}()
     for (i, bus) in enumerate(bus_ax)
@@ -179,6 +180,11 @@ bus numbers of each island and covers the retained buses of the reduced network 
 `reference_islands` holds the positions in `islands` of the islands that contain a
 reference bus. Both are shared with the stored topology: treat them as read-only and copy
 them before mutating.
+
+An arc joins its buses when it has susceptance at step `t`, also when it has none on the
+base network, as when the topology opens one of two members whose susceptances cancel. The
+topology rows ([`get_topology_ptdf_rows`](@ref)) can still throw "zero DC susceptance" at a
+step whose islands `get_islands` reports.
 """
 function get_islands(ts::TopologySequence, t::Int)
     k = get_topology_index(ts, t) + 1
@@ -192,10 +198,15 @@ Electrical islands of the post-contingency network `net`: its topology with the
 contingency's components removed. Returns `(islands, reference_islands)` in the shape of
 `get_islands(ts, t)`: `islands` holds the bus numbers of each island over the retained buses
 of the reduced network, and `reference_islands` the positions in `islands` of the islands
-that contain a reference bus. The labels are the Woodbury kernel's, so a bus lies outside
-the reference islands exactly when the post-contingency rows give it no entries. Each call
-labels the network anew; callers that query a network repeatedly should keep the result,
-and treat it as read-only.
+that contain a reference bus. Each call labels the network anew; callers that query a
+network repeatedly should keep the result, and treat it as read-only.
+
+An arc joins its buses when it has susceptance on `net`, also when it has none on the base
+network, as when one of two members whose susceptances cancel is out. The labels are the
+Woodbury kernel's, so on a network the row queries accept, a bus lies outside the reference
+islands exactly when the post-contingency rows give it no entries. The row queries
+([`get_post_contingency_ptdf_rows`](@ref)) can still throw "zero DC susceptance" on a
+network `get_islands` labels.
 """
 get_islands(vmodf::VirtualMODF, net::PostContingencyNetwork) =
     _label_islands(vmodf, net.post_contingency)
