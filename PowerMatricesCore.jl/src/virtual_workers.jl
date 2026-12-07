@@ -349,8 +349,8 @@ Uncached Woodbury factors of `mod`, solved on `mat`'s core (`mat` a `FactorCore`
 [`worker_core`](@ref), or a matrix with a `get_core` method).
 `labeler(BA, arc_sus, modifications, n_bus)` gives the connectivity of the modified network
 through `BA`, without the arcs it removes, and runs only when a modification of `mod`
-removes an arc; the island labels then also join the ends of each arc that gains
-susceptance, which `BA` cannot see. A `BridgeLabels` gives the same partition as the default
+removes an arc. A modification that changes the susceptance of an arc with no DC
+susceptance raises an error. A `BridgeLabels` gives the same partition as the default
 in O(n_bus) for a single removed arc, with different representatives.
 """
 function compute_woodbury_factors(

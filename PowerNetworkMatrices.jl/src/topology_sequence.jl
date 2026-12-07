@@ -184,7 +184,8 @@ them before mutating.
 An arc joins its buses when it has susceptance at step `t`, also when it has none on the
 base network, as when the topology opens one of two members whose susceptances cancel. The
 topology rows ([`get_topology_ptdf_rows`](@ref)) can still throw "zero DC susceptance" at a
-step whose islands `get_islands` reports.
+step whose islands `get_islands` reports. The post-contingency rows can also throw the
+reconnection error, for a contingency that reconnects a bus K cuts off.
 """
 function get_islands(ts::TopologySequence, t::Int)
     k = get_topology_index(ts, t) + 1
@@ -205,8 +206,9 @@ An arc joins its buses when it has susceptance on `net`, also when it has none o
 network, as when one of two members whose susceptances cancel is out. The labels are the
 Woodbury kernel's, so on a network the row queries accept, a bus lies outside the reference
 islands exactly when the post-contingency rows give it no entries. The row queries
-([`get_post_contingency_ptdf_rows`](@ref)) can still throw "zero DC susceptance" on a
-network `get_islands` labels.
+([`get_post_contingency_ptdf_rows`](@ref)) can still throw "zero DC susceptance", or the
+reconnection error for a contingency that reconnects a bus K cuts off, on a network
+`get_islands` labels.
 """
 get_islands(vmodf::VirtualMODF, net::PostContingencyNetwork) =
     _label_islands(vmodf, net.post_contingency)
@@ -520,8 +522,9 @@ Throws an `ArgumentError` when none remain, since the contingency then changes n
 
 Steps on the same topology return equal networks, but each call builds the network K ∪ c
 anew through the system, where K is the topology at step `t` (the base network with the
-components scheduled out at that step) and c is the outage. Callers that need the networks of many steps loop over the distinct topologies,
-as [`get_topology_index`](@ref) numbers them, and reuse each network for every step on it.
+components scheduled out at that step) and c is the outage. Callers that need the networks
+of many steps loop over the distinct topologies, as [`get_topology_index`](@ref) numbers
+them, and reuse each network for every step on it.
 """
 function get_post_contingency_network(ts::TopologySequence, t::Int, contingency_id::Int)
     k = get_topology_index(ts, t)

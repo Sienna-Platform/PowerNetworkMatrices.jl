@@ -574,9 +574,9 @@ islands, the rows are those of the contingency without its arcs outside them, wh
 only buses K cut off.
 
 The call throws for every monitored arc, an out-of-service arc included, when K changes the
-susceptance of an arc with no DC susceptance, or when the contingency reconnects a bus K cuts off or changes
-an arc with no DC susceptance and an end live on K. When one network of `networks` is
-rejected, the whole call throws and caches no row.
+susceptance of an arc with no DC susceptance, or when the contingency reconnects a bus K
+cuts off or changes the susceptance of an arc with no DC susceptance and an end live on K.
+When one network of `networks` is rejected, the whole call throws and caches no row.
 
 Rows after a contingency on a scheduled topology come from this function. Querying
 `vmodf[monitored, mod]` with a hand-built `NetworkModification` for K ∪ c gives a correct
