@@ -3,9 +3,10 @@
 
 The caches of the contingency stage K → K ∪ c for post-contingency networks on topologies
 other than the base network, and the base solves their contingency-stage factors share.
-X factors and rows of changes from the base network, those of topologies and of
-contingencies on the base topology, live beside it in the caller's caches, a
-`Dict{NetworkModification, WoodburyFactors}` and a
+Here K is the step's topology, the base network with the components scheduled out at that
+step, and c is the contingency. The Woodbury factors and rows of changes from the base
+network, those of topologies and of contingencies on the base topology, live beside it in
+the caller's caches, a `Dict{NetworkModification, WoodburyFactors}` and a
 `Dict{NetworkModification, RowCache{RowCacheValue}}`, which the functions on a
 `ContingencyStageCache` take as arguments.
 

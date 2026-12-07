@@ -75,8 +75,8 @@ _removes_arc(arc_sus::Vector{Float64}, m::ArcModification) =
     abs(arc_sus[m.arc_index] + m.delta_b) < MODF_ISLANDING_TOLERANCE
 
 # Connected-component label (a representative bus position) of every bus in the graph of
-# `BA` without the arcs this modification fully outages (post-modification susceptance ≈
-# 0). A partially-reduced arc still connects its buses, so it is kept. Reuses the package
+# `BA` without the arcs this modification fully outages (post-modification susceptance
+# ≈ 0). A partially-reduced arc still connects its buses, so it is kept. Reuses the package
 # union-find over each kept arc's endpoints (the ≤ 2 nonzeros of its `BA` column). Every
 # labeler `labeler(BA, arc_sus, modifications, n_bus)` gives this partition: connectivity
 # through `BA` with the removals, in which an arc without `BA` entries joins nothing.
@@ -842,8 +842,9 @@ end
 
 `B_K⁻¹U` for the columns `U` of `basis`, on the step's topology K (the base network with the
 components scheduled out at that step), whose base-network factors are `topology_wf`.
-`base_solve(p, q)` returns the base solve `B⁻¹(e_a − e_b)` for `(a, b) = (min(p, q), max(p,
-q))`, which this function does not mutate. Each column is `scale · B⁻¹(e_p − e_q)` from it,
+`base_solve(p, q)` returns the base solve `B⁻¹(e_a − e_b)` for
+`(a, b) = (min(p, q), max(p, q))`, which this function does not mutate. Each column is
+`scale · B⁻¹(e_p − e_q)` from it,
 corrected by `topology_wf` and zeroed outside the island of `p` on K.
 """
 function _contingency_stage_columns(
