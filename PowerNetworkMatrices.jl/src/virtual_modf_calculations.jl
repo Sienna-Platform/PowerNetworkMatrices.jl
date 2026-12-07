@@ -569,6 +569,10 @@ bus, the row is the arc's row on K. When it changes arcs both inside and outside
 islands, the rows are those of the contingency without its arcs outside them, which join
 only buses K cut off.
 
+The call throws for every monitored arc, an out-of-service arc included, when K changes an
+arc with no DC susceptance, or when the contingency reconnects a bus K cuts off or changes
+an arc with no DC susceptance and an end live on K.
+
 Rows after a contingency on a scheduled topology come from this function. Querying
 `vmodf[monitored, mod]` with a hand-built `NetworkModification` for K ∪ c gives a correct
 row, but computes the full combined update from the base network and bypasses the reuse of

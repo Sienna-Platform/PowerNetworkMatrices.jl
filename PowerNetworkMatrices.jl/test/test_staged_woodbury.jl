@@ -936,7 +936,7 @@ function _ring_with_cancelling_chord()
     return sys
 end
 
-@testset "a contingency changing an arc with no susceptance raises an error on any topology" begin
+@testset "a contingency changing an arc with no susceptance and an end live on K raises an error for every arc" begin
     # (components out at K, contingency components): K = L12 keeps the network whole and
     # K = L35 cuts off bus 5. "L23" and "L34" with "ZI2" kill bus 3 and join the chord to
     # the dead bus's component, which takes the node-pair basis.
@@ -959,12 +959,41 @@ end
             m for m in net.contingency_change.arc_modifications if m.arc_index == chord
         )
         @test !iszero(change.delta_b)
-        @test_throws r"zero DC susceptance" foreach(
-            a -> get_post_contingency_ptdf_rows(vmodf, a, [net]),
-            arcs,
-        )
-        PNM.clear_all_caches!(vmodf)
+        for a in arcs
+            @test_throws r"zero DC susceptance" get_post_contingency_ptdf_rows(
+                vmodf,
+                a,
+                [net],
+            )
+        end
+        @test isempty(PNM.get_network_row_caches(vmodf))
+        PNM.clear_caches!(vmodf)
     end
+end
+
+@testset "an invalid topology raises an error for every arc, out-of-service arcs included" begin
+    sys, vmodf, ids = _staged_fixture(_ring_with_cancelling_chord, [["L35"]])
+    ts = TopologySequence(vmodf, sys, [_out_set(sys, ["L12", "L23", "ZI2"])])
+    net = get_post_contingency_network(ts, 1, ids[["L35"]])
+    for a in PNM.get_arc_axis(vmodf)
+        @test_throws r"zero DC susceptance" get_post_contingency_ptdf_rows(vmodf, a, [net])
+    end
+    @test isempty(PNM.get_network_row_caches(vmodf))
+end
+
+@testset "a batch holding a rejected network raises an error and caches nothing" begin
+    sys, vmodf, ids = _staged_fixture(_ring_with_cancelling_chord, [["ZI2"], ["L35"]])
+    ts = TopologySequence(vmodf, sys, [_out_set(sys, ["L12"])])
+    bad = get_post_contingency_network(ts, 1, ids[["ZI2"]])
+    good = get_post_contingency_network(ts, 1, ids[["L35"]])
+    open_arc = _arc_numbers(_transmission(sys, "L12"))
+    @test_throws r"zero DC susceptance" get_post_contingency_ptdf_rows(
+        vmodf,
+        open_arc,
+        [good, bad],
+    )
+    @test isempty(PNM.get_network_row_caches(vmodf))
+    @test all(iszero, only(get_post_contingency_ptdf_rows(vmodf, open_arc, [good])))
 end
 
 @testset "a supplemental attribute that is not an outage raises an error" begin
@@ -1119,17 +1148,21 @@ function _path_with_cancelling_pair()
 end
 
 @testset "a contingency reconnecting buses K cuts off raises an error for every arc" begin
-    sys, vmodf, ids = _staged_fixture(_path_with_cancelling_pair, [["P2"]])
+    sys, vmodf, ids =
+        _staged_fixture(_path_with_cancelling_pair, [["P2"], ["P2", "L23"]])
     ts = TopologySequence(vmodf, sys, [_out_set(sys, ["P3"])])
     islands, refs = get_islands(ts, 1)
     @test Set(Set(island) for island in islands) == Set([Set([1]), Set([2, 3])])
     @test [islands[r] for r in refs] == [[1]]
-    net = get_post_contingency_network(ts, 1, ids[["P2"]])
-    for arc in PNM.get_arc_axis(vmodf)
-        @test_throws r"cannot reconnect a dead island" get_post_contingency_ptdf_rows(
-            vmodf,
-            arc,
-            [net],
-        )
+    for id in (ids[["P2"]], ids[["P2", "L23"]])
+        net = get_post_contingency_network(ts, 1, id)
+        for arc in PNM.get_arc_axis(vmodf)
+            @test_throws r"cannot reconnect a dead island" get_post_contingency_ptdf_rows(
+                vmodf,
+                arc,
+                [net],
+            )
+        end
+        @test isempty(PNM.get_network_row_caches(vmodf))
     end
 end

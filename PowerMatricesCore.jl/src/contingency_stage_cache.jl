@@ -343,12 +343,16 @@ end
 
 Plan of monitored arc `m`'s row on `net`, resolving and caching the factors it needs: on the
 base topology the plan of the contingency change from the base network; otherwise K's
-factors in `woodbury_cache` and the contingency-stage factors in `cache`. When K islands the
-network and the contingency changes arcs both inside and outside the islands holding a
-reference bus, the contingency-stage factors are those of its narrowed network (see
-`_without_arcs`), cached under it. `topology_factors` memoizes K's factors by object identity
-within one call, so networks sharing a topology object hash it once. The caller holds
-`core.solver_lock`.
+factors in `woodbury_cache` and the contingency-stage factors in `cache`. Building K's
+factors and the contingency-stage factors rejects a network the Woodbury update cannot
+express, so every monitored arc's query on it throws, an out-of-service arc's included: an
+arc out of service on K ∪ c takes the zero row only once the factors of its network are
+built. A contingency that changes no arc of the islands of K holding a reference bus needs
+only K's factors. When K islands the network and the contingency changes arcs both inside
+and outside the islands holding a reference bus, the contingency-stage factors are those of
+its narrowed network (see `_without_arcs`), cached under it. `topology_factors` memoizes K's
+factors by object identity within one call, so networks sharing a topology object hash it
+once. The caller holds `core.solver_lock`.
 """
 function _post_contingency_row_plan(
     cache::ContingencyStageCache,
@@ -361,31 +365,36 @@ function _post_contingency_row_plan(
     _on_base_topology(net) &&
         return _modification_row_plan(woodbury_cache, core, m, net.contingency_change)
     arc_sus = core.arc_susceptances
-    _post_contingency_arc_out(arc_sus, core, m, net) && return _RowPlan(_ZERO_ROW)
     topology_wf = get!(topology_factors, net.topology) do
         _factors_from_base!(woodbury_cache, core, net.topology)
     end
-    isempty(net.contingency_change.arc_modifications) &&
+    arc_out = _post_contingency_arc_out(arc_sus, core, m, net)
+    if isempty(net.contingency_change.arc_modifications)
+        arc_out && return _RowPlan(_ZERO_ROW)
         return _unchanged_topology_row_plan(core, arc_sus, m, net.topology, topology_wf)
+    end
     live = net
     narrowed = false
     if topology_wf.is_islanding
         outside, n_changed = _arcs_outside_reference_islands(core, topology_wf, net)
         if !isempty(outside)
-            length(outside) == n_changed && return _unchanged_topology_row_plan(
-                core,
-                arc_sus,
-                m,
-                net.topology,
-                topology_wf,
-            )
+            if length(outside) == n_changed
+                arc_out && return _RowPlan(_ZERO_ROW)
+                return _unchanged_topology_row_plan(
+                    core,
+                    arc_sus,
+                    m,
+                    net.topology,
+                    topology_wf,
+                )
+            end
             live = _without_arcs(net, outside)
             narrowed = true
         end
     end
-    # The contingency-stage factors come before the zero row of an arc K cuts off: building
-    # them throws when the contingency reconnects a bus K cuts off, so every row of an
-    # in-service arc throws.
+    # The contingency-stage factors come before the zero row of an arc out on K ∪ c: building
+    # them rejects a network the Woodbury update cannot express, so every monitored arc's
+    # query on it throws, an out-of-service arc's included.
     contingency_wf = _cached_contingency_stage_factors!(cache, core, topology_wf, live)
     # The narrowed network keeps every outage of K, so the buses K cut off stay cut off.
     if narrowed && !contingency_wf.is_islanding
@@ -395,6 +404,7 @@ function _post_contingency_row_plan(
             off, though the topology cuts buses off.",
         )
     end
+    arc_out && return _RowPlan(_ZERO_ROW)
     _outside_reference_islands(core, topology_wf, m) && return _RowPlan(_ZERO_ROW)
     _outside_reference_islands(core, contingency_wf, m) && return _RowPlan(_ZERO_ROW)
     b_post = _post_contingency_susceptance(arc_sus, m, live)
