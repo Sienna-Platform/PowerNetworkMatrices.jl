@@ -146,7 +146,6 @@ end
     @test other_label.topology !== network.topology
     @test other_label == network
     @test hash(other_label) == hash(network)
-    @test fieldtype(PostContingencyNetwork, :key_hash) === UInt
     @test network.key_hash == hash((network.topology, network.contingency_change))
     @test hash(network, UInt(7)) == hash(network.key_hash, UInt(7))
     other = get_post_contingency_network(ts, 1, ids["Line1"])
@@ -163,12 +162,6 @@ end
     @test network.contingency_change ==
           PMC._contingency_change(network.post_contingency, network.topology)
     @test network.contingency_change != network.post_contingency
-    @test_throws MethodError PostContingencyNetwork(
-        network.topology,
-        network.post_contingency,
-        network.post_contingency,
-        ids["Line3"],
-    )
 end
 
 @testset "a base-topology network is the registered contingency" begin

@@ -103,11 +103,11 @@ without being cached. The caller holds `core.solver_lock`.
 """
 function _cached_base_solve!(cache::ContingencyStageCache, core::FactorCore, p::Int, q::Int)
     key = (min(p, q), max(p, q))
-    base_solve = get(get_base_solve_cache(cache), key, nothing)
-    if !isnothing(base_solve)
+    solves = get_base_solve_cache(cache)
+    if haskey(solves, key)
         cache.base_solve_hits += 1
         _touch_base_solve!(cache, key)
-        return base_solve
+        return solves[key]
     end
     cache.base_solve_misses += 1
     base_solve = with_solver(
@@ -280,19 +280,17 @@ function _arcs_outside_reference_islands(
     return outside, n_changed
 end
 
-# `net` with each arc in `arcs` as K leaves it: the post-contingency modification takes K's
-# entry for the arc, or none, and the contingency change is derived again from it.
+# `net` with each arc in `arcs` as K leaves it: the post-contingency modification keeps its
+# entries outside `arcs` and takes K's entries inside them, and the contingency change is
+# derived again from it.
 function _without_arcs(net::PostContingencyNetwork, arcs::Set{Int})
     post = net.post_contingency
-    topology_mods = _arc_modification_vector(net.topology)
     arc_mods = ArcModification[]
     for m in post.arc_modifications
-        if !(m.arc_index in arcs)
-            push!(arc_mods, m)
-            continue
-        end
-        at_k = _arc_modification_at(topology_mods, m.arc_index)
-        isnothing(at_k) || push!(arc_mods, at_k)
+        m.arc_index in arcs || push!(arc_mods, m)
+    end
+    for m in _arc_modification_vector(net.topology)
+        m.arc_index in arcs && push!(arc_mods, m)
     end
     narrowed = NetworkModification(
         post.label,
