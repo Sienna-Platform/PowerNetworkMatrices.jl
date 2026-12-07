@@ -140,12 +140,13 @@ Rows on K and on K ∪ c follow the rule for islands without a reference bus: an
 A monitored arc out of service on K ∪ c has a zero row, returned once the network's factors are built.
 The result is correct, since an open arc carries no flow.
 A network the Woodbury update cannot express throws for every monitored arc, an out-of-service one included.
-Such a network has a topology K that changes an arc with no DC susceptance, or a contingency that reconnects a bus K cuts off or changes an arc with no DC susceptance and an end live on K.
+Such a network has a topology K that changes the susceptance of an arc with no DC susceptance, or a contingency that reconnects a bus K cuts off or changes an arc with no DC susceptance and an end live on K.
 Indexing a [`VirtualMODF`](@ref) with a hand-built [`NetworkModification`](@ref) for K ∪ c gives the same row, but computes the full combined update from the base network instead of reusing K's factors.
 
 Each post-contingency network on a topology other than the base network has its own contingency-stage Woodbury factors and its own row cache, held in the `PowerMatricesCore.ContingencyStageCache` of the [`VirtualMODF`](@ref).
 Contingency-stage factors are built from base solves `B⁻¹(e_p − e_q)` held in a base-solve cache shared by every network, so a base solve common to several topologies runs once.
 The base-solve cache is bounded by the `max_base_solve_cache_bytes` keyword of the [`VirtualMODF`](@ref) constructors and of `from_hdf5(VirtualMODF, filename)` (1 GiB by default; zero disables it) and evicts its least recently used base solves.
+Each worker `VirtualMODF` holds its own base-solve cache with this bound, so N workers can hold up to N times it.
 [`cache_statistics`](@ref) reports the entries and bytes of each cache, and the hits and misses of the base-solve cache.
 [`clear_caches!`](@ref) empties these caches together with the Woodbury and row caches of every modification.
 [`retain_modifications!`](@ref) ends a build and accepts post-contingency networks: a retained network keeps its topology's Woodbury factors (on the base topology, those of its registered contingency).

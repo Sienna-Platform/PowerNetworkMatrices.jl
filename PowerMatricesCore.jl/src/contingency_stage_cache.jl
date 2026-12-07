@@ -2,7 +2,8 @@
     ContingencyStageCache
 
 The caches of the contingency stage K → K ∪ c for post-contingency networks on topologies
-other than the base network, and the base solves their contingency-stage factors share. The
+other than the base network (a step's topology K is `net.topology`, the base network with the
+components scheduled out at that step, and c is the contingency), and the base solves their contingency-stage factors share. The
 Woodbury factors and rows of changes from the base network, those of topologies and of
 contingencies on the base topology, live beside it in the caller's caches, a
 `Dict{NetworkModification, WoodburyFactors}` and a
@@ -249,7 +250,8 @@ end
 """
     _arcs_outside_reference_islands(core, topology_wf, net) -> Tuple{Set{Int}, Int}
 
-On a topology K whose factors island the network, the arcs whose susceptance the contingency
+On the step's topology K (`net.topology`, the base network with the components scheduled out
+at that step) when its factors island the network, the arcs whose susceptance the contingency
 changes that lie outside the islands of K holding a reference bus, and the number of arcs
 whose susceptance it changes. An arc outside those islands joins only buses K cut off: taking
 it out changes no row of an arc inside those islands, and rows of arcs outside them are zero.
@@ -342,8 +344,9 @@ end
     _post_contingency_row_plan(cache, core, woodbury_cache, m, net, topology_factors) -> _RowPlan
 
 Plan of monitored arc `m`'s row on `net`, resolving and caching the factors it needs: on the
-base topology the plan of the contingency change from the base network; otherwise K's
-factors in `woodbury_cache` and the contingency-stage factors in `cache`. Building K's
+base topology the plan of the contingency change from the base network; otherwise the factors
+of the step's topology K (`net.topology`, the base network with the components scheduled out
+at that step) in `woodbury_cache` and the contingency-stage factors in `cache`. Building K's
 factors and the contingency-stage factors rejects a network the Woodbury update cannot
 express, so every monitored arc's query on it throws, an out-of-service arc's included: an
 arc out of service on K ∪ c takes the zero row only once the factors of its network are

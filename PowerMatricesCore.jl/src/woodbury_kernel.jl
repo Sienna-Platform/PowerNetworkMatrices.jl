@@ -794,8 +794,8 @@ end
 """
     _contingency_stage_columns(base_solve, topology_wf, basis) -> Matrix{Float64}
 
-`B_K⁻¹U` for the columns `U` of `basis`, on the topology K whose base-network factors are
-`topology_wf`. `base_solve(p, q)` returns the base solve `B⁻¹(e_a − e_b)` for
+`B_K⁻¹U` for the columns `U` of `basis`, on the step's topology K (`net.topology`, the base network with the components scheduled out
+at that step), whose base-network factors are `topology_wf`. `base_solve(p, q)` returns the base solve `B⁻¹(e_a − e_b)` for
 `(a, b) = (min(p, q), max(p, q))`, which this function does not mutate. Each column is
 `scale · B⁻¹(e_p − e_q)` from it, corrected by `topology_wf` and zeroed outside the island of
 `p` on K.
@@ -831,7 +831,8 @@ end
 """
     _contingency_stage_factors(base_solve, core, topology_wf, topology, contingency_change, post) -> WoodburyFactors
 
-Woodbury factors of the contingency change `contingency_change` on a topology K other than
+Woodbury factors of the contingency change `contingency_change` on the step's topology K
+(`net.topology`, the base network with the components scheduled out at that step) other than
 the base network, over its minimal-rank basis on K. `topology` takes the base network to K,
 whose base-network factors are `topology_wf`, and `post` takes it to K ∪ c. The island labels
 after the change and whether each arc is out are taken on K ∪ c, from `post`. Columns come
@@ -839,7 +840,7 @@ from [`_contingency_stage_columns`](@ref) over the base solves `base_solve(p, q)
 solve shared by several networks runs once when `base_solve` caches it. Modifications of arcs
 with both ends dead on K are left out. When the node-pair basis is singular, the factors fall
 back to the arc form of the contingency change. A modification that changes the susceptance
-of an arc with no DC susceptance raises an error.
+of an arc with no DC susceptance and an end live on K raises an error.
 """
 function _contingency_stage_factors(
     base_solve::F,
@@ -917,7 +918,8 @@ How one row is computed from the monitored arc's base solve. `_ZERO_ROW` is all 
 `_BASE_ROW` the base solve itself. `_CORRECTED_ROW` is the base solve corrected by the
 Woodbury factors `start_factors` when there are any, then by `correction`, and scaled by
 `b_post`. `start_factors` take the base network to the network `correction` starts from: they
-are `nothing` for a row from the base network, and a topology K's factors for a
+are `nothing` for a row from the base network, and the factors of the step's topology K
+(`net.topology`, the base network with the components scheduled out at that step) for a
 contingency-stage row on K ∪ c, whose `correction` is the contingency-stage factors on K.
 """
 struct _RowPlan

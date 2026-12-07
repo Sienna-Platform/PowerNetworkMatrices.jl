@@ -1,7 +1,7 @@
 """
     PostContingencyNetwork(topology::NetworkModification, post_contingency::NetworkModification, contingency_id::Int)
 
-The network after a contingency on a scheduled topology K, keyed by K and the contingency
+The network after a contingency on a scheduled topology, keyed by the step's topology K (`topology`, the base network with the components scheduled out at that step) and the contingency
 change Δ that takes K to K ∪ c. `hash` and `==` compare `topology` and `contingency_change`
 only, so steps that share a topology share one network, and a network on the base topology
 equals the registered contingency's.
@@ -75,7 +75,8 @@ end
 """
     get_contingency_change(net::PostContingencyNetwork) -> NetworkModification
 
-The contingency change Δ of `net`, which takes its topology K to K ∪ c. Δ is
+The contingency change Δ of `net`, which takes its topology K (`net.topology`, the base
+network with the components scheduled out at that step) to K ∪ c. Δ is
 `post_contingency` − `topology` with entries that are zero in every field dropped, except on
 the base topology, where Δ is `post_contingency` itself with all its entries.
 """

@@ -507,8 +507,9 @@ the outage and reused for every later step, and those already out at `t` are dro
 Throws an `ArgumentError` when none remain, since the contingency then changes nothing; see
 [`has_post_contingency_network`](@ref).
 
-Steps on the same topology return equal networks, but each call builds K ∪ c anew through
-the system. Callers that need the networks of many steps loop over the distinct topologies,
+Steps on the same topology return equal networks, but each call builds the network K ∪ c
+anew through the system, where K is the topology at step `t` (the base network with the
+components scheduled out at that step) and c is the outage. Callers that need the networks of many steps loop over the distinct topologies,
 as [`get_topology_index`](@ref) numbers them, and reuse each network for every step on it.
 """
 function get_post_contingency_network(ts::TopologySequence, t::Int, contingency_id::Int)

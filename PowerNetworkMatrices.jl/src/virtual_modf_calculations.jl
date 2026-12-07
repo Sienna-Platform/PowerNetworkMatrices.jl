@@ -204,7 +204,9 @@ auto-applied during `Ybus` construction.
 - `max_cache_size::Int`: Max cache size in MiB per contingency (default: MAX_CACHE_SIZE_MiB)
 - `max_base_solve_cache_bytes::Int`: Bound in bytes on the base solves shared by
         contingency-stage factors (default: MAX_BASE_SOLVE_CACHE_BYTES, 1 GiB). Zero
-        disables the cache; a negative bound throws an `ArgumentError`.
+        disables the cache; a negative bound throws an `ArgumentError`. Each worker
+        `VirtualMODF` holds its own base-solve cache with this bound, so N workers can hold
+        up to N times it.
 - `network_reductions::Vector{NetworkReduction}`: Network reductions to apply
 - `irreducible_buses::IS.ComponentSelector`: Components whose buses the network reductions must
         keep (see [`get_irreducible_bus_numbers`](@ref)). Default: `IS.make_selector()`
@@ -555,7 +557,9 @@ end
 
 The PTDF rows of one monitored arc (an index or a bus pair) on each post-contingency network
 in `networks`, from a single solve of the arc's base column. Each row is the arc's row on the
-network K ∪ c, referenced to the reference buses, with `vmodf`'s cutoff applied.
+network K ∪ c, referenced to the reference buses, with `vmodf`'s cutoff applied. K is the
+step's topology (`network.topology`), the base network with the components scheduled out at
+that step, and c is the contingency.
 
 On a topology K other than the base network, the row is a second Woodbury update, the
 contingency stage K → K ∪ c, of the arc's row on K, with no further solve: the topology stage
@@ -569,9 +573,10 @@ bus, the row is the arc's row on K. When it changes arcs both inside and outside
 islands, the rows are those of the contingency without its arcs outside them, which join
 only buses K cut off.
 
-The call throws for every monitored arc, an out-of-service arc included, when K changes an
-arc with no DC susceptance, or when the contingency reconnects a bus K cuts off or changes
-an arc with no DC susceptance and an end live on K.
+The call throws for every monitored arc, an out-of-service arc included, when K changes the
+susceptance of an arc with no DC susceptance, or when the contingency reconnects a bus K cuts off or changes
+an arc with no DC susceptance and an end live on K. When one network of `networks` is
+rejected, the whole call throws and caches no row.
 
 Rows after a contingency on a scheduled topology come from this function. Querying
 `vmodf[monitored, mod]` with a hand-built `NetworkModification` for K ∪ c gives a correct

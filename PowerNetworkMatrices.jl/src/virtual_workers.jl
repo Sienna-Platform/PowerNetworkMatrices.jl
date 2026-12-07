@@ -30,7 +30,8 @@ end
 
 `vmodf` (a copy of its registered contingencies, same cache bounds) on `core`, a
 [`worker_core`](@ref) of it, with empty Woodbury, contingency-stage, row and base-solve
-caches.
+caches. The worker's caches are bounded like `vmodf`'s, separately: its base-solve cache
+holds up to `max_base_solve_cache_bytes` itself, besides the parent's.
 """
 function VirtualMODF(vmodf::VirtualMODF, core::VirtualFactorCore)
     parent = get_core(vmodf)
