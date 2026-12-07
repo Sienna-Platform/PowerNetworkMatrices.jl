@@ -63,13 +63,12 @@ end
 Base.hash(n::PostContingencyNetwork, h::UInt) = hash(n.key_hash, h)
 
 # Steps on one topology share its modification object, so identity settles most comparisons.
+_same_modification(a::NetworkModification, b::NetworkModification) = a === b || a == b
+
 function Base.:(==)(a::PostContingencyNetwork, b::PostContingencyNetwork)
-    return a.key_hash == b.key_hash &&
-           (a.topology === b.topology || a.topology == b.topology) &&
-           (
-               a.contingency_change === b.contingency_change ||
-               a.contingency_change == b.contingency_change
-           )
+    a.key_hash == b.key_hash || return false
+    _same_modification(a.topology, b.topology) || return false
+    return _same_modification(a.contingency_change, b.contingency_change)
 end
 
 """

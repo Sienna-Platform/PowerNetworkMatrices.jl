@@ -136,6 +136,16 @@ end
         PostContingencyNetwork(network.topology, network.post_contingency, ids["Line1"])
     @test relabeled == network
     @test hash(relabeled) == hash(network)
+    renamed = PNM.NetworkModification(
+        "renamed",
+        PMC._arc_modification_vector(network.topology),
+        PMC._shunt_modification_vector(network.topology),
+        network.topology.is_islanding,
+    )
+    other_label = PostContingencyNetwork(renamed, network.post_contingency, ids["Line3"])
+    @test other_label.topology !== network.topology
+    @test other_label == network
+    @test hash(other_label) == hash(network)
     @test fieldtype(PostContingencyNetwork, :key_hash) === UInt
     @test network.key_hash == hash((network.topology, network.contingency_change))
     @test hash(network, UInt(7)) == hash(network.key_hash, UInt(7))
