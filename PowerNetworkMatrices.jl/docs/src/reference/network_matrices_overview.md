@@ -137,8 +137,10 @@ On a topology other than the base network, the row comes from two Woodbury stage
 K's factors are computed once and reused by every contingency on it.
 On the base topology, the row equals the registered contingency's row bit for bit.
 Rows on K and on K ∪ c follow the rule for islands without a reference bus: an island that the topology, the contingency, or both cut off from every reference bus has zero rows.
-A monitored arc that the contingency opens has a zero row on K ∪ c, and the row is returned before the islands of K ∪ c are examined.
+A monitored arc out of service on K ∪ c has a zero row, returned once the network's factors are built.
 The result is correct, since an open arc carries no flow.
+A network the Woodbury update cannot express throws for every monitored arc, an out-of-service one included.
+Such a network has a topology K that changes an arc with no DC susceptance, or a contingency that reconnects a bus K cuts off or changes an arc with no DC susceptance and an end live on K.
 Indexing a [`VirtualMODF`](@ref) with a hand-built [`NetworkModification`](@ref) for K ∪ c gives the same row, but computes the full combined update from the base network instead of reusing K's factors.
 
 Each post-contingency network on a topology other than the base network has its own contingency-stage Woodbury factors and its own row cache, held in the `PowerMatricesCore.ContingencyStageCache` of the [`VirtualMODF`](@ref).
