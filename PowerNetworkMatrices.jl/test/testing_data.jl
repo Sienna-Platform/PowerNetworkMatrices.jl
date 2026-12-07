@@ -1722,8 +1722,8 @@ end
 # `builder()` rebuilt with the `names` components out; `bus_axis` orders each row's entries.
 # An arc the rebuild drops must give a zero row. With `islands` (bus-number sets of the islands
 # holding a reference bus), an arc is compared only when both endpoints lie in one island, and
-# only on that island's buses; every row must be exactly zero at the buses outside `islands`,
-# and an arc outside them must have an all-zero row.
+# only on that island's buses; every compared row is exactly zero outside its arc's island,
+# and an arc outside the islands must have an all-zero row.
 function _max_error_against_rebuild(
     rows_of_arc,
     arcs,
@@ -1736,7 +1736,6 @@ function _max_error_against_rebuild(
     ref, _ = _ref_ptdf_without(builder, names; kwargs...)
     arc_lookup = PNM.get_arc_lookup(ref)
     bus_lookup = PNM.get_bus_lookup(ref)
-    dead = _positions_outside(bus_axis, islands)
     err = 0.0
     for arc in arcs
         positions = _compared_positions(arc, bus_axis, islands)
@@ -1745,7 +1744,7 @@ function _max_error_against_rebuild(
             continue
         end
         row = rows_of_arc(arc)
-        @test all(j -> iszero(row[j]), dead)
+        @test all(j -> iszero(row[j]), setdiff(eachindex(bus_axis), positions))
         if !haskey(arc_lookup, arc)
             err = max(err, maximum(j -> abs(row[j]), positions))
             continue
@@ -1767,11 +1766,6 @@ function _compared_positions(arc, bus_axis, islands)
     end
     return Int[]
 end
-
-# Positions in `bus_axis` of the buses in none of `islands`; none without `islands`.
-_positions_outside(bus_axis, ::Nothing) = Int[]
-_positions_outside(bus_axis, islands) =
-    [j for (j, bus) in enumerate(bus_axis) if !any(island -> bus in island, islands)]
 
 _transmission(sys, name) = PSY.get_component(PSY.ACTransmission, sys, name)
 
