@@ -28,8 +28,10 @@ end
 """
     VirtualMODF(vmodf::VirtualMODF, core::VirtualFactorCore) -> VirtualMODF
 
-`vmodf` (a copy of its registered contingencies, same cache bound) on `core`, a
-[`worker_core`](@ref) of it, with empty Woodbury and row caches.
+`vmodf` (a copy of its registered contingencies, same cache bounds) on `core`, a
+[`worker_core`](@ref) of it, with empty Woodbury, contingency-stage, row and base-solve
+caches. The worker's caches are bounded like `vmodf`'s, separately: its base-solve cache
+holds up to `max_base_solve_cache_bytes` itself, besides the parent's.
 """
 function VirtualMODF(vmodf::VirtualMODF, core::VirtualFactorCore)
     parent = get_core(vmodf)
@@ -38,9 +40,8 @@ function VirtualMODF(vmodf::VirtualMODF, core::VirtualFactorCore)
     return VirtualMODF(
         core,
         registered,
-        Dict{NetworkModification, WoodburyFactors}(),
-        Dict{NetworkModification, RowCache{RowCacheValue}}(),
         get_max_cache_size_bytes(vmodf),
+        get_max_base_solve_cache_bytes(vmodf),
     )
 end
 
@@ -65,14 +66,6 @@ function get_ptdf_row(
     ) do
         _compute_ptdf_row(vptdf, row, solver)
     end
-end
-
-# The modification of `contingency` and its row cache, created on first use. Caller holds the
-# core's `solver_lock`, which guards every VirtualMODF dictionary.
-function _modf_row_cache!(vmodf::VirtualMODF, contingency)
-    mod = _resolve_modification(vmodf, contingency)
-    rc = get!(() -> _new_modf_row_cache(vmodf), get_row_caches(vmodf), mod)
-    return mod, rc
 end
 
 """
@@ -117,8 +110,11 @@ function get_post_modification_ptdf_row(
     core = get_core(vmodf)
     _check_worker_core(core, solver)
     m = _resolve_monitored_index(vmodf, monitored)
+    row_caches = get_row_caches(vmodf)
+    # The core's `solver_lock` guards every VirtualMODF dictionary.
     mod = @lock core.solver_lock begin
-        resolved, rc = _modf_row_cache!(vmodf, contingency)
+        resolved = _resolve_modification(vmodf, contingency)
+        rc = get(row_caches, resolved, _EMPTY_ROW_CACHE)
         haskey(rc, m) && return copy(rc[m])
         resolved
     end
@@ -126,8 +122,9 @@ function get_post_modification_ptdf_row(
     wf = mod == _BASE_NETWORK ? nothing : get_woodbury_factors(vmodf, mod, solver)
     plan = _base_topology_row_plan(solver, m, _arc_modification_vector(mod), wf)
     stored = apply_cutoff(get_cutoff(core), only(_rows_from_plans(solver, m, (plan,))))
+    # The row cache is created once the row exists, so a solve that throws leaves none.
     @lock core.solver_lock begin
-        _, rc = _modf_row_cache!(vmodf, mod)
+        rc = get!(() -> _new_modf_row_cache(vmodf), row_caches, mod)
         haskey(rc, m) && return copy(rc[m])
         rc[m] = stored
     end

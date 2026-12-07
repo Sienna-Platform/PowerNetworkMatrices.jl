@@ -1722,8 +1722,8 @@ end
 # `builder()` rebuilt with the `names` components out; `bus_axis` orders each row's entries.
 # An arc the rebuild drops must give a zero row. With `islands` (bus-number sets of the islands
 # holding a reference bus), an arc is compared only when both endpoints lie in one island, and
-# only on that island's buses; every row must be exactly zero at the buses outside `islands`,
-# and an arc outside them must have an all-zero row.
+# only on that island's buses; every compared row is exactly zero outside its arc's island,
+# and an arc outside the islands must have an all-zero row.
 function _max_error_against_rebuild(
     rows_of_arc,
     arcs,
@@ -1736,7 +1736,6 @@ function _max_error_against_rebuild(
     ref, _ = _ref_ptdf_without(builder, names; kwargs...)
     arc_lookup = PNM.get_arc_lookup(ref)
     bus_lookup = PNM.get_bus_lookup(ref)
-    dead = _positions_outside(bus_axis, islands)
     err = 0.0
     for arc in arcs
         positions = _compared_positions(arc, bus_axis, islands)
@@ -1745,7 +1744,7 @@ function _max_error_against_rebuild(
             continue
         end
         row = rows_of_arc(arc)
-        @test all(j -> iszero(row[j]), dead)
+        @test all(j -> iszero(row[j]), setdiff(eachindex(bus_axis), positions))
         if !haskey(arc_lookup, arc)
             err = max(err, maximum(j -> abs(row[j]), positions))
             continue
@@ -1768,18 +1767,13 @@ function _compared_positions(arc, bus_axis, islands)
     return Int[]
 end
 
-# Positions in `bus_axis` of the buses in none of `islands`; none without `islands`.
-_positions_outside(bus_axis, ::Nothing) = Int[]
-_positions_outside(bus_axis, islands) =
-    [j for (j, bus) in enumerate(bus_axis) if !any(island -> bus in island, islands)]
-
 _transmission(sys, name) = PSY.get_component(PSY.ACTransmission, sys, name)
 
 _out_set(sys, names) = Set{PSY.Component}(_transmission(sys, n) for n in names)
 
 # `builder()` with one registered outage per distinct entry of `contingencies` (component
 # names). Returns the system, a VirtualMODF on it and the outage id of each entry.
-function _two_tier_fixture(builder, contingencies)
+function _staged_fixture(builder, contingencies)
     sys = builder()
     ids = Dict{Vector{String}, Int}()
     for names in contingencies
@@ -1791,6 +1785,45 @@ function _two_tier_fixture(builder, contingencies)
         ids[names] = IS.get_id(outage)
     end
     return sys, VirtualMODF(VirtualPTDF(sys), sys), ids
+end
+
+# Post-contingency rows of every arc of c_sys14 with "dup" on Line7-out, dup-out and base
+# topologies, queried serially and then, after `clear_caches!`, from `n_tasks` concurrent
+# tasks that each walk the arcs in their own order and so miss and fill the shared factor,
+# row and base-solve caches at the same time. Returns whether every task's rows equal the
+# serial rows bit for bit, the number of networks off the base topology, and the cache
+# statistics after the concurrent queries.
+function _concurrent_post_contingency_rows(n_tasks::Int)
+    sys, vmodf, ids = _staged_fixture(_c_sys14_for_row_batches, [["Line3"]])
+    ts = TopologySequence(
+        vmodf,
+        sys,
+        [_out_set(sys, ["Line7"]), _out_set(sys, ["dup"]), Set{PSY.Component}()],
+    )
+    networks = [get_post_contingency_network(ts, t, ids[["Line3"]]) for t in 1:3]
+    off_base = count(n -> !PNM._on_base_topology(n), networks)
+    arcs = PNM.get_arc_axis(vmodf)
+    rows_by_arc(order) =
+        Dict(arc => get_post_contingency_ptdf_rows(vmodf, arc, networks) for arc in order)
+    serial = rows_by_arc(arcs)
+    clear_caches!(vmodf)
+    ready = Threads.Atomic{Int}(0)
+    start = Base.Event()
+    tasks = [
+        Threads.@spawn begin
+            Threads.atomic_add!(ready, 1)
+            wait(start)
+            rows_by_arc(circshift(arcs, 7 * k))
+        end for k in 1:n_tasks
+    ]
+    while ready[] < n_tasks
+        yield()
+    end
+    notify(start)
+    same = all(fetch.(tasks)) do concurrent
+        all(arc -> all(_bitwise_equal.(concurrent[arc], serial[arc])), arcs)
+    end
+    return (; same, off_base, stats = cache_statistics(vmodf))
 end
 
 # Bus-number sets of the islands holding a reference bus in `builder()` rebuilt with the

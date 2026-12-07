@@ -19,6 +19,7 @@ export BA_Matrix
 export ArcModification
 export ShuntModification
 export ContingencySpec
+export PostContingencyNetwork
 export NetworkModification
 export DegreeTwoReduction
 export IncidenceMatrix
@@ -62,6 +63,7 @@ export branch_flow_limits
 export apply_woodbury_correction
 export clear_all_caches!
 export clear_caches!
+export cache_statistics
 export retain_modifications!
 export compute_woodbury_factors
 export factorize
@@ -108,6 +110,10 @@ export is_arc_out
 export get_in_service_members
 export get_in_service_entry
 export get_arc_shift_injection
+export has_post_contingency_network
+export get_post_contingency_network
+export get_post_contingency_ptdf_rows
+export get_contingency_change
 
 using DocStringExtensions
 import InfrastructureSystems as IS
@@ -286,6 +292,7 @@ import PowerMatricesCore:
     _base_network_factors,
     _basis_columns,
     _post_contingency_bus_labels,
+    _island_labels,
     _woodbury_rank,
     _arcs_fully_opened,
     _arc_modification_vector,
@@ -305,7 +312,22 @@ import PowerMatricesCore:
     _check_worker_core,
     solve_bus_angles!,
     arc_flows!,
-    WoodburyFlowScratch
+    WoodburyFlowScratch,
+    PostContingencyNetwork,
+    _on_base_topology,
+    ContingencyStageCache,
+    get_contingency_factor_cache,
+    get_contingency_change,
+    get_network_row_caches,
+    get_max_base_solve_cache_bytes,
+    _factors_from_base!,
+    _modification_row_plan,
+    _EMPTY_ROW_CACHE,
+    _network_row_cache,
+    _post_contingency_ptdf_rows!,
+    _empty_network_entries!,
+    cache_statistics,
+    clear_caches!
 
 const KLUWrapper = PMC.KLUWrapper
 const AccelerateWrapper = PMC.AccelerateWrapper
