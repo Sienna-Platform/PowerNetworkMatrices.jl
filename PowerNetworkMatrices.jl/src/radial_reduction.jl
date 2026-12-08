@@ -2,7 +2,7 @@
     RadialReduction <: NetworkReduction
 
 Eliminates leaf (degree-1) buses and their branches. Protect specific buses via
-`Ybus(sys; irreducible_buses=...)`.
+`Ybus(sys; irreducible_components=...)`.
 """
 struct RadialReduction <: NetworkReduction end
 

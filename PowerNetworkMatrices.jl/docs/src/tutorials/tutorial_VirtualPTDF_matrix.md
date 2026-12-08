@@ -158,13 +158,13 @@ v_ptdf_combined =
 
 ### Protecting Specific Buses from Reduction
 
-Select the components whose buses the reductions must not eliminate with the `irreducible_buses` keyword. It takes a `ComponentSelector` (see [`get_irreducible_bus_numbers`](@ref)). This example selects buses 1 and 2 by number:
+Select the components whose buses the reductions must not eliminate with the `irreducible_components` keyword. It takes a `ComponentSelector` (see [`get_irreducible_bus_numbers`](@ref)). This example selects buses 1 and 2 by number:
 
 ```@repl tutorial_VirtualPTDF_matrix
 # Protect specific buses from radial reduction
 v_ptdf_protected = VirtualPTDF(sys_2;
     network_reductions = NetworkReduction[RadialReduction()],
-    irreducible_buses = make_selector(b -> get_number(b) in (1, 2), ACBus),
+    irreducible_components = make_selector(b -> get_number(b) in (1, 2), ACBus),
 );
 ```
 

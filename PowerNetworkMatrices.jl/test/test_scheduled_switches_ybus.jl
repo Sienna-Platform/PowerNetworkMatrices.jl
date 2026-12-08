@@ -222,7 +222,7 @@ end
     pins = Set(collect(arc))
     for kwargs in (
         (closed_switches = [switch],),
-        (closed_switches = [switch], irreducible_buses = _branch_selector(switch)),
+        (closed_switches = [switch], irreducible_components = _branch_selector(switch)),
     )
         ybus =
             @test_logs (:warn, r"Zero-impedance closed switch tie_switch .* 0\.03125 pu") min_level =
@@ -240,12 +240,12 @@ end
 
     PSY.set_branch_status!(switch, PSY.DiscreteControlledBranchStatus.CLOSED)
     @test_logs (:warn, r"Zero-impedance branch between two irreducible buses") match_mode =
-        :any PNM.Ybus(sys; irreducible_buses = bus_number_selector(pins))
+        :any PNM.Ybus(sys; irreducible_components = bus_number_selector(pins))
 
     # Rebuilding the same network, as a model does every window, warns once.
     logs, _ = Test.collect_test_logs() do
-        PNM.Ybus(sys; irreducible_buses = bus_number_selector(pins))
-        PNM.Ybus(sys; irreducible_buses = bus_number_selector(pins))
+        PNM.Ybus(sys; irreducible_components = bus_number_selector(pins))
+        PNM.Ybus(sys; irreducible_components = bus_number_selector(pins))
     end
     @test count(
         l ->
@@ -270,7 +270,7 @@ end
     ybus = PNM.Ybus(
         sys;
         closed_switches = [switch],
-        irreducible_buses = bus_number_selector([other]),
+        irreducible_components = bus_number_selector([other]),
     )
     rc = PNM.get_reductions(PNM.get_network_reduction_data(ybus))
     @test PNM.get_closed_switches(rc) == Set(["tie_switch"])
@@ -288,7 +288,7 @@ end
             PNM.Ybus(
                 sys;
                 closed_switches = [switch],
-                irreducible_buses = _branch_selector(switch),
+                irreducible_components = _branch_selector(switch),
             ),
         ),
     )
@@ -320,7 +320,7 @@ end
         ybus = PNM.Ybus(
             sys;
             network_reductions = NetworkReduction[reduction],
-            irreducible_buses = _branch_selector(branch),
+            irreducible_components = _branch_selector(branch),
         )
         @test issubset(ends, PNM.get_bus_axis(ybus))
         @test _exempt_buses(ybus) == ends
@@ -343,7 +343,7 @@ end
         PNM.Ybus(
             sys;
             network_reductions = reductions,
-            irreducible_buses = _branch_selector(crossing),
+            irreducible_components = _branch_selector(crossing),
         )
         nothing
     catch e
@@ -356,7 +356,7 @@ end
     ybus = PNM.Ybus(
         sys;
         network_reductions = reductions,
-        irreducible_buses = _branch_selector(inside),
+        irreducible_components = _branch_selector(inside),
     )
     @test issubset(_arc_bus_numbers(inside), PNM.get_bus_axis(ybus))
 end
@@ -430,7 +430,7 @@ end
         ybus = PNM.Ybus(
             sys;
             network_reductions = NetworkReduction[reduction],
-            irreducible_buses = _branch_selector(trf),
+            irreducible_components = _branch_selector(trf),
         )
         pins = _exempt_buses(ybus)
         @test 103 ∉ pins

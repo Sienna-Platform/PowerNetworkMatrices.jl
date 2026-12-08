@@ -49,7 +49,7 @@ PNM.get_removed_arcs(reduction_data)
 ## Protecting Specific Buses from Reduction
 
 In some cases, you may want to preserve certain buses even if they are radial. Select them with
-a `ComponentSelector` and pass it to the matrix constructor with the `irreducible_buses` keyword.
+a `ComponentSelector` and pass it to the matrix constructor with the `irreducible_components` keyword.
 The reduction keeps the buses of the selected components: a bus keeps itself, a branch keeps its
 end buses, and an injector keeps the bus it connects to. See
 [`get_irreducible_bus_numbers`](@ref) for the rules.
@@ -62,7 +62,7 @@ get_irreducible_bus_numbers(sys, selector)
 ybus_protected = Ybus(
     sys;
     network_reductions = NetworkReduction[RadialReduction()],
-    irreducible_buses = selector,
+    irreducible_components = selector,
 );
 
 # Bus 8 was radial, but preserved from reduction
