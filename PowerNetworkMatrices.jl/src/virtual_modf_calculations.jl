@@ -205,7 +205,7 @@ This is mandatory: the ABA/Woodbury solve runs on the reduced network, so a bran
         keep (see [`get_irreducible_bus_numbers`](@ref)). Default: `IS.make_selector()`
 - `automatically_register_outages::Bool`: Register all system `PSY.UnplannedOutage` attributes (default: true)
 - `closed_switches`: passed to [`Ybus`](@ref), which includes the switches as closed and
-        keeps their buses out of the reductions
+        keeps their arcs
 """
 function VirtualMODF(
     sys::PSY.System;
@@ -254,8 +254,11 @@ function VirtualMODF(
     # `_build_ybus`). Ward's `study_buses` defines the retained network rather
     # than exempting buses, so it is validated against the contingencies — but only the ones
     # this MODF will actually register.
-    automatically_register_outages &&
-        _validate_ward_contingency_coverage(network_reductions, sys)
+    automatically_register_outages && _validate_ward_contingency_coverage(
+        network_reductions,
+        sys,
+        get_zero_impedance_merge_map(get_network_reduction_data(Ymatrix)),
+    )
     for reduction in network_reductions
         Ymatrix = build_reduced_ybus(Ymatrix, sys, reduction)
     end

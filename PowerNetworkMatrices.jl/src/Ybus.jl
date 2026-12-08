@@ -683,14 +683,20 @@ function _buildybus!(
     return (y11, y12, y21, y22, ysh, fb, tb, sb)
 end
 
-# `sparse` sums a bus's diagonal entries in `YBUS_ELTYPE`, rounding after every term. Next to
-# the ~1e6 pu term of a zero-impedance closed switch, each rounding is as large as half a
-# Float32 step there. At the bus positions `switch_buses`, this sums the diagonal in ComplexF64
-# and narrows it once, so the stored diagonal is within `eps(Float32(abs(Y[i, i])))/2` of the
-# sum of its entries. Every other entry keeps the value `sparse` gave it.
+# `sparse` sums a bus's diagonal entries in `YBUS_ELTYPE`, rounding after every term, and the
+# zero-impedance merge sums its buses' diagonals again. Next to the ~1e6 pu term of a
+# zero-impedance closed switch, each rounding is as large as half a Float32 step there. For the
+# bus each end of such a switch merged into, this sums the diagonal of the merged `ybus` in
+# ComplexF64 from the assembly entries and narrows it once, so the stored diagonal is within
+# `eps(Float32(abs(Y[i, i])))/2` of the sum of its entries. `bus_ax` and the assembly entries
+# index the buses before the merge, `merge_map` maps a merged bus to the bus it merged into,
+# and `bus_lookup` indexes `ybus`. Every other entry keeps its value.
 function _narrow_diagonal_once!(
     ybus::SparseArrays.SparseMatrixCSC{YBUS_ELTYPE, Int},
+    bus_lookup::Dict{Int, Int},
     switch_buses::Vector{Int},
+    merge_map::Dict{Int, Int},
+    bus_ax::Vector{Int},
     y11::Vector{YBUS_ELTYPE},
     y12::Vector{YBUS_ELTYPE},
     y21::Vector{YBUS_ELTYPE},
@@ -701,20 +707,23 @@ function _narrow_diagonal_once!(
     sb::Vector{Int},
 )
     isempty(switch_buses) && return
+    position = [bus_lookup[get(merge_map, bus, bus)] for bus in bus_ax]
     diagonal = zeros(ComplexF64, size(ybus, 1))
     for k in eachindex(fb)
-        diagonal[fb[k]] += y11[k]
-        diagonal[tb[k]] += y22[k]
-        if fb[k] == tb[k]
-            diagonal[fb[k]] += y12[k] + y21[k]
+        f = position[fb[k]]
+        t = position[tb[k]]
+        diagonal[f] += y11[k]
+        diagonal[t] += y22[k]
+        if f == t
+            diagonal[f] += y12[k] + y21[k]
         end
     end
     for k in eachindex(sb)
-        diagonal[sb[k]] += ysh[k]
+        diagonal[position[sb[k]]] += ysh[k]
     end
     rows = SparseArrays.rowvals(ybus)
     values = SparseArrays.nonzeros(ybus)
-    for i in switch_buses
+    for i in unique!([bus_lookup[get(merge_map, bus, bus)] for bus in switch_buses])
         for p in SparseArrays.nzrange(ybus, i)
             if rows[p] == i
                 values[p] = YBUS_ELTYPE(diagonal[i])
@@ -826,15 +835,18 @@ and network reductions while maintaining connectivity analysis.
   never merged.
 - `closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch}`: switches included as
   closed regardless of `branch_status`, provided they are available; their names are
-  recorded in the reduction container (`get_closed_switches`). The reductions keep their
-  buses as irreducible buses. Each must be a component of `sys`. A switch that
+  recorded in the reduction container (`get_closed_switches`). Each must be a component of
+  `sys`. A closed switch keeps its arc like a selected AC branch: the zero-impedance merge
+  never joins its two ends, and other zero-impedance branches at its buses still merge them
+  into neighbouring buses. The radial and degree-two reductions keep the buses its ends
+  merge into, and a `WardReduction` must keep them as study buses. A switch that
   `ZeroImpedanceBranchReduction` would merge (series admittance at or above its
   susceptance threshold; `r == x == 0` takes `1/min_x_eps`, 1e6 pu by default) stays an arc
   instead. It is exact in the DC matrices (`BA_Matrix`, `ABA_Matrix`, Float64) but
-  approximate in the `YBUS_ELTYPE` (ComplexF32) Y-bus: the diagonal of each of its buses
-  is summed in Float64 and stored once, so it is within `eps(Float32(abs(Y[i, i])))/2` of
-  its exact value, about 0.03125 pu near 1e6 pu and 0.0625 pu near 2e6 pu. Building with such a
-  switch warns once per switch.
+  approximate in the `YBUS_ELTYPE` (ComplexF32) Y-bus: the diagonal of each bus its ends
+  merge into is summed in Float64 and stored once, so it is within
+  `eps(Float32(abs(Y[i, i])))/2` of its exact value, about 0.03125 pu near 1e6 pu and
+  0.0625 pu near 2e6 pu. Building with such a switch warns once per switch.
 
 # Returns
 - `Ybus`: Constructed Y-bus matrix with network topology and electrical parameters
@@ -875,14 +887,19 @@ function _build_ybus(
     network_reductions, zero_impedance_reduction =
         _split_zero_impedance_reduction(network_reductions)
     _validate_closed_switches(sys, closed_switches)
-    # The reductions never remove a switch the build closed, so its buses join the
-    # irreducible buses.
+    # A closed switch is kept like a selected branch: the zero-impedance merge keeps its arc,
+    # and its buses join the exempt buses, so the radial and degree-two reductions keep the
+    # buses its ends merge into.
     exempt = copy(irreducible_buses)
+    kept_arcs = copy(user_kept_arcs)
+    kept_branches = copy(user_kept_branches)
     forced_closed = Set{String}()
     for switch in closed_switches
         PSY.get_available(switch) || continue
         push!(forced_closed, PSY.get_name(switch))
         _add_component_buses!(exempt, switch)
+        _add_component_arcs!(kept_arcs, switch)
+        _add_kept_branch!(kept_branches, switch)
     end
     ref_bus_numbers = Set{Int}()
     # Stored angles of the swing (REF) buses, used to pick the smallest-angle swing as the
@@ -894,8 +911,8 @@ function _build_ybus(
         reductions = ReductionContainer(;
             exempt_buses = exempt,
             closed_switches = forced_closed,
-            user_kept_arcs = user_kept_arcs,
-            user_kept_branches = user_kept_branches,
+            user_kept_arcs = kept_arcs,
+            user_kept_branches = kept_branches,
             zero_impedance_reduction = zero_impedance_reduction,
         ),
     )
@@ -952,6 +969,8 @@ function _build_ybus(
         standard_loads,
     )
     zero_impedance_merges = _zero_impedance_merges(nr, sys, zero_impedance_reduction)
+    # Read from the branch maps before the merge renumbers their arcs.
+    switch_buses = _zero_impedance_switch_buses(nr, zero_impedance_reduction)
     _stamp_merged_branches_as_shunts!(
         y11,
         y12,
@@ -1006,9 +1025,6 @@ function _build_ybus(
         busnumber,  # size (rows) - setting this explicitly is necessary for the case there are no branches
         busnumber,  # size (columns) - setting this explicitly is necessary for the case there are no branches
     )
-    switch_buses =
-        _zero_impedance_switch_bus_indices(nr, zero_impedance_reduction, bus_lookup)
-    _narrow_diagonal_once!(ybus, switch_buses, y11, y12, y21, y22, ysh, fb, tb, sb)
     SparseArrays.dropzeros!(ybus)
 
     if make_arc_admittance_matrices
@@ -1066,6 +1082,21 @@ function _build_ybus(
     if !isempty(zero_impedance_merges)
         ybus = _apply_reduction(ybus, zero_impedance_merges)
     end
+    _narrow_diagonal_once!(
+        get_data(ybus),
+        get_bus_lookup(ybus),
+        switch_buses,
+        get_zero_impedance_merge_map(zero_impedance_merges),
+        bus_ax,
+        y11,
+        y12,
+        y21,
+        y22,
+        ysh,
+        fb,
+        tb,
+        sb,
+    )
     for reduction in network_reductions
         ybus = build_reduced_ybus(ybus, sys, reduction)
     end
@@ -2533,14 +2564,19 @@ end
 # A Ward equivalent replaces the external network wholesale, so it cannot keep a bus outside
 # the study area.
 function _validate_exempt_buses_in_study_area(ybus::Ybus, study_buses::Vector{Int})
-    kept = get_reduction_exempt_buses(get_reductions(get_network_reduction_data(ybus)))
+    nrd = get_network_reduction_data(ybus)
+    merge_map = get_zero_impedance_merge_map(nrd)
+    kept = Set{Int}(
+        get(merge_map, bus, bus) for bus in get_reduction_exempt_buses(get_reductions(nrd))
+    )
     outside = sort!(collect(setdiff(kept, study_buses)))
     isempty(outside) && return
     throw(
         IS.DataFormatError(
             "WardReduction study_buses exclude the buses $(outside), which the reductions \
-            must keep for irreducible_buses or closed_switches. Add them to study_buses or \
-            remove the components that keep them.",
+            must keep for irreducible_buses or closed_switches (a bus merged by the \
+            zero-impedance reduction counts as the bus it merged into). Add them to \
+            study_buses or remove the components that keep them.",
         ),
     )
 end

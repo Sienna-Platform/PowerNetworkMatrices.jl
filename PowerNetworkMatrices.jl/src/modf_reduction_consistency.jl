@@ -108,11 +108,13 @@ Reject a `WardReduction` whose study area does not contain every branch the MODF
 `study_buses` *defines* the network Ward retains, unlike the radial/degree-two irreducible
 set, which only exempts buses from elimination. A contingency on a branch outside it cannot
 survive: the arc is gone after the reduction, and every query for that contingency resolves
-to the base-case row.
+to the base-case row. `merge_map` maps each bus the zero-impedance reduction merged to the
+bus it merged into; a branch end counts as that bus.
 """
 function _validate_ward_contingency_coverage(
     reductions::Vector{NetworkReduction},
     sys::PSY.System,
+    merge_map::Dict{Int, Int},
 )
     wards = filter(_is_ward, reductions)
     isempty(wards) && return
@@ -124,7 +126,8 @@ function _validate_ward_contingency_coverage(
         for branch in relevant
             buses = Set{Int}()
             _add_arc_buses!(buses, branch)
-            issubset(buses, study) || push!(outside, PSY.get_name(branch))
+            all(bus -> get(merge_map, bus, bus) in study, buses) ||
+                push!(outside, PSY.get_name(branch))
         end
         isempty(outside) && continue
         sort!(outside)

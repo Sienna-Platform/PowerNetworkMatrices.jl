@@ -147,7 +147,7 @@ _get_shunts(::PSY.SeriesCompensator) = (zero(ComplexF64), zero(ComplexF64))
     fate = if _is_transformer(b)
         "ZeroImpedanceBranchReduction excludes transformer arcs, so the substituted reactance is retained."
     else
-        "This branch will be reduced by ZeroImpedanceBranchReduction unless its endpoints are irreducible."
+        "ZeroImpedanceBranchReduction merges its ends unless it keeps the arc."
     end
     @warn "Branch $(get_name(b)) has r=0.0 and x=0.0; substituting x=$(min_x_eps) to avoid division by zero. $fate"
     return

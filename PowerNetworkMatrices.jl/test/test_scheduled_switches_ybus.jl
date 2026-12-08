@@ -252,11 +252,21 @@ end
     @test _has_arc(selected, arc)
 end
 
+# A zero-impedance line from bus `from_no` to bus `to_no`, on the existing arc between them in
+# that orientation when there is one.
 function _add_zero_impedance_line!(sys, name, from_no, to_no)
     from_bus = only(PSY.get_components(b -> PSY.get_number(b) == from_no, PSY.ACBus, sys))
     to_bus = only(PSY.get_components(b -> PSY.get_number(b) == to_no, PSY.ACBus, sys))
-    arc = PSY.Arc(; from = from_bus, to = to_bus)
-    PSY.add_component!(sys, arc)
+    existing = [
+        arc for arc in PSY.get_components(PSY.Arc, sys) if
+        PSY.get_from(arc) === from_bus && PSY.get_to(arc) === to_bus
+    ]
+    if isempty(existing)
+        arc = PSY.Arc(; from = from_bus, to = to_bus)
+        PSY.add_component!(sys, arc)
+    else
+        arc = only(existing)
+    end
     line = PSY.Line(; input_basis = u"CU",
         name = name,
         available = true,
@@ -273,26 +283,136 @@ function _add_zero_impedance_line!(sys, name, from_no, to_no)
     return line
 end
 
-@testset "The zero-impedance merge keeps the buses of a closed switch" begin
+@testset "A closed switch keeps its arc and the merge picks the bus it keeps by type" begin
     sys, switch, (a, b) = _sys_with_open_switch()
     # A jumper between the switch's buses, in the reverse orientation so it is its own arc.
     _add_zero_impedance_line!(sys, "reverse_jumper", b, a)
     ybus = @test_logs (
         :info,
-        r"\(3, 1\) is not merged: buses 3 and 1 are both buses of closed switches",
+        r"\(3, 1\) is not merged: merging it would join the ends of kept arc \(1, 3\)",
     ) match_mode =
         :any PNM.Ybus(sys; closed_switches = [switch])
     @test _has_arc(ybus, (b, a))
     @test _has_arc(ybus, (a, b))
 
-    # A switch bus survives a merge even against a stronger bus type (bus 4 is REF).
-    sys, switch, (a, _) = _sys_with_open_switch()
+    # With a zero-impedance switch, both skips warn about the switch instead, once.
+    sys, switch, (a, b) =
+        _sys_with_open_switch(; x = 0.0, r = 0.0, name = "zero_switch_with_jumper")
+    _add_zero_impedance_line!(sys, "reverse_jumper", b, a)
+    logs, ybus = Test.collect_test_logs(; min_level = Logging.Info) do
+        PNM.Ybus(sys; closed_switches = [switch])
+    end
+    @test count(l -> occursin("closed switch zero_switch_with_jumper ", l.message), logs) ==
+          1
+    @test !any(l -> occursin("is not merged", l.message), logs)
+    @test _has_arc(ybus, (b, a))
+    @test _has_arc(ybus, (a, b))
+
+    # A switch bus merges into a stronger bus type (bus 4 is REF), and the switch's arc moves
+    # with it.
+    sys, switch, (a, b) = _sys_with_open_switch()
     @test PSY.get_bustype(
         only(PSY.get_components(x -> PSY.get_number(x) == 4, PSY.ACBus, sys)),
     ) == PSY.ACBusTypes.REF
     _add_zero_impedance_line!(sys, "ref_jumper", 4, a)
     nrd = PNM.get_network_reduction_data(PNM.Ybus(sys; closed_switches = [switch]))
-    @test PNM.get_zero_impedance_merge_map(nrd) == Dict(4 => a)
+    @test PNM.get_zero_impedance_merge_map(nrd) == Dict(a => 4)
+    @test PNM.get_arc_tuple(switch, nrd) == (4, b)
+end
+
+# c_sys14 with a zero-impedance switch "zero_tie_13" from bus 1 to bus 3, open by its status,
+# and a zero-impedance jumper beside Line3 (2 -> 3). Buses 2 and 3 are both PV, so the jumper
+# merges bus 3 into bus 2 (the from-bus), and the switch's arc becomes (1, 2).
+function _sys14_with_switch_and_jumper()
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    buses = sort!(collect(PSY.get_components(PSY.ACBus, sys)); by = PSY.get_number)
+    arc = PSY.Arc(buses[1], buses[3])
+    PSY.add_component!(sys, arc)
+    switch = PSY.DiscreteControlledACBranch(nothing)
+    switch.name = "zero_tie_13"
+    switch.arc = arc
+    switch.x = 0.0
+    switch.r = 0.0
+    switch.rating = 10.0
+    switch.available = true
+    PSY.set_branch_status!(switch, PSY.DiscreteControlledBranchStatus.OPEN)
+    PSY.add_component!(sys, switch)
+    _add_zero_impedance_line!(sys, "jumper_23", 2, 3)
+    return sys, switch
+end
+
+@testset "A zero-impedance closed switch keeps its arc while a jumper merges one of its buses" begin
+    sys, switch = _sys14_with_switch_and_jumper()
+    logs, ybus = Test.collect_test_logs() do
+        PNM.Ybus(sys; closed_switches = [switch])
+    end
+    @test count(
+        l -> l.level == Logging.Warn && occursin("closed switch zero_tie_13 ", l.message),
+        logs,
+    ) == 1
+    nrd = PNM.get_network_reduction_data(ybus)
+    @test PNM.get_zero_impedance_merge_map(nrd) == Dict(3 => 2)
+    @test PNM.get_arc_tuple(switch, nrd) == (1, 2)
+    @test (1, 2) in PNM.get_arc_axis(nrd)
+    @test get_dc_arc_susceptance(switch, nrd) == 1e6
+
+    # The same merge without the switch: closing it adds its series admittance
+    # y = 1/(1e-6 im) between buses 1 and 2 and changes no other entry.
+    open_ybus = PNM.Ybus(sys)
+    @test PNM.get_bus_axis(open_ybus) == PNM.get_bus_axis(ybus)
+    lookup = PNM.get_bus_lookup(ybus)
+    i, j = lookup[1], lookup[2]
+    y = 1 / complex(0.0, 1e-6)
+    expected = zeros(ComplexF64, size(ybus.data))
+    expected[i, i] = expected[j, j] = y
+    expected[i, j] = expected[j, i] = -y
+    difference = ComplexF64.(ybus.data) - ComplexF64.(open_ybus.data)
+    # Each Float32 entry is within half a Float32 step of its exact value.
+    half_step(m, k, l) = eps(Float32(abs(m[k, l]))) / 2
+    for (k, l) in ((i, i), (j, j), (i, j), (j, i))
+        @test abs(difference[k, l] - expected[k, l]) <=
+              half_step(ybus.data, k, l) + half_step(open_ybus.data, k, l)
+        difference[k, l] = expected[k, l]
+    end
+    @test difference == expected
+
+    # The diagonal of the merged bus is summed in Float64 and narrowed once.
+    for bus in (1, 2)
+        err, bound = _row_sum_error_and_bound(ybus, open_ybus, bus)
+        @test bound == eps(Float32(1e6)) / 2
+        @test err <= bound
+    end
+end
+
+@testset "Ward reduction accepts a closed switch bus merged into a study bus" begin
+    sys, switch =
+        _c_sys14_with_switch_on_merged_bus(PSY.DiscreteControlledBranchStatus.OPEN)
+    # Bus 14 is outside the study area but merges into bus 13 inside it.
+    study = [1, 2, 3, 4, 5, 6, 11, 12, 13]
+    ybus = PNM.Ybus(
+        sys;
+        closed_switches = [switch],
+        network_reductions = NetworkReduction[WardReduction(study)],
+    )
+    nrd = PNM.get_network_reduction_data(ybus)
+    @test PNM.get_zero_impedance_merge_map(nrd) == Dict(14 => 13)
+    @test sort(PNM.get_bus_axis(ybus)) == study
+    # The merge puts the switch beside Line14 (12 -> 13).
+    @test any(br -> br === switch, PNM.get_parallel_branch_map(nrd)[(12, 13)])
+
+    # Bus 12 is a bus of the switch, so a study area without it is rejected.
+    err = try
+        PNM.Ybus(
+            sys;
+            closed_switches = [switch],
+            network_reductions = NetworkReduction[WardReduction(setdiff(study, [12]))],
+        )
+        nothing
+    catch e
+        e
+    end
+    @test err isa IS.DataFormatError
+    @test occursin("[12]", sprint(showerror, err))
 end
 
 @testset "closed_switches rejects a switch that is not in the system" begin
@@ -301,7 +421,7 @@ end
     @test_throws IS.ConflictingInputsError PNM.Ybus(sys; closed_switches = [foreign_switch])
 end
 
-@testset "ReductionContainer records closed switches and folds their buses into the irreducible set" begin
+@testset "ReductionContainer records closed switches, keeps their arcs and folds their buses into the exempt set" begin
     sys, switch, arc = _sys_with_open_switch()
     pins = Set(collect(arc))
     other = first(
@@ -316,6 +436,8 @@ end
     rc = PNM.get_reductions(PNM.get_network_reduction_data(ybus))
     @test PNM.get_closed_switches(rc) == Set(["tie_switch"])
     @test PNM.get_reduction_exempt_buses(rc) == union(pins, Set([other]))
+    @test PNM.get_user_kept_arcs(rc) == Set([arc])
+    @test PNM.get_user_kept_branches(rc) == Set([IS.get_id(switch)])
 
     @test rc != PNM.ReductionContainer(; exempt_buses = Set([other]))
     empty!(rc)
@@ -335,6 +457,8 @@ end
     )
     @test isempty(PNM.get_closed_switches(rc_unavailable))
     @test isempty(PNM.get_reduction_exempt_buses(rc_unavailable))
+    @test isempty(PNM.get_user_kept_arcs(rc_unavailable))
+    @test isempty(PNM.get_user_kept_branches(rc_unavailable))
 end
 
 @testset "Reductions keep the buses of branches selected as irreducible" begin

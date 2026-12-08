@@ -1,21 +1,28 @@
 """
 Holds the Ybus build configuration and the applied reduction specs.
 
-- `exempt_buses`: the buses every reduction keeps: those selected by
+- `exempt_buses`: the buses the radial and degree-two reductions keep: those selected by
   `Ybus(sys; irreducible_buses)`, the buses of each closed switch, and the buses internal
   callers pass to the build
 - `closed_switches`: names of the available switches passed as `Ybus(sys; closed_switches)`,
   included in the network as closed regardless of their `branch_status`
-- `user_kept_arcs`: the `(from, to)` bus numbers of every selected AC branch and
-  transformer winding; the zero-impedance merge never joins the two ends of one
-- `user_kept_branches`: the ids of the selected branches. When the merge skips a
-  zero-impedance arc, it logs at debug level if a selected branch on that arc is what kept it,
-  and at info level otherwise
+- `user_kept_arcs`: the `(from, to)` bus numbers of every selected AC branch, transformer
+  winding and closed switch; the zero-impedance merge never joins the two ends of one
+- `user_kept_branches`: the ids of the selected branches and closed switches
 
-The zero-impedance, radial and degree-two reductions exempt `exempt_buses` (see
-`get_reduction_exempt_buses`); per-step `NetworkReductionData.irreducible_buses` adds each
-reduction's system-derived complement on top. A Ward reduction keeps only its study buses,
-so it rejects a study area that leaves out any of them.
+The zero-impedance merge reads only the kept arcs: it can merge an exempt bus into another
+bus, so a selected branch or a closed switch keeps its arc while its buses merge like any
+other. The radial and degree-two reductions read only `exempt_buses` (see
+`get_reduction_exempt_buses`), each resolved to the bus it merged into, so they keep the
+merged ends of every selected branch and closed switch; per-step
+`NetworkReductionData.irreducible_buses` adds each reduction's system-derived complement on
+top. A Ward reduction keeps only its study buses, so it rejects a study area that leaves out
+any exempt bus, resolved the same way.
+
+When the merge skips a zero-impedance arc to keep a kept arc, it warns once per closed
+switch if a zero-impedance closed switch is on the skipped arc or on the kept arc (see
+[`Ybus`](@ref)). Otherwise it logs at debug level if a selected branch on the skipped arc is
+itself zero-impedance, and at info level naming both arcs if not.
 """
 @kwdef mutable struct ReductionContainer
     exempt_buses::Set{Int} = Set{Int}()
@@ -39,24 +46,27 @@ get_closed_switches(rb::ReductionContainer) = rb.closed_switches
 """
     get_reduction_exempt_buses(rb::ReductionContainer) -> Set{Int}
 
-The buses the zero-impedance, radial and degree-two reductions keep: those selected by
+The buses the radial and degree-two reductions keep: those selected by
 `Ybus(sys; irreducible_buses)`, the buses of every switch in [`get_closed_switches`](@ref),
-and the buses internal callers pass to the build (VirtualMODF outage protection).
+and the buses internal callers pass to the build (VirtualMODF outage protection). The
+zero-impedance merge can merge them; the reductions then keep the bus each merged into.
 """
 get_reduction_exempt_buses(rb::ReductionContainer) = rb.exempt_buses
 
 """
 $(TYPEDSIGNATURES)
 
-Return the `(from, to)` bus-number pairs of the selected AC branches and transformer
-windings. The zero-impedance merge never joins the two ends of a kept arc into one bus.
+Return the `(from, to)` bus-number pairs of the selected AC branches, transformer windings
+and closed switches (see [`get_closed_switches`](@ref)). The zero-impedance merge never
+joins the two ends of a kept arc into one bus.
 """
 get_user_kept_arcs(rb::ReductionContainer) = rb.user_kept_arcs
 
 """
 $(TYPEDSIGNATURES)
 
-Return the ids of the selected branches whose arcs the zero-impedance merge keeps.
+Return the ids of the selected branches and closed switches whose arcs the zero-impedance
+merge keeps.
 """
 get_user_kept_branches(rb::ReductionContainer) = rb.user_kept_branches
 get_zero_impedance_reduction(rb::ReductionContainer) = rb.zero_impedance_reduction

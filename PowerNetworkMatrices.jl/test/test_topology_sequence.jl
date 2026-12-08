@@ -1202,3 +1202,51 @@ end
         @test err < 1e-10
     end
 end
+
+# `_corridor_with_zero_impedance_s92(status)` with a zero-impedance jumper beside L79
+# (7 -> 9). Buses 7 and 9 are both PV, so the jumper merges bus 9, an end of s92, into bus 7.
+function _corridor_with_s92_on_merged_bus(status)
+    sys = _corridor_with_zero_impedance_s92(status)
+    _add_test_line!(sys, "j79", PSY.get_arc(_transmission(sys, "L79")), 0.0, 1e-6)
+    return sys
+end
+
+@testset "Opening a zero-impedance switch whose bus merges through a TopologySequence matches a rebuild" begin
+    # The switch is kept as passed in closed_switches, or as scheduled: closed by its status
+    # and selected through irreducible_buses.
+    selector = make_selector(PSY.DiscreteControlledACBranch, "s92")
+    for (status, kwargs) in (
+        (
+            PSY.DiscreteControlledBranchStatus.OPEN,
+            sys -> (; closed_switches = [_transmission(sys, "s92")]),
+        ),
+        (PSY.DiscreteControlledBranchStatus.CLOSED, _ -> (; irreducible_buses = selector)),
+    )
+        sys = _corridor_with_s92_on_merged_bus(status)
+        switch = _transmission(sys, "s92")
+        vptdf = VirtualPTDF(sys; kwargs(sys)...)
+        vmodf = VirtualMODF(vptdf, sys; automatically_register_outages = false)
+        nr = get_network_reduction_data(vmodf)
+        @test PNM.get_zero_impedance_merge_map(nr) == Dict(9 => 7)
+        arc = PNM.get_arc_tuple(switch, nr)
+        @test arc == (7, 2)
+        @test PNM.get_direct_branch_map(nr)[arc] === switch
+        @test get_dc_arc_susceptance(switch, nr) == 1 / PNM.ZERO_IMPEDANCE_X_EPSILON
+        ts = TopologySequence(
+            vmodf, sys, [Set{PSY.Component}(), Set{PSY.Component}([switch])])
+        @test !is_arc_out(ts, arc, 1)
+        @test is_arc_out(ts, arc, 2)
+
+        arcs = PNM.get_arc_axis(vmodf)
+        buses = PNM.get_bus_axis(vmodf)
+        for (t, names) in ((1, String[]), (2, ["s92"]))
+            err = _max_error_against_rebuild(
+                a -> ts[a, t], arcs, buses, names;
+                builder = () -> _corridor_with_s92_on_merged_bus(
+                    PSY.DiscreteControlledBranchStatus.CLOSED),
+                irreducible_buses = selector,
+            )
+            @test err < 1e-10
+        end
+    end
+end

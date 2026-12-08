@@ -406,6 +406,25 @@ end
     )
 end
 
+@testset "VirtualMODF Ward accepts an outaged branch whose bus merges into a study bus" begin
+    sys, switch =
+        _c_sys14_with_switch_on_merged_bus(PSY.DiscreteControlledBranchStatus.CLOSED)
+    PSY.add_supplemental_attribute!(sys, switch, _fixed_outage())
+    # Bus 14 is outside the study area but merges into bus 13 inside it.
+    study = [1, 2, 3, 4, 5, 6, 11, 12, 13]
+    vmodf = VirtualMODF(sys; network_reductions = NetworkReduction[WardReduction(study)])
+    nrd = get_network_reduction_data(vmodf)
+    @test PNM.get_zero_impedance_merge_map(nrd) == Dict(14 => 13)
+    @test any(br -> br === switch, PNM.get_parallel_branch_map(nrd)[(12, 13)])
+    @test length(get_registered_contingencies(vmodf)) == 1
+
+    # Bus 12 is an end of the outaged switch, so a study area without it is rejected.
+    @test_throws IS.ConflictingInputsError VirtualMODF(
+        sys;
+        network_reductions = NetworkReduction[WardReduction(setdiff(study, [12]))],
+    )
+end
+
 @testset "VirtualMODF reduced+protected matches unreduced at common buses (RTS)" begin
     # Seed the candidate set with a branch that WOULD be reduced away, so the
     # protection path is exercised numerically and not just on retained backbone
