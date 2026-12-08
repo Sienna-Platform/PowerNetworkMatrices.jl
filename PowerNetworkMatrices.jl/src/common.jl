@@ -353,8 +353,8 @@ _ba_arc_susceptance(
 ) = _ba_arc_susceptance(entry, nr) + _ba_arc_susceptance(added, nr)
 
 function _ba_arc_susceptance(nr::NetworkReductionData, arc::Tuple{Int, Int})
-    entry, _ = _resolve_arc_entry(nr, arc)
-    added = get(get_added_arc_impedance_map(nr), arc, nothing)
+    key, entry = _resolve_arc_entry(nr, arc)
+    added = get(get_added_arc_impedance_map(nr), key, nothing)
     # A Ward equivalent alone on its arc is the entry itself.
     if added === entry
         added = nothing
@@ -372,21 +372,40 @@ _ba_entry_susceptance(entry, added::PSY.GenericArcImpedance, nr::NetworkReductio
 """
     get_effective_series_susceptance(segment, nr::NetworkReductionData) -> Float64
 
-Series susceptance of `segment` as the assembled matrices see it: the stored `1/(tap*x)`,
-or the reduction's minimum retained impedance substituted whenever `x == 0`.
+Series susceptance of `segment` from its component data: the stored `1/(tap*x)`, or the
+reduction's minimum retained impedance substituted whenever `x == 0`.
 
-This agrees with `Ybus` and `BA_Matrix` for any branch with `x != 0`. `get_series_susceptance`
-returns the stored value instead, and throws rather than returning a non-finite result.
+`get_series_susceptance` returns the stored value instead, and throws rather than returning
+a non-finite result.
 
-A purely resistive branch (`r > 0, x == 0`) is outside that agreement: this accessor still
-substitutes here, but `Ybus`'s `equivalent_branch` substitutes only when both `r` and `x`
-are zero, so such a branch has no DC coupling in `BA_Matrix` (susceptance `0.0`) while this
-returns the substituted value. So is a transformer with an active impedance correction:
-this returns the uncorrected component value, while `BA_Matrix` takes the corrected
-Ybus-derived value for a symmetric arc (`_ba_arc_susceptance`).
+DC models should use [`get_dc_arc_susceptance`](@ref), which matches `BA_Matrix`.
 """
 get_effective_series_susceptance(segment::PSY.ACTransmission, nr::NetworkReductionData) =
     _finite_series_susceptance(segment, nr)
+
+"""
+    get_dc_arc_susceptance(segment, nr::NetworkReductionData) -> Float64
+
+DC susceptance of `segment` as `BA_Matrix` uses it for the arc `segment` occupies, before any
+[`apply_ybus_modification!`](@ref) scaling.
+
+`segment` is any arc entry: a line, transformer, switch or three-winding winding, a
+`GenericArcImpedance` Ward equivalent, a `BranchesSeries` chain, or a parallel group
+(including one built from a subset of a group's members, which need not be registered in `nr`).
+
+  - A symmetric branch takes `1/x` of its Ybus two-port, so an impedance correction applies and
+    a purely resistive branch (`x == 0`, nonzero `r`) gets `0.0`: it has no DC coupling.
+  - A branch with `r == x == 0` takes `nr`'s minimum retained impedance as its reactance.
+  - A phase-shifting transformer takes its component susceptance.
+  - A parallel group takes the sum of its members' values; a series chain takes the
+    series combination of its segments' component susceptances.
+
+This returns `segment`'s value only. When `get_added_arc_impedance_map(nr)` holds a Ward
+equivalent beside a physical entry on the same arc, `BA_Matrix` uses the sum of
+`get_dc_arc_susceptance` of the two.
+"""
+get_dc_arc_susceptance(segment::PSY.ACTransmission, nr::NetworkReductionData)::Float64 =
+    _ba_arc_susceptance(segment, nr)
 
 """
     compute_parallel_multiplier(bp::AbstractBranchesParallel, branch, nr) -> Float64
@@ -436,30 +455,46 @@ function get_series_phase_shift(bp::AbstractBranchesParallel, nr::NetworkReducti
     return b_alpha / b_total
 end
 
-# Single traversal of the reduction maps, shared by every arc-keyed accessor below. Probe order
-# is load-bearing: a direct branch must win over a composite arc on the same key. `reversed` is
-# true only for a group found under the opposite orientation — the direct and added maps are
-# probed forward only, matching the pre-consolidation behavior pinned in
-# `test_arc_resolution_characterization.jl`. Non-throwing: callers gate on `found`, not on the
-# placeholder entry.
-function _probe_arc_entry(nr::NetworkReductionData, arc::Tuple{Int, Int})
+# Single traversal of the reduction maps, shared by every arc-keyed accessor below. Returns
+# `(found, key, entry)`: `key` is the key `entry` is filed under, the reverse of `arc` when
+# only the reverse is stored. Probe order is load-bearing: every map is probed forward before
+# any direct or added-arc entry is taken in reverse, so a direct branch wins over a composite
+# arc on the same key, a direct arc keeps its own key beside an anti-parallel twin, and a
+# series chain or parallel group answers a query on its reverse before a direct branch filed
+# on that reverse does. Non-throwing: callers gate on `found`, not on the placeholder entry.
+# Inlined so that callers do not box the returned tuple, whose entry type is abstract.
+@inline function _probe_arc_entry(nr::NetworkReductionData, arc::Tuple{Int, Int})
     direct_map = get_direct_branch_map(nr)
-    haskey(direct_map, arc) && return (true, direct_map[arc], false)
+    haskey(direct_map, arc) && return (true, arc, direct_map[arc])
     rev = (arc[2], arc[1])
-    for map in (get_series_branch_map(nr), get_parallel_branch_map(nr))
-        haskey(map, arc) && return (true, map[arc], false)
-        haskey(map, rev) && return (true, map[rev], true)
-    end
+    series_map = get_series_branch_map(nr)
+    haskey(series_map, arc) && return (true, arc, series_map[arc])
+    haskey(series_map, rev) && return (true, rev, series_map[rev])
+    parallel_map = get_parallel_branch_map(nr)
+    haskey(parallel_map, arc) && return (true, arc, parallel_map[arc])
+    haskey(parallel_map, rev) && return (true, rev, parallel_map[rev])
     added_map = get_added_arc_impedance_map(nr)
-    haskey(added_map, arc) && return (true, added_map[arc], false)
-    return (false, nothing, false)
+    haskey(added_map, arc) && return (true, arc, added_map[arc])
+    haskey(direct_map, rev) && return (true, rev, direct_map[rev])
+    haskey(added_map, rev) && return (true, rev, added_map[rev])
+    return (false, arc, nothing)
 end
 
-function _resolve_arc_entry(nr::NetworkReductionData, arc::Tuple{Int, Int})
-    found, entry, reversed = _probe_arc_entry(nr, arc)
-    found || return error("Arc $(arc) not found in any network reduction map.")
-    return (entry, reversed)
+# The stored key and the entry of `arc`, as `_probe_arc_entry` finds them. The entry is in
+# `arc`'s frame when `key == arc` and in the reverse frame otherwise. Throws when no map
+# holds `arc` or its reverse.
+@inline function _resolve_arc_entry(nr::NetworkReductionData, arc::Tuple{Int, Int})
+    found, key, entry = _probe_arc_entry(nr, arc)
+    found || _throw_unknown_arc(arc)
+    return (key, entry)
 end
+
+@noinline _throw_unknown_arc(arc::Tuple{Int, Int}) = throw(
+    ArgumentError(
+        "Arc $(arc) is in none of the direct, series, parallel or added-arc " *
+        "impedance maps of the network reduction data, in either orientation.",
+    ),
+)
 
 _segment_phase_shift(seg::PSY.ACTransmission, ::NetworkReductionData) =
     get_series_phase_shift(seg)
@@ -496,12 +531,22 @@ This is the α that `BA_Matrix` deliberately excludes from its susceptances
 (`_ba_arc_susceptance`); the DC solver applies it as the injection
 [`arc_dc_shift_injection`](@ref).
 """
-function arc_dc_phase_shift(nr::NetworkReductionData, arc::Tuple{Int, Int})
-    entry, reversed = _resolve_arc_entry(nr, arc)
-    # An added Ward arc is a `GenericArcImpedance`, so the blanket
-    # `get_series_phase_shift(::PSY.ACTransmission) = 0.0` already reports it as unshifted.
+function arc_dc_phase_shift(nr::NetworkReductionData, arc::Tuple{Int, Int})::Float64
+    key, entry = _resolve_arc_entry(nr, arc)
+    return _oriented_phase_shift(nr, arc, key, entry)
+end
+
+# α of the entry filed under `key`, in `arc`'s frame. An added Ward arc is a
+# `GenericArcImpedance`, so the blanket `get_series_phase_shift(::PSY.ACTransmission) = 0.0`
+# already reports it as unshifted.
+function _oriented_phase_shift(
+    nr::NetworkReductionData,
+    arc::Tuple{Int, Int},
+    key::Tuple{Int, Int},
+    entry::PSY.ACTransmission,
+)::Float64
     α = _segment_phase_shift(entry, nr)
-    if reversed
+    if key != arc
         return -α
     end
     return α
@@ -515,11 +560,22 @@ injection pair (`+b·α` at the from bus, `−b·α` at the to bus) and of the a
 (`f = b·Δθ − b·α`). Zero for every non-shifted arc. `b_eq` matches `BA_Matrix`'s value on
 every shifted arc (both use `_finite_series_susceptance` there).
 """
-function arc_dc_shift_injection(nr::NetworkReductionData, arc::Tuple{Int, Int})
-    α = arc_dc_phase_shift(nr, arc)
+function arc_dc_shift_injection(nr::NetworkReductionData, arc::Tuple{Int, Int})::Float64
+    key, entry = _resolve_arc_entry(nr, arc)
+    α = _oriented_phase_shift(nr, arc, key, entry)
     iszero(α) && return 0.0
-    injection = _arc_dc_susceptance(nr, arc) * α
-    # A non-finite injection lands on both endpoints' nodal balance, where it is untraceable.
+    return _checked_shift_injection(entry, nr, α, arc)
+end
+
+# `b·α` of `entry` for the shift `α`, `b` the entry's DC series susceptance. A non-finite
+# injection lands on both endpoints' nodal balance, where it is untraceable, so it throws.
+function _checked_shift_injection(
+    entry::PSY.ACTransmission,
+    nr::NetworkReductionData,
+    α::Float64,
+    arc::Tuple{Int, Int},
+)::Float64
+    injection = _dc_entry_susceptance(entry, _minimum_retained_impedance(nr)) * α
     if !isfinite(injection)
         error(
             "Non-finite DC phase-shift injection $(injection) on arc $(arc) " *
@@ -539,8 +595,8 @@ _dc_entry_susceptance(br::PSY.GenericArcImpedance, ::Float64) = error(
     "susceptance for the DC phase-shift injection.",
 )
 
-function _arc_dc_susceptance(nr::NetworkReductionData, arc::Tuple{Int, Int})
-    entry, _ = _resolve_arc_entry(nr, arc)
+function _arc_dc_susceptance(nr::NetworkReductionData, arc::Tuple{Int, Int})::Float64
+    _, entry = _resolve_arc_entry(nr, arc)
     return _dc_entry_susceptance(entry, _minimum_retained_impedance(nr))
 end
 
@@ -765,7 +821,7 @@ Whether the branch or reduction aggregate on `arc` collapses to one π-model, i.
 Orientation does not matter. Throws if `arc` is in no reduction map.
 """
 function has_single_pi_equivalent(nr::NetworkReductionData, arc::Tuple{Int, Int})
-    entry, _ = _resolve_arc_entry(nr, arc)
+    _, entry = _resolve_arc_entry(nr, arc)
     return _segment_has_single_pi(entry, nr)
 end
 
@@ -804,9 +860,9 @@ Throws if `arc` is in no reduction map, or if the arc is a series chain containi
 non-representable parallel segment (which has no π representation in any count).
 """
 function arc_equivalent_branches(nr::NetworkReductionData, arc::Tuple{Int, Int})
-    entry, reversed = _resolve_arc_entry(nr, arc)
+    key, entry = _resolve_arc_entry(nr, arc)
     equivalents = _arc_equivalents(entry, nr)
-    if reversed
+    if key != arc
         return _reverse_equivalent_branch.(equivalents)
     end
     return equivalents
@@ -863,7 +919,7 @@ system base. Total on every mapped arc -- including lossy shifted parallel group
 [`arc_equivalent_branch`](@ref) has no single-π equivalent and throws.
 """
 function arc_dc_resistance(nr::NetworkReductionData, arc::Tuple{Int, Int})
-    entry, _ = _resolve_arc_entry(nr, arc)
+    _, entry = _resolve_arc_entry(nr, arc)
     return _dc_entry_resistance(entry, nr)
 end
 

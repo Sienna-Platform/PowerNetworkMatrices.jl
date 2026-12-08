@@ -68,13 +68,7 @@ end
     nr_lossy = get_network_reduction_data(Ybus(sys_lossy))
     @test PNM.arc_dc_phase_shift(nr_lossy, (1, 2)) ≈ 0.05
 
-    err = try
-        PNM.arc_dc_phase_shift(nr, (7, 9))
-        nothing
-    catch e
-        e
-    end
-    @test err isa ErrorException
+    @test_throws ArgumentError PNM.arc_dc_phase_shift(nr, (7, 9))
 end
 
 @testset "dc phase shift: anti-parallel member orientation" begin

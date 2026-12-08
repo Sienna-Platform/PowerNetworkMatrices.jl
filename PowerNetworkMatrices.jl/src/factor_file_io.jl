@@ -493,24 +493,26 @@ function from_hdf5(
 end
 
 """
-    from_hdf5(::Type{VirtualMODF}, filename; linear_solver, max_cache_size) -> VirtualMODF
+    from_hdf5(::Type{VirtualMODF}, filename; linear_solver, max_cache_size, max_base_solve_cache_bytes) -> VirtualMODF
 
 Read a `VirtualMODF` from a file that [`to_hdf5`](@ref) wrote. If the file has the group
 `outages`, the restored matrix has those registered contingencies. Their modifications serve
-the DC row kernels only. The restored matrix has the same limits as a restored `VirtualPTDF`:
-`NetworkModification` from a branch or outage, `get_branch_susceptances_by_arc` and `to_hdf5`
-throw an error.
+the DC row kernels only. The file holds no cache settings. `max_cache_size` and
+`max_base_solve_cache_bytes` have the same meaning as in the `VirtualMODF` constructor. The
+restored matrix has the same limits as a restored `VirtualPTDF`: `NetworkModification` from
+a branch or outage, `get_branch_susceptances_by_arc` and `to_hdf5` throw an error.
 """
 function from_hdf5(
     ::Type{VirtualMODF},
     filename::AbstractString;
     linear_solver::String = _default_linear_solver(),
     max_cache_size::Int = MAX_CACHE_SIZE_MiB,
+    max_base_solve_cache_bytes::Int = MAX_BASE_SOLVE_CACHE_BYTES,
 )
     return open_factor_file(filename) do f
         budget = ReadBudget(filename)
         core = _read_factor_core(f, budget; linear_solver = linear_solver)
-        vmodf = VirtualMODF(core; max_cache_size = max_cache_size)
+        vmodf = VirtualMODF(core; max_cache_size, max_base_solve_cache_bytes)
         if haskey(f, "outages")
             _read_registered_outages!(
                 f,

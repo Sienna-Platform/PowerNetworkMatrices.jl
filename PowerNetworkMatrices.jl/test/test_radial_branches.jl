@@ -239,7 +239,7 @@ end
     @test merged_bus ∉ PNM.get_bus_axis(ybus)
 
     push!(
-        PNM.get_user_irreducible_buses(PNM.get_reductions(nrd)),
+        PNM.get_reduction_exempt_buses(PNM.get_reductions(nrd)),
         merged_bus,
     )
     reduction = PNM.get_reduction(ybus, sys, RadialReduction())

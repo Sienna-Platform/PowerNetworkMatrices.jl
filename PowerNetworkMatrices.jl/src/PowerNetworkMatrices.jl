@@ -19,6 +19,7 @@ export BA_Matrix
 export ArcModification
 export ShuntModification
 export ContingencySpec
+export PostContingencyNetwork
 export NetworkModification
 export DegreeTwoReduction
 export IncidenceMatrix
@@ -42,6 +43,7 @@ export get_irreducible_bus_numbers
 export get_user_kept_arcs
 export get_user_kept_branches
 export get_zero_impedance_merge_map
+export get_closed_switches
 export DC_ABA_Matrix_Factorized
 export DC_ABA_Matrix_Unfactorized
 export DC_PTDF_Matrix
@@ -56,6 +58,7 @@ export equivalent_branch
 export arc_equivalent_branch
 export branch_admittance
 export get_effective_series_susceptance
+export get_dc_arc_susceptance
 export reduced_arc_admittance
 export three_winding_arcs
 export branch_flow_limits
@@ -63,6 +66,8 @@ export branch_flow_limits
 export apply_woodbury_correction
 export clear_all_caches!
 export clear_caches!
+export cache_statistics
+export retain_modifications!
 export compute_woodbury_factors
 export factorize
 export get_post_modification_ptdf_row
@@ -81,6 +86,7 @@ export BRANCH_REDUCTION_RADIAL
 export BRANCH_REDUCTION_ZERO_IMPEDANCE
 export BRANCH_REDUCTION_WARD
 export BRANCH_REDUCTION_NOT_IN_NETWORK
+export get_post_modification_ptdf_rows
 export get_system_uuid
 export is_factorized
 export populate_cache
@@ -97,6 +103,20 @@ export get_registered_contingencies
 export get_reductions
 export iterative_union_find
 export validate_connectivity
+export TopologySequence
+export get_topology_index
+export get_topology_ptdf_rows
+export get_network_modification
+export has_network_modification
+export get_islands
+export is_arc_out
+export get_in_service_members
+export get_in_service_entry
+export get_arc_shift_injection
+export has_post_contingency_network
+export get_post_contingency_network
+export get_post_contingency_ptdf_rows
+export get_contingency_change
 
 using DocStringExtensions
 import InfrastructureSystems as IS
@@ -271,11 +291,20 @@ import PowerMatricesCore:
     BridgeLabels,
     _woodbury_factors_from_Z,
     _changed_modifications,
+    WoodburyBasis,
+    _base_network_factors,
+    _basis_columns,
+    _post_contingency_bus_labels,
+    _island_labels,
     _woodbury_rank,
     _arcs_fully_opened,
     _arc_modification_vector,
     _post_modification_susceptance,
-    _monitored_arc_out,
+    _BASE_NETWORK,
+    _RowPlan,
+    _base_topology_row_plan,
+    _rows_from_plans,
+    _evaluate_row_plans,
     _woodbury_correction!,
     _compute_woodbury_factors,
     _apply_woodbury_correction,
@@ -286,7 +315,22 @@ import PowerMatricesCore:
     _check_worker_core,
     solve_bus_angles!,
     arc_flows!,
-    WoodburyFlowScratch
+    WoodburyFlowScratch,
+    PostContingencyNetwork,
+    _on_base_topology,
+    ContingencyStageCache,
+    get_contingency_factor_cache,
+    get_contingency_change,
+    get_network_row_caches,
+    get_max_base_solve_cache_bytes,
+    _factors_from_base!,
+    _modification_row_plan,
+    _EMPTY_ROW_CACHE,
+    _network_row_cache,
+    _post_contingency_ptdf_rows!,
+    _empty_network_entries!,
+    cache_statistics,
+    clear_caches!
 
 const KLUWrapper = PMC.KLUWrapper
 const AccelerateWrapper = PMC.AccelerateWrapper
@@ -341,6 +385,7 @@ include("virtual_modf_calculations.jl")
 include("woodbury_kernel.jl")
 include("populate_cache.jl")
 include("virtual_workers.jl")
+include("topology_sequence.jl")
 include("system_utils.jl")
 include("serialization.jl")
 include("factor_file_io.jl")

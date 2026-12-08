@@ -1607,7 +1607,7 @@ end
 # the pair lossy and unequal in r/x, so the group susceptance is not the sum of 1/x;
 # `x_scale` scales the duplicate's reactance, negative for a series-compensated member.
 function _c_sys14_with_parallel_pair(; r_scale = 1.0, x_scale = 1.0)
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     lines = sort!(collect(PSY.get_components(PSY.Line, sys)); by = PSY.get_name)
     return _add_parallel_line!(sys, lines[1], r_scale; x_scale = x_scale)
 end
@@ -1634,6 +1634,8 @@ _arc_numbers(b) = (
     PSY.get_number(PSY.get_from(PSY.get_arc(b))),
     PSY.get_number(PSY.get_to(PSY.get_arc(b))),
 )
+
+_bitwise_equal(a, b) = typeof(a) == typeof(b) && isequal(a, b)
 
 # A lossless phase-shifting transformer named "shifter" on `arc`, with reactance `x` in
 # system base.
@@ -1670,6 +1672,43 @@ function _c_sys14_for_row_batches()
     return sys
 end
 
+# case10 with a phase shift on the 3W transformer's primary winding and a two-winding
+# transformer parallel to that winding, so the two share an arc. Returns the system, the 3W
+# transformer, the parallel transformer and the shared arc.
+function _case10_with_transformer_beside_winding(; with_three_winding = true)
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "case10_radial_series_reductions"))
+    trf = only(PSY.get_components(PSY.ThreeWindingTransformer, sys))
+    primary = PSY.get_primary_circuit(trf)
+    PSY.set_alpha!(primary, 0.1)
+    winding_arc = PSY.get_arc(primary)
+    beside = PSY.TwoWindingTransformer(; input_basis = u"CU",
+        name = "beside_winding",
+        circuit = PSY.TransformerCircuit(; input_basis = u"CU",
+            arc = winding_arc, tap = 1.0, alpha = 0.0, available = true,
+            active_power_flow = 0.0, reactive_power_flow = 0.0, rating = 10.0,
+            base_power = PSY.get_base_power(sys),
+            base_voltage_primary = PSY.get_base_voltage(PSY.get_from(winding_arc)),
+            r = 0.0, x = PSY.get_x(primary, u"SU"),
+        ),
+        magnetizing_shunt = Complex(0.0, 0.0),
+    )
+    PSY.add_component!(sys, beside)
+    with_three_winding || PSY.set_available!(trf, false)
+    return sys, trf, beside, _arc_numbers(primary)
+end
+
+# The first line, by name, whose outage splits `sys` into more islands; `nothing` if none.
+function _find_bridge_line(sys)
+    n_base = length(PNM.find_subnetworks(PNM.Ybus(sys)))
+    for line in sort!(collect(PSY.get_components(PSY.Line, sys)); by = PSY.get_name)
+        PSY.set_available!(line, false)
+        n_out = length(PNM.find_subnetworks(PNM.Ybus(sys)))
+        PSY.set_available!(line, true)
+        n_out > n_base && return line
+    end
+    return nothing
+end
+
 # A dense PTDF of `builder()` with the transmission components named in `names` out.
 function _ref_ptdf_without(builder, names::Vector{String}; kwargs...)
     sys_ref = builder()
@@ -1681,8 +1720,10 @@ end
 
 # Largest entry-wise gap between `rows_of_arc(arc)` over `arcs` and a dense PTDF of
 # `builder()` rebuilt with the `names` components out; `bus_axis` orders each row's entries.
-# An arc the rebuild drops must give a zero row. With `islands` (bus-number sets), an arc is
-# compared only when both endpoints lie in one island, and only on that island's buses.
+# An arc the rebuild drops must give a zero row. With `islands` (bus-number sets of the islands
+# holding a reference bus), an arc is compared only when both endpoints lie in one island, and
+# only on that island's buses; every compared row is exactly zero outside its arc's island,
+# and an arc outside the islands must have an all-zero row.
 function _max_error_against_rebuild(
     rows_of_arc,
     arcs,
@@ -1698,8 +1739,12 @@ function _max_error_against_rebuild(
     err = 0.0
     for arc in arcs
         positions = _compared_positions(arc, bus_axis, islands)
-        isempty(positions) && continue
+        if isempty(positions)
+            @test all(iszero, rows_of_arc(arc))
+            continue
+        end
         row = rows_of_arc(arc)
+        @test all(j -> iszero(row[j]), setdiff(eachindex(bus_axis), positions))
         if !haskey(arc_lookup, arc)
             err = max(err, maximum(j -> abs(row[j]), positions))
             continue
@@ -1724,6 +1769,95 @@ end
 
 _transmission(sys, name) = PSY.get_component(PSY.ACTransmission, sys, name)
 
+_out_set(sys, names) = Set{PSY.Component}(_transmission(sys, n) for n in names)
+
+# `builder()` with one registered outage per distinct entry of `contingencies` (component
+# names). Returns the system, a VirtualMODF on it and the outage id of each entry.
+function _staged_fixture(builder, contingencies)
+    sys = builder()
+    ids = Dict{Vector{String}, Int}()
+    for names in contingencies
+        haskey(ids, names) && continue
+        outage = PSY.FixedForcedOutage(; outage_status = 1.0)
+        for name in names
+            PSY.add_supplemental_attribute!(sys, _transmission(sys, name), outage)
+        end
+        ids[names] = IS.get_id(outage)
+    end
+    return sys, VirtualMODF(VirtualPTDF(sys), sys), ids
+end
+
+# Post-contingency rows of every arc of c_sys14 with "dup" on Line7-out, dup-out and base
+# topologies, queried serially and then, after `clear_caches!`, from `n_tasks` concurrent
+# tasks that each walk the arcs in their own order and so miss and fill the shared factor,
+# row and base-solve caches at the same time. Returns whether every task's rows equal the
+# serial rows bit for bit, the number of networks off the base topology, and the cache
+# statistics after the concurrent queries.
+function _concurrent_post_contingency_rows(n_tasks::Int)
+    sys, vmodf, ids = _staged_fixture(_c_sys14_for_row_batches, [["Line3"]])
+    ts = TopologySequence(
+        vmodf,
+        sys,
+        [_out_set(sys, ["Line7"]), _out_set(sys, ["dup"]), Set{PSY.Component}()],
+    )
+    networks = [get_post_contingency_network(ts, t, ids[["Line3"]]) for t in 1:3]
+    off_base = count(n -> !PNM._on_base_topology(n), networks)
+    arcs = PNM.get_arc_axis(vmodf)
+    rows_by_arc(order) =
+        Dict(arc => get_post_contingency_ptdf_rows(vmodf, arc, networks) for arc in order)
+    serial = rows_by_arc(arcs)
+    clear_caches!(vmodf)
+    ready = Threads.Atomic{Int}(0)
+    start = Base.Event()
+    tasks = [
+        Threads.@spawn begin
+            Threads.atomic_add!(ready, 1)
+            wait(start)
+            rows_by_arc(circshift(arcs, 7 * k))
+        end for k in 1:n_tasks
+    ]
+    while ready[] < n_tasks
+        yield()
+    end
+    notify(start)
+    same = all(fetch.(tasks)) do concurrent
+        all(arc -> all(_bitwise_equal.(concurrent[arc], serial[arc])), arcs)
+    end
+    return (; same, off_base, stats = cache_statistics(vmodf))
+end
+
+# Bus-number sets of the islands holding a reference bus in `builder()` rebuilt with the
+# `names` components out, and the bus-number sets of all its islands.
+function _rebuilt_reference_islands(builder, names)
+    sys = builder()
+    for n in names
+        PSY.set_available!(_transmission(sys, n), false)
+    end
+    islands = Set(Set(island) for island in values(PNM.find_subnetworks(PNM.Ybus(sys))))
+    refs = Set{Int}(
+        PSY.get_number(b) for
+        b in PSY.get_components(PSY.ACBus, sys) if PSY.get_bustype(b) == ACBusTypes.REF
+    )
+    return Set(island for island in islands if !isdisjoint(island, refs)), islands
+end
+
+# Bus-number sets of the islands `get_islands` gives holding a reference bus once the
+# `names` components of `sys` are out, and the bus-number sets of all its islands.
+function _topology_reference_islands(vmodf, sys, names)
+    ts = TopologySequence(vmodf, sys, [_out_set(sys, names)])
+    islands, refs = get_islands(ts, 1)
+    return Set(Set(islands[r]) for r in refs), Set(Set(island) for island in islands)
+end
+
+# The reference islands of `builder()` rebuilt with the `names` components out, to mask a
+# comparison against that rebuild, and the number of its islands. Tests that `get_islands`
+# on `sys` gives the same islands and reference islands.
+function _checked_reference_islands(vmodf, sys, builder, names)
+    refs, islands = _rebuilt_reference_islands(builder, names)
+    @test _topology_reference_islands(vmodf, sys, names) == (refs, islands)
+    return refs, length(islands)
+end
+
 # Lines `(name, from, to, x)` with r = 0.01 and closed switches `(name, from, to)` with
 # x = 0.01 between `buses`; `reactances` overrides the x of the named branches.
 function _add_node_breaker_branches!(sys, buses, lines, switches, reactances)
@@ -1738,7 +1872,7 @@ function _add_node_breaker_branches!(sys, buses, lines, switches, reactances)
         sw.r = 0.0
         sw.x = get(reactances, name, 0.01)
         sw.available = true
-        sw.branch_status = PSY.DiscreteControlledBranchStatus.CLOSED
+        PSY.set_branch_status!(sw, PSY.DiscreteControlledBranchStatus.CLOSED)
         PSY.add_component!(sys, sw)
     end
     return sys
@@ -1758,4 +1892,15 @@ function _node_breaker_corridor(; reactances = Dict{String, Float64}())
     sys, buses = _mk_bus_system(9)
     return _add_node_breaker_branches!(
         sys, buses, _CORRIDOR_LINES, _CORRIDOR_SWITCHES, reactances)
+end
+
+# The corridor plus a second subnetwork with its own reference bus 10: triangle 10-11-12 and
+# a tap section 10 =s1013= 13 -L1314- 14 =s1412= 12.
+function _two_subnetwork_corridor()
+    sys, buses = _mk_bus_system(14)
+    PSY.set_bustype!(buses[10], ACBusTypes.REF)
+    lines = (_CORRIDOR_LINES..., ("L1011", 10, 11, 0.10), ("L1112", 11, 12, 0.12),
+        ("L1012", 10, 12, 0.15), ("L1314", 13, 14, 0.05))
+    switches = (_CORRIDOR_SWITCHES..., ("s1013", 10, 13), ("s1412", 14, 12))
+    return _add_node_breaker_branches!(sys, buses, lines, switches, Dict{String, Float64}())
 end

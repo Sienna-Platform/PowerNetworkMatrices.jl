@@ -21,6 +21,11 @@ transformer) into one bus, nor the two terminals of an available two-terminal HV
 zero-impedance branch whose merge would do so is not merged and keeps its arc, with its
 reactance raised to `minimum_retained_impedance` when `r == x == 0`.
 
+The buses of each switch passed as `Ybus(sys; closed_switches)` are the exception: the
+merge keeps them, so a bus of a closed switch survives any merge it joins, and a
+zero-impedance branch between two such buses (the closed switch itself, for one) is not
+merged and keeps its arc.
+
 # Fields
 - `susceptance_threshold::Float64 = ZERO_IMPEDANCE_BRANCH_YBUS_SUSCEPTANCE_THRESHOLD`
 - `minimum_retained_impedance::Float64 = ZERO_IMPEDANCE_X_EPSILON`: substitute

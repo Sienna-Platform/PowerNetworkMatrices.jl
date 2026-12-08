@@ -51,9 +51,8 @@ end
 @noinline function _throw_non_finite_susceptance(segment::PSY.ACTransmission, b::Float64)
     error(
         "Series susceptance of $(get_name(segment)) is $(b): the branch has x == 0. " *
-        "Ybus assembly substitutes the reduction's minimum retained impedance for such a " *
-        "branch, so a consumer that needs the value the matrices use should call " *
-        "`get_effective_series_susceptance(segment, nr)` instead.",
+        "A consumer that needs the DC value the matrices use should call " *
+        "`get_dc_arc_susceptance(segment, nr)` instead.",
     )
 end
 
@@ -68,7 +67,7 @@ while callers that need the untapped complex admittance should build it directly
 `PSY.get_r`/`PSY.get_x`.
 
 Throws if the branch has `r == x == 0` (susceptance is non-finite). A consumer that needs
-the value the matrices actually use should call `get_effective_series_susceptance` instead.
+the DC value the matrices actually use should call `get_dc_arc_susceptance` instead.
 """
 function get_series_susceptance(b::PSY.ACTransmission, units)
     v = _series_susceptance_raw(b, units)
@@ -162,18 +161,32 @@ end
     return x
 end
 
-_has_zero_impedance(b::PSY.ACTransmission) =
-    iszero(_branch_r(b, u"SU")) && iszero(_branch_x(b, u"SU"))
-_has_zero_impedance(b::PSY.GenericArcImpedance) =
-    iszero(PSY.get_r(b, u"CU")) && iszero(PSY.get_x(b, u"CU"))
-_has_zero_impedance(b::PSY.TwoWindingTransformer) = _has_zero_impedance(PSY.get_circuit(b))
-_has_zero_impedance(w::ThreeWindingTransformerCircuit) = _has_zero_impedance(w.circuit)
-_has_zero_impedance(c::PSY.TransformerCircuit) =
-    iszero(PSY.get_r(c, u"SU")) && iszero(PSY.get_x(c, u"SU"))
+# A branch's stored series `(r, x)` in system base.
+_series_r_x(b::PSY.ACTransmission) = (_branch_r(b, u"SU"), _branch_x(b, u"SU"))
+_series_r_x(b::PSY.GenericArcImpedance) = (PSY.get_r(b, u"CU"), PSY.get_x(b, u"CU"))
+_series_r_x(b::PSY.TwoWindingTransformer) = _series_r_x(PSY.get_circuit(b))
+_series_r_x(w::ThreeWindingTransformerCircuit) = _series_r_x(w.circuit)
+_series_r_x(c::PSY.TransformerCircuit) = (PSY.get_r(c, u"SU"), PSY.get_x(c, u"SU"))
 
-# Warns when `br` has `r == x == 0`, the case `equivalent_branch` substitutes `min_x_eps` for.
-@inline function _warn_if_zero_impedance(br::PSY.ACTransmission, min_x_eps::Float64)
-    _has_zero_impedance(br) && _warn_zero_impedance(br, min_x_eps)
+@noinline function _warn_purely_resistive(b::PSY.ACTransmission)
+    @warn "Branch $(get_name(b)) has x=0.0 and nonzero r. On its own arc or in a parallel group it has no DC coupling, so it carries no flow in DC models (PTDF, DCP)."
+    return
+end
+
+# Reads `br`'s `(r, x)` once and warns for either degenerate case:
+#   - `r == x == 0`, the case `equivalent_branch` substitutes `min_x_eps` for;
+#   - `x == 0` with nonzero `r`: its Ybus two-port is purely real, so `BA_Matrix` gives it
+#     zero susceptance. A phase-shifting branch is skipped because `BA_Matrix` gives it its
+#     component susceptance instead. A `DegreeTwoReduction` chain reads segments from
+#     component reactances and substitutes the minimum retained impedance for such a segment.
+@inline function _warn_if_degenerate_impedance(br::PSY.ACTransmission, min_x_eps::Float64)
+    r, x = _series_r_x(br)
+    iszero(x) || return
+    if iszero(r)
+        _warn_zero_impedance(br, min_x_eps)
+    elseif !_is_phase_shifting(br)
+        _warn_purely_resistive(br)
+    end
     return
 end
 
@@ -512,9 +525,9 @@ Throws for a parallel group that mixes phase-shift angles with impedance angles 
 needs more than one π branch. Use [`arc_equivalent_branches`](@ref) for the total accessor.
 """
 function arc_equivalent_branch(nr::NetworkReductionData, arc::Tuple{Int, Int})
-    entry, reversed = _resolve_arc_entry(nr, arc)
+    key, entry = _resolve_arc_entry(nr, arc)
     equivalent = equivalent_branch(entry, nr)
-    if reversed
+    if key != arc
         return _reverse_equivalent_branch(equivalent)
     end
     return equivalent
@@ -524,9 +537,9 @@ end
 # opposite orientation to the one asked for, so `_reduced_equivalent` reorients on a reverse
 # hit. Returns `nothing` when the arc is not aggregated (a direct entry, or not in any map).
 function _reduced_arc_equivalent_branch(nr::NetworkReductionData, arc::Tuple{Int, Int})
-    found, entry, reversed = _probe_arc_entry(nr, arc)
+    found, key, entry = _probe_arc_entry(nr, arc)
     found || return nothing
-    return _reduced_equivalent(entry, reversed, nr)
+    return _reduced_equivalent(entry, key != arc, nr)
 end
 
 # A direct branch (including a 3W circuit or an added Ward GenericArcImpedance) has no

@@ -22,6 +22,8 @@ the file exists and `force` is `false`. `from_hdf5(VirtualPTDF, filename)` and
 factorizes the ABA matrix again, so the solver can differ from the one that wrote the file.
 Cached rows and cache settings are not stored. `from_hdf5(VirtualPTDF, filename)` also
 accepts `persistent_arcs`, as the `VirtualPTDF` constructor does.
+`from_hdf5(VirtualMODF, filename)` also accepts `max_base_solve_cache_bytes`, as the
+`VirtualMODF` constructors do.
 
 ## File layout (format version 1)
 
