@@ -351,6 +351,13 @@ end
         logs,
     ) == 1
     nrd = PNM.get_network_reduction_data(ybus)
+    @test any(
+        l -> occursin(
+            "between buses 1 and 3 is kept as an arc, (1, 2) after the zero-impedance merge",
+            l.message,
+        ),
+        logs,
+    )
     @test PNM.get_zero_impedance_merge_map(nrd) == Dict(3 => 2)
     @test PNM.get_arc_tuple(switch, nrd) == (1, 2)
     @test (1, 2) in PNM.get_arc_axis(nrd)
@@ -416,6 +423,24 @@ end
         network_reductions = NetworkReduction[WardReduction([setdiff(study, [13]); 14])],
     )
     @test occursin("13 (closed switch switch_1412)", sprint(showerror, result.value))
+
+    # The Ward check names the closed switch missing from the system it is given.
+    other_sys, _ =
+        _c_sys14_with_switch_on_merged_bus(PSY.DiscreteControlledBranchStatus.OPEN)
+    PSY.remove_component!(
+        other_sys,
+        PSY.get_component(PSY.ACTransmission, other_sys, "switch_1412"),
+    )
+    ybus = PNM.Ybus(sys; closed_switches = [switch])
+    result = @test_throws IS.ConflictingInputsError PNM.get_reduction(
+        ybus,
+        other_sys,
+        WardReduction(setdiff(study, [12])),
+    )
+    @test occursin(
+        "Closed switch switch_1412 of the Ybus is not a component of the system",
+        sprint(showerror, result.value),
+    )
 end
 
 @testset "closed_switches rejects a switch that is not in the system" begin

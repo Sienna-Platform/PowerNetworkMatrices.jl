@@ -256,8 +256,8 @@ function VirtualMODF(
         protected_buses,
     )
 
-    # radial/degree-two read the container's irreducible set (already seeded above by
-    # `_build_ybus`). Ward's `study_buses` defines the retained network rather
+    # radial/degree-two read the container's exempt buses: the user's, seeded by
+    # `_build_ybus`, and the protected ones added above. Ward's `study_buses` defines the retained network rather
     # than exempting buses, so it is validated against the contingencies — but only the ones
     # this MODF will actually register.
     automatically_register_outages &&

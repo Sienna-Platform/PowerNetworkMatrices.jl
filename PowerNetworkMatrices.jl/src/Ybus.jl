@@ -2581,6 +2581,12 @@ function _validate_exempt_buses_in_study_area(
     isempty(outside) && return
     switches_at = Dict{Int, Vector{String}}()
     for name in sort!(collect(get_closed_switches(rc)))
+        PSY.has_component(PSY.DiscreteControlledACBranch, sys, name) || throw(
+            IS.ConflictingInputsError(
+                "Closed switch $name of the Ybus is not a component of the system passed \
+                to the WardReduction. Pass the system the Ybus was built from.",
+            ),
+        )
         switch = PSY.get_component(PSY.DiscreteControlledACBranch, sys, name)
         arc = PSY.get_arc(switch)
         for bus in (PSY.get_from(arc), PSY.get_to(arc))
