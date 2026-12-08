@@ -95,9 +95,16 @@ _is_ward(::NetworkReduction) = false
 
 # A Ward reduction keeps only its study buses, so outage protection outside them protects
 # nothing; the Ward contingency coverage check rejects the branch contingencies it would lose.
-function _restrict_to_study_areas!(buses::Set{Int}, reductions::Vector{NetworkReduction})
+# `merge_map` maps each bus the zero-impedance reduction merged to the bus it merged into; a
+# bus is kept when that bus is a study bus.
+function _restrict_to_study_areas!(
+    buses::Set{Int},
+    reductions::Vector{NetworkReduction},
+    merge_map::Dict{Int, Int},
+)
     for ward in filter(_is_ward, reductions)
-        intersect!(buses, get_study_buses(ward))
+        study = Set(get_study_buses(ward))
+        filter!(bus -> get(merge_map, bus, bus) in study, buses)
     end
     return buses
 end

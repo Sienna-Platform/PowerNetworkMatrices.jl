@@ -425,6 +425,46 @@ end
     )
 end
 
+# Seven PV buses (bus 1 the reference) with an outaged line "O34". With `with_jumper`, O34 runs
+# 3 -> 4 and a zero-impedance jumper "J54" merges bus 4 into bus 5 (both PV; the from-bus
+# survives); without it, O34 runs 3 -> 5. Either way bus 5 joins only O34 and L56, so a
+# degree-two reduction folds it away unless the outage protection keeps it.
+function _sys_with_outaged_line_on_merged_bus(with_jumper::Bool)
+    sys, buses = _mk_bus_system(7)
+    arc(i, j) = (a = PSY.Arc(buses[i], buses[j]); PSY.add_component!(sys, a); a)
+    for (name, i, j) in (("L12", 1, 2), ("L13", 1, 3), ("L23", 2, 3), ("L17", 1, 7),
+        ("L27", 2, 7), ("L37", 3, 7), ("L56", 5, 6), ("L61", 6, 1), ("L62", 6, 2))
+        _add_test_line!(sys, name, arc(i, j), 0.01, 0.1)
+    end
+    if with_jumper
+        _add_test_line!(sys, "O34", arc(3, 4), 0.01, 0.1)
+        _add_test_line!(sys, "J54", arc(5, 4), 0.0, 1e-6)
+    else
+        _add_test_line!(sys, "O34", arc(3, 5), 0.01, 0.1)
+    end
+    PSY.add_supplemental_attribute!(
+        sys,
+        PSY.get_component(PSY.Line, sys, "O34"),
+        _fixed_outage(),
+    )
+    return sys
+end
+
+@testset "VirtualMODF protects an outaged branch bus that merges into a study bus" begin
+    reductions = NetworkReduction[DegreeTwoReduction(), WardReduction([1, 2, 3, 5, 6])]
+    for with_jumper in (false, true)
+        sys = _sys_with_outaged_line_on_merged_bus(with_jumper)
+        vmodf = VirtualMODF(sys; network_reductions = reductions)
+        nrd = get_network_reduction_data(vmodf)
+        @test PNM.get_zero_impedance_merge_map(nrd) ==
+              (with_jumper ? Dict(4 => 5) : Dict{Int, Int}())
+        @test sort(PNM.get_bus_axis(vmodf)) == [1, 2, 3, 5, 6]
+        @test PNM.get_arc_tuple(PSY.get_component(PSY.Line, sys, "O34"), nrd) in
+              PNM.get_arc_axis(nrd)
+        @test length(get_registered_contingencies(vmodf)) == 1
+    end
+end
+
 @testset "VirtualMODF reduced+protected matches unreduced at common buses (RTS)" begin
     # Seed the candidate set with a branch that WOULD be reduced away, so the
     # protection path is exercised numerically and not just on retained backbone

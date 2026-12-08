@@ -400,19 +400,22 @@ end
     # The merge puts the switch beside Line14 (12 -> 13).
     @test any(br -> br === switch, PNM.get_parallel_branch_map(nrd)[(12, 13)])
 
-    # Bus 12 is a bus of the switch, so a study area without it is rejected.
-    err = try
-        PNM.Ybus(
-            sys;
-            closed_switches = [switch],
-            network_reductions = NetworkReduction[WardReduction(setdiff(study, [12]))],
-        )
-        nothing
-    catch e
-        e
-    end
-    @test err isa IS.DataFormatError
-    @test occursin("[12]", sprint(showerror, err))
+    # Bus 12 is a bus of the switch, so a study area without it is rejected, naming the
+    # switch.
+    result = @test_throws IS.DataFormatError PNM.Ybus(
+        sys;
+        closed_switches = [switch],
+        network_reductions = NetworkReduction[WardReduction(setdiff(study, [12]))],
+    )
+    @test occursin("12 (closed switch switch_1412)", sprint(showerror, result.value))
+
+    # Listing the merged-away bus 14 instead of bus 13 is rejected at bus 13.
+    result = @test_throws IS.DataFormatError PNM.Ybus(
+        sys;
+        closed_switches = [switch],
+        network_reductions = NetworkReduction[WardReduction([setdiff(study, [13]); 14])],
+    )
+    @test occursin("13 (closed switch switch_1412)", sprint(showerror, result.value))
 end
 
 @testset "closed_switches rejects a switch that is not in the system" begin
@@ -504,18 +507,12 @@ end
     )
     outside = only(setdiff(_arc_bus_numbers(crossing), study))
     reductions = NetworkReduction[WardReduction(study)]
-    err = try
-        PNM.Ybus(
-            sys;
-            network_reductions = reductions,
-            irreducible_buses = _branch_selector(crossing),
-        )
-        nothing
-    catch e
-        e
-    end
-    @test err isa IS.DataFormatError
-    @test occursin("[$(outside)]", sprint(showerror, err))
+    result = @test_throws IS.DataFormatError PNM.Ybus(
+        sys;
+        network_reductions = reductions,
+        irreducible_buses = _branch_selector(crossing),
+    )
+    @test occursin("$(outside) (irreducible_buses)", sprint(showerror, result.value))
 
     inside = first(br for br in branches if all(in(study), _arc_bus_numbers(br)))
     ybus = PNM.Ybus(

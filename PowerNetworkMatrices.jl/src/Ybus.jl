@@ -843,10 +843,12 @@ and network reductions while maintaining connectivity analysis.
   `ZeroImpedanceBranchReduction` would merge (series admittance at or above its
   susceptance threshold; `r == x == 0` takes `1/min_x_eps`, 1e6 pu by default) stays an arc
   instead. It is exact in the DC matrices (`BA_Matrix`, `ABA_Matrix`, Float64) but
-  approximate in the `YBUS_ELTYPE` (ComplexF32) Y-bus: the diagonal of each bus its ends
-  merge into is summed in Float64 and stored once, so it is within
-  `eps(Float32(abs(Y[i, i])))/2` of its exact value, about 0.03125 pu near 1e6 pu and
-  0.0625 pu near 2e6 pu. Building with such a switch warns once per switch.
+  approximate in the `YBUS_ELTYPE` (ComplexF32) Y-bus: after the zero-impedance merge, the
+  diagonal of each bus its ends merge into is summed in Float64 and stored once, so it is
+  within `eps(Float32(abs(Y[i, i])))/2` of its exact value, about 0.03125 pu near 1e6 pu
+  and 0.0625 pu near 2e6 pu. A radial, degree-two or Ward reduction in
+  `network_reductions` that changes that diagonal adds its own Float32 rounding, so the
+  bound holds only where none does. Building with such a switch warns once per switch.
 
 # Returns
 - `Ybus`: Constructed Y-bus matrix with network topology and electrical parameters
@@ -2562,28 +2564,49 @@ function _validate_study_buses(ybus::Ybus, study_buses::Vector{Int})
 end
 
 # A Ward equivalent replaces the external network wholesale, so it cannot keep a bus outside
-# the study area.
-function _validate_exempt_buses_in_study_area(ybus::Ybus, study_buses::Vector{Int})
+# the study area. Each exempt bus counts as the bus the zero-impedance reduction merged it
+# into. `VirtualMODF(sys)` adds only the protected buses that pass this check (see
+# `_restrict_to_study_areas!`), so a bus outside the study area comes from a closed switch or
+# from `irreducible_buses`.
+function _validate_exempt_buses_in_study_area(
+    ybus::Ybus,
+    sys::PSY.System,
+    study_buses::Vector{Int},
+)
     nrd = get_network_reduction_data(ybus)
+    rc = get_reductions(nrd)
     merge_map = get_zero_impedance_merge_map(nrd)
-    kept = Set{Int}(
-        get(merge_map, bus, bus) for bus in get_reduction_exempt_buses(get_reductions(nrd))
-    )
+    kept = Set{Int}(get(merge_map, bus, bus) for bus in get_reduction_exempt_buses(rc))
     outside = sort!(collect(setdiff(kept, study_buses)))
     isempty(outside) && return
+    switches_at = Dict{Int, Vector{String}}()
+    for name in sort!(collect(get_closed_switches(rc)))
+        switch = PSY.get_component(PSY.DiscreteControlledACBranch, sys, name)
+        arc = PSY.get_arc(switch)
+        for bus in (PSY.get_from(arc), PSY.get_to(arc))
+            number = PSY.get_number(bus)
+            push!(get!(Vector{String}, switches_at, get(merge_map, number, number)), name)
+        end
+    end
+    sources = map(outside) do bus
+        if haskey(switches_at, bus)
+            return "$bus (closed switch $(join(unique!(switches_at[bus]), ", ")))"
+        end
+        return "$bus (irreducible_buses)"
+    end
     throw(
         IS.DataFormatError(
-            "WardReduction study_buses exclude the buses $(outside), which the reductions \
-            must keep for irreducible_buses or closed_switches (a bus merged by the \
-            zero-impedance reduction counts as the bus it merged into). Add them to \
-            study_buses or remove the components that keep them.",
+            "WardReduction study_buses exclude buses the reductions must keep: \
+            $(join(sources, "; ")). A bus merged by the zero-impedance reduction counts as \
+            the bus it merged into. Add them to study_buses or remove the components that \
+            keep them.",
         ),
     )
 end
 
-function get_reduction(ybus::Ybus, ::PSY.System, reduction::WardReduction)
+function get_reduction(ybus::Ybus, sys::PSY.System, reduction::WardReduction)
     study_buses = get_study_buses(reduction)
-    _validate_exempt_buses_in_study_area(ybus, study_buses)
+    _validate_exempt_buses_in_study_area(ybus, sys, study_buses)
     ref_bus_key = _validate_study_buses(ybus, study_buses)
     subnetwork_bus_axis = ybus.subnetwork_axes[ref_bus_key][1]
     bus_lookup = get_bus_lookup(ybus)
