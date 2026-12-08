@@ -124,27 +124,27 @@ end
     ybus_3 = Ybus(
         sys;
         network_reductions = NetworkReduction[RadialReduction()],
-        irreducible_buses = bus_number_selector(Set(collect(1:14))),
+        irreducible_components = bus_number_selector(Set(collect(1:14))),
     )
     ptdf_3 = PTDF(
         sys;
         network_reductions = NetworkReduction[RadialReduction()],
-        irreducible_buses = bus_number_selector(Set(collect(1:14))),
+        irreducible_components = bus_number_selector(Set(collect(1:14))),
     )
     lodf_3 = LODF(
         sys;
         network_reductions = NetworkReduction[RadialReduction()],
-        irreducible_buses = bus_number_selector(Set(collect(1:14))),
+        irreducible_components = bus_number_selector(Set(collect(1:14))),
     )
     vptdf_3 = VirtualPTDF(
         sys;
         network_reductions = NetworkReduction[RadialReduction()],
-        irreducible_buses = bus_number_selector(Set(collect(1:14))),
+        irreducible_components = bus_number_selector(Set(collect(1:14))),
     )
     vlodf_3 = VirtualLODF(
         sys;
         network_reductions = NetworkReduction[RadialReduction()],
-        irreducible_buses = bus_number_selector(Set(collect(1:14))),
+        irreducible_components = bus_number_selector(Set(collect(1:14))),
     )
 
     # The three construction paths are electrically equivalent but not bitwise identical:

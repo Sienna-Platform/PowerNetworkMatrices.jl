@@ -65,7 +65,7 @@ get_arc_tuple(arc::PSY.Arc) =
 
 """
 Validates that the user bus input is consistent with the ybus axes and the prior reductions.
-Is used to check `irreducible_buses` for `Radial` and `DegreeTwo` reductions and `study_buses` for `WardReduction`.
+Is used to check `irreducible_components` for `Radial` and `DegreeTwo` reductions and `study_buses` for `WardReduction`.
 """
 function validate_buses(A::PowerNetworkMatrix, buses::Set{Int})
     reverse_bus_search_map = get_network_reduction_data(A).reverse_bus_search_map

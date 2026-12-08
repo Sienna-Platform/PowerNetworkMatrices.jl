@@ -2,7 +2,7 @@
 Holds the Ybus build configuration and the applied reduction specs.
 
 - `exempt_buses`: the buses every reduction keeps: those selected by
-  `Ybus(sys; irreducible_buses)`, the buses of each closed switch, and the buses internal
+  `Ybus(sys; irreducible_components)`, the buses of each closed switch, and the buses internal
   callers pass to the build (VirtualMODF outage protection)
 - `closed_switches`: names of the available switches passed as `Ybus(sys; closed_switches)`,
   included in the network as closed regardless of their `branch_status`
@@ -33,7 +33,7 @@ get_closed_switches(rb::ReductionContainer) = rb.closed_switches
     get_reduction_exempt_buses(rb::ReductionContainer) -> Set{Int}
 
 The buses the zero-impedance, radial and degree-two reductions keep: those selected by
-`Ybus(sys; irreducible_buses)`, the buses of every switch in [`get_closed_switches`](@ref),
+`Ybus(sys; irreducible_components)`, the buses of every switch in [`get_closed_switches`](@ref),
 and the buses internal callers pass to the build (VirtualMODF outage protection).
 """
 get_reduction_exempt_buses(rb::ReductionContainer) = rb.exempt_buses
