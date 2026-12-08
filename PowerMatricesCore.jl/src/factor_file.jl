@@ -1,5 +1,13 @@
 const FACTOR_FILE_FORMAT_VERSION = 1
 
+"""
+    FactorFile
+
+The handle of factor data: an open HDF5 file, or a group in an HDF5 file. The factor data
+sits at the root of the handle.
+"""
+const FactorFile = Union{HDF5.File, HDF5.Group}
+
 # Columns of one table must agree in length, or `zip` would drop rows in silence.
 function _check_same_length(table::String, columns::Pair{String, <:AbstractVector}...)
     lengths = map(column -> first(column) => length(last(column)), columns)
@@ -71,6 +79,7 @@ mutable struct ReadBudget
     remaining::Int
 end
 ReadBudget(filename::AbstractString) = ReadBudget(filesize(filename))
+ReadBudget(f::FactorFile) = ReadBudget(HDF5.filename(f))
 
 # The class and the element size of the stored type. The check runs before any call that
 # builds a Julia type from the HDF5 type, because that call can allocate the declared size.
@@ -233,8 +242,18 @@ function _read_data(
     return _typed(read(obj), T, name)
 end
 
+# The file name, and for a group the group path. Used in error messages.
+_location(f::HDF5.File) = HDF5.filename(f)
+_location(g::HDF5.Group) = "$(HDF5.filename(g)) at $(HDF5.name(g))"
+_location(a::HDF5.Attributes) = _location(a.parent)
+
 _entry_path(::Union{HDF5.File, HDF5.Attributes}, name::String) = name
 _entry_path(g::HDF5.Group, name::String) = "$(HDF5.name(g))/$name"
+
+_no_entry_message(::Union{HDF5.File, HDF5.Group}, path::String) =
+    "Factor file has no entry $path."
+_no_entry_message(a::HDF5.Attributes, path::String) =
+    "Factor file $(_location(a)) has no entry $path."
 
 function _read(
     g::Union{HDF5.File, HDF5.Group, HDF5.Attributes},
@@ -243,7 +262,7 @@ function _read(
     budget::ReadBudget,
 ) where {T}
     path = _entry_path(g, name)
-    haskey(g, name) || error("Factor file has no entry $path.")
+    haskey(g, name) || error(_no_entry_message(g, path))
     obj = g[name]
     elsize = _check_before_read(obj, path, T, budget)
     return _read_data(obj, T, path, elsize)
@@ -417,7 +436,7 @@ function _check_format_version(a::HDF5.Attributes, budget::ReadBudget)
     version = _read(a, "format_version", Int, budget)
     if version != FACTOR_FILE_FORMAT_VERSION
         error(
-            "Unsupported factor file format version $version; " *
+            "Unsupported factor file format version $version in $(_location(a)); " *
             "this version of PowerMatricesCore reads version $FACTOR_FILE_FORMAT_VERSION.",
         )
     end
@@ -428,7 +447,7 @@ end
 _ref_bus_positions(core::FactorCore) = setdiff(1:length(core.axes[2]), core.valid_ix)
 
 """
-    write_factor_core(f::HDF5.File, core::FactorCore; shift_injection, dist_slack,
+    write_factor_core(f::FactorFile, core::FactorCore; shift_injection, dist_slack,
         ref_bus_positions, reverse_bus_map)
 
 Write the root attributes and the datasets that `read_factor_core` needs:
@@ -440,7 +459,7 @@ the arrays before it writes. A subnetwork key that is not on the bus axis resolv
 `reverse_bus_map`, which the function writes as `reduced_bus_from` and `reduced_bus_to`.
 """
 function write_factor_core(
-    f::HDF5.File,
+    f::FactorFile,
     core::FactorCore;
     shift_injection::Vector{Float64},
     dist_slack::Vector{Float64} = Float64[],
@@ -486,14 +505,14 @@ function write_factor_core(
 end
 
 """
-    read_factor_arrays(f::HDF5.File, budget::ReadBudget) -> NamedTuple
+    read_factor_arrays(f::FactorFile, budget::ReadBudget) -> NamedTuple
 
 Read and check the core arrays of a factor file. The result has the fields `axes`,
 `arc_susceptances`, `ref_bus_positions`, `subnetwork_axes`, `arc_live_members`,
 `reverse_bus_map`, `tol`, and `system_uuid`, in the form that the arc-susceptance `FactorCore`
 constructor takes. The function checks the format version first.
 """
-function read_factor_arrays(f::HDF5.File, budget::ReadBudget)
+function read_factor_arrays(f::FactorFile, budget::ReadBudget)
     _check_hard_links(f)
     a = HDF5.attributes(f)
     _check_format_version(a, budget)
@@ -548,7 +567,7 @@ function read_factor_arrays(f::HDF5.File, budget::ReadBudget)
 end
 
 """
-    read_factor_core(f::HDF5.File, budget = ReadBudget(HDF5.filename(f));
+    read_factor_core(f::FactorFile, budget = ReadBudget(f);
         network_data = nothing, linear_solver) -> FactorCore
     read_factor_core(path::AbstractString; network_data = nothing, linear_solver) -> FactorCore
 
@@ -559,8 +578,8 @@ holds `network_data` and does not read it. A subnetwork key that is not on the b
 resolves through the map in `reduced_bus_from` and `reduced_bus_to`.
 """
 function read_factor_core(
-    f::HDF5.File,
-    budget::ReadBudget = ReadBudget(HDF5.filename(f));
+    f::FactorFile,
+    budget::ReadBudget = ReadBudget(f);
     network_data = nothing,
     linear_solver::Union{String, LinearSolverType} = _default_linear_solver(),
 )
@@ -606,16 +625,16 @@ function read_factor_core(
 end
 
 """
-    read_shift_injection(f::HDF5.File, core::FactorCore[, budget]) -> Vector{Float64}
+    read_shift_injection(f::FactorFile, core::FactorCore[, budget]) -> Vector{Float64}
 
 Read the DC phase shift injection of each arc of `core`. The function checks that the dataset
 has one finite value for each arc. The default `budget` is a new `ReadBudget` for the file.
 One budget for all reads of a file bounds their total bytes.
 """
 function read_shift_injection(
-    f::HDF5.File,
+    f::FactorFile,
     core::FactorCore,
-    budget::ReadBudget = ReadBudget(HDF5.filename(f)),
+    budget::ReadBudget = ReadBudget(f),
 )
     shift = _read(f, "shift_injection", Vector{Float64}, budget)
     _check_same_length(
@@ -633,7 +652,7 @@ function read_shift_injection(
 end
 
 """
-    read_dist_slack(f::HDF5.File, core::FactorCore[, budget]) -> Vector{Float64}
+    read_dist_slack(f::FactorFile, core::FactorCore[, budget]) -> Vector{Float64}
 
 Read the distributed slack weights of the buses of `core`. The result is empty if the file
 holds no weights. Otherwise it has one non-negative weight for each bus and a positive sum.
@@ -641,9 +660,9 @@ The default `budget` is a new `ReadBudget` for the file. One budget for all read
 bounds their total bytes.
 """
 function read_dist_slack(
-    f::HDF5.File,
+    f::FactorFile,
     core::FactorCore,
-    budget::ReadBudget = ReadBudget(HDF5.filename(f)),
+    budget::ReadBudget = ReadBudget(f),
 )
     weights = _read(f, "dist_slack", Vector{Float64}, budget)
     _check_dist_slack(weights, get_bus_axis(core))
@@ -651,7 +670,7 @@ function read_dist_slack(
 end
 
 function _read_branch_names(
-    f::HDF5.File,
+    f::FactorFile,
     arc_ax::Vector{Tuple{Int, Int}},
     budget::ReadBudget,
 )
@@ -682,6 +701,7 @@ end
 
 """
     read_branch_names(path::AbstractString) -> Dict{Tuple{String, String}, Tuple{Int, Int}}
+    read_branch_names(f::FactorFile) -> Dict{Tuple{String, String}, Tuple{Int, Int}}
 
 Read the group `names` of a factor file: the arc `(from, to)` of each entry of the group,
 under the key `(type, name)`. Every arc is on the arc axis, and `get_arc_lookup(core)` gives
@@ -690,24 +710,18 @@ network. It throws an error if the file has no such group. The `type` of a key i
 that the function does not interpret.
 """
 function read_branch_names(path::AbstractString)
-    return HDF5.h5open(path, "r") do f
-        budget = ReadBudget(path)
-        _check_hard_links(f)
-        _check_format_version(HDF5.attributes(f), budget)
-        arc_from = _read(f, "arc_from", Vector{Int}, budget)
-        arc_to = _read(f, "arc_to", Vector{Int}, budget)
-        _check_same_length("arcs", "arc_from" => arc_from, "arc_to" => arc_to)
-        return _read_branch_names(f, collect(zip(arc_from, arc_to)), budget)
-    end
+    return open_factor_file(read_branch_names, path)
 end
 
-"""
-    FactorFile
-
-The handle type of an open factor file. The functions that read or write a group of a factor
-file take a `FactorFile`.
-"""
-const FactorFile = HDF5.File
+function read_branch_names(f::FactorFile)
+    budget = ReadBudget(f)
+    _check_hard_links(f)
+    _check_format_version(HDF5.attributes(f), budget)
+    arc_from = _read(f, "arc_from", Vector{Int}, budget)
+    arc_to = _read(f, "arc_to", Vector{Int}, budget)
+    _check_same_length("arcs", "arc_from" => arc_from, "arc_to" => arc_to)
+    return _read_branch_names(f, collect(zip(arc_from, arc_to)), budget)
+end
 
 """
     open_factor_file(body, filename::AbstractString)

@@ -94,6 +94,7 @@ with [`read_branch_factors`](@ref).
 - `has_outages`: `true` if the file holds a branch outage table.
 - `bus_columns`: the column of the matrix for each bus number, including reduced buses.
 - `dist_slack`: the distributed slack weights, normalized to the sum 1. Empty if the file holds none.
+- `shift_injection`: the DC phase shift injection `b·α` of each arc, in system base.
 """
 struct BranchFactors{C <: FactorCore}
     core::C
@@ -105,6 +106,7 @@ struct BranchFactors{C <: FactorCore}
     has_outages::Bool
     bus_columns::Dict{Int, Int}
     dist_slack::Vector{Float64}
+    shift_injection::Vector{Float64}
 end
 
 function _bus_columns(bus_axis::Vector{Int}, reverse_bus_map::Dict{Int, Int})
@@ -121,8 +123,18 @@ function _bus_columns(bus_axis::Vector{Int}, reverse_bus_map::Dict{Int, Int})
     return columns
 end
 
+# `HDF5.h5open(body, ...)` dispatches on `Function`.
+struct _BranchFactorsReader{S <: Union{String, LinearSolverType}} <: Function
+    linear_solver::S
+end
+
+function (r::_BranchFactorsReader)(f::FactorFile)
+    return read_branch_factors(f; linear_solver = r.linear_solver)
+end
+
 """
     read_branch_factors(path::AbstractString; linear_solver = _default_linear_solver()) -> BranchFactors
+    read_branch_factors(f::FactorFile; linear_solver = _default_linear_solver()) -> BranchFactors
 
 Read a factor file for queries by branch id. The function factorizes the network again with
 `linear_solver`. It reads the branch map, and the branch outage table if the file has one.
@@ -135,40 +147,46 @@ function read_branch_factors(
     path::AbstractString;
     linear_solver::Union{String, LinearSolverType} = _default_linear_solver(),
 )
-    return HDF5.h5open(path, "r") do f
-        budget = ReadBudget(path)
-        arrays = read_factor_arrays(f, budget)
-        _check_reduced_targets(f, arrays, budget)
-        core = _factor_core(arrays; linear_solver = linear_solver)
-        branch_map = read_branch_map(f, budget, length(get_arc_axis(core)))
-        has_outages = haskey(f, "branch_outages")
-        if has_outages
-            outages = read_branch_outages(f, budget, arrays.arc_susceptances)
-        else
-            outages = _empty_outage_table(get_branch_arc_count(branch_map))
-        end
-        dist_slack = read_dist_slack(f, core, budget)
-        if !isempty(dist_slack)
-            _check_dist_slack_network(core)
-            dist_slack = dist_slack ./ sum(dist_slack)
-        end
-        return BranchFactors(
-            core,
-            branch_map,
-            _leaf_rows(branch_map),
-            _row_arcs(branch_map),
-            branch_shares(branch_map),
-            outages,
-            has_outages,
-            _bus_columns(get_bus_axis(core), arrays.reverse_bus_map),
-            dist_slack,
-        )
+    return open_factor_file(_BranchFactorsReader(linear_solver), path)
+end
+
+function read_branch_factors(
+    f::FactorFile;
+    linear_solver::Union{String, LinearSolverType} = _default_linear_solver(),
+)
+    budget = ReadBudget(f)
+    arrays = read_factor_arrays(f, budget)
+    _check_reduced_targets(f, arrays, budget)
+    core = _factor_core(arrays; linear_solver = linear_solver)
+    branch_map = read_branch_map(f, budget, length(get_arc_axis(core)))
+    has_outages = haskey(f, "branch_outages")
+    if has_outages
+        outages = read_branch_outages(f, budget, arrays.arc_susceptances)
+    else
+        outages = _empty_outage_table(get_branch_arc_count(branch_map))
     end
+    dist_slack = read_dist_slack(f, core, budget)
+    if !isempty(dist_slack)
+        _check_dist_slack_network(core)
+        dist_slack = dist_slack ./ sum(dist_slack)
+    end
+    return BranchFactors(
+        core,
+        branch_map,
+        _leaf_rows(branch_map),
+        _row_arcs(branch_map),
+        branch_shares(branch_map),
+        outages,
+        has_outages,
+        _bus_columns(get_bus_axis(core), arrays.reverse_bus_map),
+        dist_slack,
+        read_shift_injection(f, core, budget),
+    )
 end
 
 # For a file with the group `reduction`, the group reader checks the reduced-bus targets. A
 # file without it can name no removed bus, so every target is on the bus axis.
-function _check_reduced_targets(f::HDF5.File, arrays::NamedTuple, budget::ReadBudget)
+function _check_reduced_targets(f::FactorFile, arrays::NamedTuple, budget::ReadBudget)
     bus_ax, arc_ax = arrays.axes[2], arrays.axes[1]
     if haskey(f, "reduction")
         read_reduction_records(f, bus_ax, arc_ax, arrays.reverse_bus_map, budget)
@@ -299,11 +317,94 @@ function _branch_ptdf_row(x::BranchFactors, r::Int)
     if iszero(x.shares[r])
         return _zero_row(x)
     end
-    row = ptdf_row(x.core, x.row_arcs[r])
+    return _arc_ptdf_row(x, x.row_arcs[r]) .* x.shares[r]
+end
+
+function _arc_ptdf_row(x::BranchFactors, arc::Int)
+    row = ptdf_row(x.core, arc)
     if has_dist_slack(x)
         apply_dist_slack!(row, x.core, x.dist_slack)
     end
-    return _finish_row(x, row, x.shares[r])
+    return Vector{Float64}(apply_cutoff(get_cutoff(x.core), row))
+end
+
+_leaf_map_rows(x::BranchFactors) = findall(<=(8), x.branch_map.kind)
+
+"""
+    get_branch_ids(x::BranchFactors) -> Vector{Int}
+
+Return the id of each leaf row of the branch map of `x`, in row order. A leaf row is a row of
+a branch with two terminals or of a winding of a three-winding transformer. An id repeats for
+the windings of a three-winding transformer. The rows of the result of
+[`branch_flows`](@ref) with a `BranchFactors` follow this order. See also
+[`get_branch_windings`](@ref).
+"""
+get_branch_ids(x::BranchFactors) = x.branch_map.id[_leaf_map_rows(x)]
+
+"""
+    get_branch_windings(x::BranchFactors) -> Vector{Int}
+
+Return the winding of each leaf row of the branch map of `x`, in the order of
+[`get_branch_ids`](@ref). The value is 0 for a branch with two terminals and 1 to 3 for a
+winding of a three-winding transformer.
+"""
+function get_branch_windings(x::BranchFactors)
+    return max.(x.branch_map.kind[_leaf_map_rows(x)] .- 5, 0)
+end
+
+"""
+    branch_flows(x::BranchFactors, bus_numbers::AbstractVector{Int}, injections::AbstractMatrix{Float64}) -> Matrix{Float64}
+
+Calculate the DC flow of each leaf row of the branch map of `x` from bus injections. Row `i`
+of the result is the leaf `(get_branch_ids(x)[i], get_branch_windings(x)[i])`. Column `t` is
+the flow for column `t` of `injections`. Row `j` of `injections` is the bus
+`bus_numbers[j]`. The values in and out are in system-base per unit.
+
+`injections` holds the net injection at each bus of the bus axis. It includes the DC phase
+shift injection pair of each arc: `+b·α` at the from bus and `−b·α` at the to bus, as the bus
+balance of a PTDF model does. The PTDF rows include the distributed slack of the file, if
+any, and the cutoff of the core.
+
+The function throws an error if `injections` does not have one row for each bus number, if a
+bus number repeats, or if `bus_numbers` is not the bus axis of `x` in some order.
+See also the method of [`branch_flows`](@ref) with a `BranchArcTable` and arc flows.
+"""
+function branch_flows(
+    x::BranchFactors,
+    bus_numbers::AbstractVector{Int},
+    injections::AbstractMatrix{Float64},
+)
+    size(injections, 1) == length(bus_numbers) || error(
+        "branch_flows: injections has $(size(injections, 1)) rows; expected " *
+        "$(length(bus_numbers)), one for each bus number.",
+    )
+    positions = Dict{Int, Int}()
+    for (j, b) in enumerate(bus_numbers)
+        haskey(positions, b) && error("branch_flows: bus $b repeats in bus_numbers.")
+        positions[b] = j
+    end
+    bus_ax = get_bus_axis(x)
+    if Set(bus_numbers) != Set(bus_ax)
+        extra = sort!(collect(setdiff(Set(bus_numbers), Set(bus_ax))))
+        absent = sort!(collect(setdiff(Set(bus_ax), Set(bus_numbers))))
+        error(
+            "branch_flows: the bus numbers differ from the bus axis of the factor data. " *
+            "Not on the bus axis: $extra. Missing from the input: $absent.",
+        )
+    end
+    q = injections[[positions[b] for b in bus_ax], :]
+    n_arc = length(x.shift_injection)
+    arc_flows = Matrix{Float64}(undef, n_arc, size(q, 2))
+    # ponytail: one PTDF row solve per arc per call; cache arc rows if a caller loops over calls.
+    for a in 1:n_arc
+        arc_flows[a, :] = transpose(_arc_ptdf_row(x, a)) * q .- x.shift_injection[a]
+    end
+    leaves = _leaf_map_rows(x)
+    flows = Matrix{Float64}(undef, length(leaves), size(q, 2))
+    for t in axes(q, 2)
+        flows[:, t] = branch_flows(x.branch_map, arc_flows[:, t])[leaves]
+    end
+    return flows
 end
 
 """

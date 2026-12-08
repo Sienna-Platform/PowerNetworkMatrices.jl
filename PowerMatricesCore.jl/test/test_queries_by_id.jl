@@ -553,3 +553,43 @@ end
         )
     end
 end
+
+@testset "Queries by id: branch flows from bus injections" begin
+    mktempdir() do dir
+        path = joinpath(dir, "q.h5")
+        core = _write_query_file(path)
+        shift = [0.0, 0.3, 0.0, -0.2, 0.0, 0.1]
+        HDF5.h5open(path, "r+") do f
+            HDF5.delete_object(f, "shift_injection")
+            f["shift_injection"] = shift
+        end
+        x = PMC.read_branch_factors(path; linear_solver = "KLU")
+        table = _six_arc_table()
+        leaves = findall(<=(8), PMC.get_branch_kind(table))
+        @test PMC.get_branch_ids(x) == collect(101:108)
+        @test PMC.get_branch_windings(x) == zeros(Int, 8)
+        q = randn(Random.MersenneTwister(5), 5, 3)
+        expected = zeros(8, 3)
+        for t in 1:3
+            arc_flows = [sum(_slack_row(core, a) .* q[:, t]) - shift[a] for a in 1:6]
+            expected[:, t] = PMC.branch_flows(table, arc_flows)[leaves]
+        end
+        flows = PMC.branch_flows(x, [1, 2, 3, 4, 5], q)
+        @test size(flows) == (8, 3)
+        @test isapprox(flows, expected; atol = 1e-12)
+        @test isapprox(
+            PMC.branch_flows(x, [5, 4, 3, 2, 1], q[5:-1:1, :]),
+            flows;
+            atol = 1e-12,
+        )
+        @test size(PMC.branch_flows(x, [1, 2, 3, 4, 5], zeros(5, 0))) == (8, 0)
+        @test_throws "Not on the bus axis: [9]" PMC.branch_flows(x, [1, 2, 3, 4, 9], q)
+        @test_throws "Missing from the input: [5]" PMC.branch_flows(x, [1, 2, 3, 4, 9], q)
+        @test_throws "bus 4 repeats" PMC.branch_flows(x, [1, 2, 3, 4, 4], q)
+        @test_throws "injections has 5 rows; expected 4" PMC.branch_flows(
+            x,
+            [1, 2, 3, 4],
+            q,
+        )
+    end
+end

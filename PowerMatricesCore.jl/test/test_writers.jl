@@ -8,7 +8,7 @@ function _group_content(path, group)
 end
 
 @testset "Writers: open_factor_file and the handle type" begin
-    @test PMC.FactorFile === HDF5.File
+    @test PMC.FactorFile === Union{HDF5.File, HDF5.Group}
     mktempdir() do dir
         path = joinpath(dir, "core.h5")
         _write_five_bus(path)
