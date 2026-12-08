@@ -190,6 +190,29 @@ The angle is a weighted average of its neighbors, so eliminating it and creating
   - Bus has significant shunt elements
   - Studying protection or relay settings
 
+## Zero-Impedance Branch Reduction
+
+Every `Ybus` build merges the two ends of each zero-impedance branch (series admittance at or above the threshold of `ZeroImpedanceBranchReduction`) into one bus.
+The merged bus is chosen by bus type only: REF over PV over PQ, and the from-bus on a tie.
+
+### Selected Buses Can Merge
+
+The buses selected through `irreducible_buses` are not exempt from this merge.
+A selected bus can merge into a neighbour; the radial and degree-two reductions then keep the bus it merged into.
+
+### Kept Arcs
+
+Some branches keep their arc: the merge never joins its two ends into one bus.
+These are the AC branches selected through `irreducible_buses`, the switches passed as `closed_switches`, and, for `VirtualMODF(sys)`, the outaged and monitored AC branches.
+A branch keeps its arc only when the build stamps it: it is available, and a switch is closed by its status or through `closed_switches`.
+An unavailable branch, or an open switch, is not in the network, so a zero-impedance branch beside it merges as usual.
+
+When merging a zero-impedance branch would join the ends of a kept arc, the merge skips it and that branch stays an arc at its own reactance.
+In a ring or chain of zero-impedance branches, the merge visits them in sorted `(from, to)` order, so the same branch keeps its arc on every build.
+
+The two terminals of a two-terminal HVDC line selected through `irreducible_buses` are kept apart in the same way.
+A zero-impedance path joining the terminals of an available HVDC line that is not selected is a data error.
+
 ## Combining Reductions
 
 Multiple reductions can be applied sequentially. In these cases, the order of the reduction matters as after each reduction, new candidate buses may appear. In general, it is recommended that radial reduction is applied before degree two reduction as applying radial reduction first may expose new degree two buses.

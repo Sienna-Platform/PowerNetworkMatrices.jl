@@ -157,9 +157,59 @@ end
 end
 
 @testset "An unavailable selected branch keeps no arc" begin
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     line = get_component(Line, sys, "Line1")
     set_available!(line, false)
     ybus = Ybus(sys; irreducible_buses = make_selector(Line, "Line1"))
     @test isempty(_kept_arcs_of(ybus))
+end
+
+@testset "A selected open switch keeps no arc, so a parallel jumper merges" begin
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    arc = get_arc(get_component(Line, sys, "Line13"))
+    switch = PSY.DiscreteControlledACBranch(nothing)
+    switch.name = "open_switch"
+    switch.arc = arc
+    switch.r = 0.01
+    switch.x = 0.05
+    switch.available = true
+    PSY.set_branch_status!(switch, PSY.DiscreteControlledBranchStatus.OPEN)
+    add_component!(sys, switch)
+    jumper = Line(;
+        input_basis = u"CU",
+        name = "jumper",
+        available = true,
+        active_power_flow = 0.0,
+        reactive_power_flow = 0.0,
+        arc = arc,
+        r = 0.0,
+        x = 1e-6,
+        b = (from = 0.0, to = 0.0),
+        rating = 1.0,
+        angle_limits = (min = -1.5, max = 1.5),
+    )
+    add_component!(sys, jumper)
+
+    plain = Ybus(sys)
+    @test PNM.get_zero_impedance_merge_map(get_network_reduction_data(plain)) ==
+          Dict(11 => 10)
+    selected = Ybus(
+        sys;
+        irreducible_buses = make_selector(PSY.DiscreteControlledACBranch, "open_switch"),
+    )
+    nrd = get_network_reduction_data(selected)
+    @test isempty(_kept_arcs_of(selected))
+    @test isempty(PNM.get_user_kept_branches(PNM.get_reductions(nrd)))
+    @test PNM.get_zero_impedance_merge_map(nrd) ==
+          PNM.get_zero_impedance_merge_map(get_network_reduction_data(plain))
+    @test PNM.get_bus_axis(selected) == PNM.get_bus_axis(plain)
+    @test PNM.get_arc_axis(selected) == PNM.get_arc_axis(plain)
+    @test selected.data == plain.data
+
+    closed = Ybus(
+        sys;
+        irreducible_buses = make_selector(PSY.DiscreteControlledACBranch, "open_switch"),
+        closed_switches = [switch],
+    )
+    @test _kept_arcs_of(closed) == Set([_arc_numbers(arc)])
 end

@@ -228,22 +228,37 @@ end
 end
 
 @testset "RadialReduction keeps a pinned bus that a prior merge absorbed" begin
-    sys = build_system(PSITestSystems, "c_sys14"; add_forecasts = false)
-    line = get_component(Line, sys, "Line3")
-    set_r!(line, 0.0u"SU")
-    set_x!(line, 0.0u"SU")
-    ybus = Ybus(sys)
-    nrd = get_network_reduction_data(ybus)
-    merged_bus = first(keys(nrd.reverse_bus_search_map))
-    surviving_bus = nrd.reverse_bus_search_map[merged_bus]
-    @test merged_bus ∉ PNM.get_bus_axis(ybus)
-
-    push!(
-        PNM.get_reduction_exempt_buses(PNM.get_reductions(nrd)),
-        merged_bus,
+    # Bus 8 is a leaf on transformer 7-8. A zero-impedance line merges the new PQ bus 99 into
+    # bus 8 (PV), which stays a leaf, so only the pin on bus 99 keeps it from the radial
+    # reduction.
+    sys = deepcopy(build_system(PSITestSystems, "c_sys14"; add_forecasts = false))
+    bus8 = get_component(ACBus, sys, "Bus 8")
+    stub = ACBus(;
+        number = 99,
+        name = "stub",
+        available = true,
+        bustype = ACBusTypes.PQ,
+        angle = 0.0,
+        magnitude = 1.0,
+        voltage_limits = (min = 0.9, max = 1.1),
+        base_voltage = get_base_voltage(bus8),
+        input_basis = u"CU",
     )
-    reduction = PNM.get_reduction(ybus, sys, RadialReduction())
-    @test surviving_bus ∈ PNM.get_bus_axis(ybus)
-    @test reduction.irreducible_buses == Set([merged_bus])
-    @test surviving_bus ∉ keys(reduction.reverse_bus_search_map)
+    add_component!(sys, stub)
+    arc = Arc(; from = bus8, to = stub)
+    add_component!(sys, arc)
+    _add_test_line!(sys, "stub_jumper", arc, 0.0, 0.0)
+
+    merged = get_network_reduction_data(Ybus(sys))
+    @test PNM.get_zero_impedance_merge_map(merged) == Dict(99 => 8)
+    reductions = NetworkReduction[RadialReduction()]
+    unpinned = Ybus(sys; network_reductions = reductions)
+    @test 8 ∉ PNM.get_bus_axis(unpinned)
+    pinned = Ybus(
+        sys;
+        network_reductions = reductions,
+        irreducible_buses = bus_number_selector([99]),
+    )
+    @test 8 ∈ PNM.get_bus_axis(pinned)
+    @test 99 ∉ PNM.get_bus_axis(pinned)
 end

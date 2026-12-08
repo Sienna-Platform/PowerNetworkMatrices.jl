@@ -288,7 +288,7 @@ function _set_zero_impedance!(branch)
 end
 
 @testset "ZeroImpedanceBranchReduction: chained bus merge" begin
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     _set_zero_impedance!(get_component(Line, sys, "Line3"))  # bus 2 → 3
     _set_zero_impedance!(get_component(Line, sys, "Line6"))  # bus 3 → 4
 
@@ -324,7 +324,7 @@ end
 _hvdc_4_2_selector() = make_selector(TwoTerminalGenericHVDCLine, "HVDC_4_2")
 
 @testset "ZeroImpedanceBranchReduction: a selected HVDC line keeps a parallel jumper" begin
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     _set_zero_impedance!(get_component(Line, sys, "Line4"))  # bus 2 → 4
     _add_hvdc_4_2!(sys)
 
@@ -343,7 +343,7 @@ end
 @testset "ZeroImpedanceBranchReduction: a selected HVDC line keeps a jumper chain apart" begin
     # Line3 (2-3) and Line6 (3-4) form a zero-impedance path between the HVDC terminals
     # 4 and 2: one of them merges, the other keeps its arc.
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     _set_zero_impedance!(get_component(Line, sys, "Line3"))  # bus 2 → 3
     _set_zero_impedance!(get_component(Line, sys, "Line6"))  # bus 3 → 4
     _add_hvdc_4_2!(sys)
@@ -363,35 +363,25 @@ end
     @test merged == 1
 end
 
-_hvdc_self_merge_message(arc_key, from_no, to_no) =
-    "Zero-impedance branch $arc_key is parallel to a two-terminal HVDC line HVDC_4_2 " *
-    "between buses $from_no and $to_no. Select HVDC_4_2 through `irreducible_buses` to " *
-    "keep its terminals apart, or fix the system data."
-
-function _hvdc_self_merge_error(f)
-    try
-        f()
-    catch e
-        return e
-    end
-    return nothing
-end
+_hvdc_self_merge_message(arc_key) =
+    "Zero-impedance branch $arc_key would join the terminals of two-terminal HVDC line " *
+    "HVDC_4_2 (buses 4 and 2) into one bus. Select HVDC_4_2 through `irreducible_buses` " *
+    "to keep its terminals apart, or fix the system data."
 
 @testset "ZeroImpedanceBranchReduction: a jumper parallel to an unselected HVDC line throws" begin
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     _set_zero_impedance!(get_component(Line, sys, "Line4"))  # bus 2 → 4
     _add_hvdc_4_2!(sys)
 
-    err = _hvdc_self_merge_error(() -> Ybus(sys))
-    @test err isa IS.DataFormatError
-    @test occursin(_hvdc_self_merge_message((2, 4), 2, 4), sprint(showerror, err))
+    result = @test_throws IS.DataFormatError Ybus(sys)
+    @test occursin(_hvdc_self_merge_message((2, 4)), sprint(showerror, result.value))
     @test_throws IS.DataFormatError VirtualMODF(sys)
 end
 
 @testset "ZeroImpedanceBranchReduction: pinning both HVDC terminal buses does not select the line" begin
     # Selecting the terminal buses keeps them through the later reductions, but only the
     # selected line keeps them apart in the merge; the error names the line to select.
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     _set_zero_impedance!(get_component(Line, sys, "Line4"))  # bus 2 → 4
     _add_hvdc_4_2!(sys)
 
@@ -399,18 +389,19 @@ end
         make_selector(ACBus, "Bus 2"),
         make_selector(ACBus, "Bus 4"),
     )
-    err = _hvdc_self_merge_error(() -> Ybus(sys; irreducible_buses = selector))
-    @test err isa IS.DataFormatError
-    @test occursin(_hvdc_self_merge_message((2, 4), 2, 4), sprint(showerror, err))
+    result = @test_throws IS.DataFormatError Ybus(sys; irreducible_buses = selector)
+    @test occursin(_hvdc_self_merge_message((2, 4)), sprint(showerror, result.value))
 end
 
 @testset "ZeroImpedanceBranchReduction: a jumper chain across an unselected HVDC line throws" begin
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     _set_zero_impedance!(get_component(Line, sys, "Line3"))  # bus 2 → 3
     _set_zero_impedance!(get_component(Line, sys, "Line6"))  # bus 3 → 4
     _add_hvdc_4_2!(sys)
 
-    @test_throws IS.DataFormatError Ybus(sys)
+    # The error names the HVDC terminals, which only the chain as a whole joins.
+    result = @test_throws IS.DataFormatError Ybus(sys)
+    @test occursin("(buses 4 and 2)", sprint(showerror, result.value))
     # Selecting an AC branch elsewhere does not keep the HVDC terminals apart.
     @test_throws IS.DataFormatError Ybus(
         sys;
@@ -421,7 +412,7 @@ end
 @testset "ZeroImpedanceBranchReduction: a kept arc between unselected HVDC terminals skips instead of throwing" begin
     # The selected zero-impedance Line4 (2-4) keeps buses 2 and 4 apart, so the merge never
     # joins the terminals of HVDC_4_2 and nothing throws.
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     _set_zero_impedance!(get_component(Line, sys, "Line3"))  # bus 2 → 3
     _set_zero_impedance!(get_component(Line, sys, "Line4"))  # bus 2 → 4
     _set_zero_impedance!(get_component(Line, sys, "Line6"))  # bus 3 → 4
@@ -434,7 +425,7 @@ end
 end
 
 @testset "ZeroImpedanceBranchReduction: VirtualMODF keeps a selected HVDC line's terminals apart" begin
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     _set_zero_impedance!(get_component(Line, sys, "Line4"))  # bus 2 → 4
     _add_hvdc_4_2!(sys)
 
@@ -445,7 +436,7 @@ end
 end
 
 @testset "ZeroImpedanceBranchReduction: an unavailable HVDC line does not keep a jumper" begin
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     _set_zero_impedance!(get_component(Line, sys, "Line4"))  # bus 2 → 4
     _add_hvdc_4_2!(sys)
     set_available!(get_component(TwoTerminalGenericHVDCLine, sys, "HVDC_4_2"), false)
@@ -456,7 +447,7 @@ end
 end
 
 @testset "ZeroImpedanceBranchReduction: transformer arcs are excluded" begin
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     t = get_component(TwoWindingTransformer, sys, "Trans4")  # from=7, to=8
     set_r!(t, 0.0u"SU")
     set_x!(t, 1e-5u"SU")
@@ -475,7 +466,7 @@ end
     # ZeroImpedanceBranchReduction excludes transformer arcs, so nothing downstream rescues a
     # transformer with r == x == 0: before `min_x_eps` reached the circuit methods, its
     # admittance came out NaN and Ybus assembly died on the `isfinite` guard.
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     t = get_component(TwoWindingTransformer, sys, "Trans4")
     set_r!(t, 0.0u"SU")
     set_x!(t, 0.0u"SU")
@@ -511,7 +502,7 @@ end
 
 @testset "configured minimum_retained_impedance reaches parallel-group members" begin
     # Aggregate members get the configured substitute reactance, not the default.
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     t = get_component(TwoWindingTransformer, sys, "Trans4")
     set_r!(t, 0.0u"SU")
     set_x!(t, 0.0u"SU")
@@ -724,7 +715,10 @@ end
 @testset "ZeroImpedanceBranchReduction: pins never split a chained merge" begin
     # Zero-impedance chain 2 -> 3 -> 4 (Line3, Line6). Pins on the chain do not change
     # which bus the merged group keeps.
-    sys = _zero_lines!(PSB.build_system(PSB.PSITestSystems, "c_sys14"), ("Line3", "Line6"))
+    sys = _zero_lines!(
+        deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14")),
+        ("Line3", "Line6"),
+    )
     nrd_unpinned = get_network_reduction_data(Ybus(sys))
     survivor = PNM.get_mapped_bus_number(nrd_unpinned, 4)
     for pins in (Set([4]), Set([2, 4]))
@@ -740,7 +734,10 @@ end
 @testset "get_zero_impedance_merge_map maps every merged bus to its group's survivor" begin
     # Zero-impedance chain 2 -> 3 -> 4 (Line3, Line6): both merged buses map to the one
     # survivor, not to the next bus along the chain.
-    sys = _zero_lines!(PSB.build_system(PSB.PSITestSystems, "c_sys14"), ("Line3", "Line6"))
+    sys = _zero_lines!(
+        deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14")),
+        ("Line3", "Line6"),
+    )
     nrd = get_network_reduction_data(Ybus(sys))
     survivor = PNM.get_mapped_bus_number(nrd, 4)
     merge_map = PNM.get_zero_impedance_merge_map(nrd)
@@ -760,7 +757,7 @@ end
 
     # PQ -> PV: a PQ bus inserted between Line1 and bus 2, tied to bus 2 by a
     # zero-impedance line oriented from the PQ bus.
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     line = get_component(Line, sys, "Line1")
     from_bus, to_bus = get_from(get_arc(line)), get_to(get_arc(line))
     @test get_number(to_bus) == 2
@@ -805,7 +802,7 @@ end
     @test get(nrd.reverse_bus_search_map, 100, nothing) == 2
 
     # PV -> REF: Line1 reversed to run from bus 2 to bus 1 and shorted.
-    sys2 = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys2 = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     line2 = get_component(Line, sys2, "Line1")
     bus1 = get_component(ACBus, sys2, get_name(get_from(get_arc(line2))))
     bus2 = get_component(ACBus, sys2, get_name(get_to(get_arc(line2))))
@@ -828,7 +825,7 @@ end
     # it is a self-loop, not a skipped merge, so it must still land in removed_arcs or it
     # survives in the subnetwork arc axis on a bus that is no longer on the bus axis.
     for pinned in (Set{Int}(), Set([4]))
-        sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+        sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
         for name in ("Line3", "Line6", "Line4")
             line = get_component(Line, sys, name)
             set_r!(line, 0.0u"SU")
@@ -849,7 +846,8 @@ end
 
 @testset "Pinning a PQ bus keeps the PV survivor" begin
     # Line4 joins bus 2 (PV) to bus 4 (PQ).
-    sys = _zero_lines!(PSB.build_system(PSB.PSITestSystems, "c_sys14"), ("Line4",))
+    sys =
+        _zero_lines!(deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14")), ("Line4",))
     @test get_bustype(get_component(ACBus, sys, "Bus 2")) == ACBusTypes.PV
     @test get_bustype(get_component(ACBus, sys, "Bus 4")) == ACBusTypes.PQ
     ybus = Ybus(sys; irreducible_buses = bus_number_selector(Set([4])))
@@ -874,7 +872,7 @@ _mapped_arc(nrd, arc::Tuple{Int, Int}) =
 @testset "ZeroImpedanceBranchReduction: HVDC skip names its line next to a kept arc" begin
     # One zero-impedance group {2, 4, 5} guards both the selected Line7 (4-5) and the
     # terminals of HVDC_4_2, so the guard holds a kept pair ahead of the HVDC pair.
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     _set_zero_impedance!(get_component(Line, sys, "Line4"))  # bus 2 → 4
     _set_zero_impedance!(get_component(Line, sys, "Line7"))  # bus 4 → 5
     _add_hvdc_4_2!(sys)
@@ -896,7 +894,8 @@ _mapped_arc(nrd, arc::Tuple{Int, Int}) =
 end
 
 @testset "A selected zero-impedance branch keeps its arc" begin
-    sys = _zero_lines!(PSB.build_system(PSB.PSITestSystems, "c_sys14"), ("Line3",))
+    sys =
+        _zero_lines!(deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14")), ("Line3",))
     ybus = @test_logs (:debug, r"arc \(2, 3\) holds a selected branch") min_level =
         Logging.Debug match_mode = :any Ybus(
         sys;
@@ -910,26 +909,22 @@ end
 
 @testset "A selected branch in a zero-impedance ring keeps one other ring arc" begin
     # Line3 (2-3), Line6 (3-4) and Line4 (2-4) form a zero-impedance triangle; Line3 is
-    # selected. One of the other two merges, and the last one would join bus 2 to bus 3,
-    # so it keeps its arc and the merge logs it.
+    # selected. The merge visits zero-impedance arcs in sorted order: (2, 4) merges bus 4
+    # into bus 2, and (3, 4) would then join bus 2 to bus 3, so Line6 keeps its arc.
     ring = ("Line3", "Line6", "Line4")
-    sys = _zero_lines!(PSB.build_system(PSB.PSITestSystems, "c_sys14"), ring)
+    sys = _zero_lines!(deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14")), ring)
     selector = make_selector(Line, "Line3")
-    ybus =
-        @test_logs (:info, r"arc \((3, 4|2, 4)\).*kept arc \(2, 3\)") match_mode = :any Ybus(
-            sys;
-            irreducible_buses = selector,
-        )
+    ybus = @test_logs (:info, r"arc \(3, 4\).*kept arc \(2, 3\)") match_mode = :any Ybus(
+        sys;
+        irreducible_buses = selector,
+    )
     nrd = get_network_reduction_data(ybus)
+    @test PNM.get_zero_impedance_merge_map(nrd) == Dict(4 => 2)
     kept = _mapped_arc(nrd, _line_arc(sys, "Line3"))
     @test kept[1] != kept[2]
     @test _has_arc_between(ybus, kept...)
-    others = [_line_arc(sys, name) for name in ("Line6", "Line4")]
-    surviving = filter(arc -> ((a, b) = _mapped_arc(nrd, arc); a != b), others)
-    @test length(surviving) == 1
-    other = only(surviving)
-    @test_logs (:info, Regex("arc \\($(other[1]), $(other[2])\\).*kept arc \\(2, 3\\)")) match_mode =
-        :any Ybus(sys; irreducible_buses = selector)
+    @test _mapped_arc(nrd, _line_arc(sys, "Line6")) == (3, 2)
+    @test _has_arc_between(ybus, 3, 2)
 end
 
 function _add_jumper!(sys::System, from::ACBus, to::ACBus)
@@ -956,7 +951,7 @@ function _add_jumper!(sys::System, from::ACBus, to::ACBus)
 end
 
 @testset "A selected line in parallel with a jumper keeps the jumper" begin
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     line = get_component(Line, sys, "Line1")
     from_bus, to_bus = get_from(get_arc(line)), get_to(get_arc(line))
     # Reuse Line1's own arc so the jumper is a parallel twin, not an anti-parallel one.
@@ -985,7 +980,7 @@ end
 end
 
 @testset "An anti-parallel kept arc still keeps the jumper" begin
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     line = get_component(Line, sys, "Line1")
     from_bus, to_bus = get_from(get_arc(line)), get_to(get_arc(line))
     _add_jumper!(sys, to_bus, from_bus)
@@ -1024,7 +1019,10 @@ end
     # injectors removed, the merged bus 10 has two neighbors, bus 9 and bus 6, so
     # degree-two folds it unless the pin on bus 11 holds it as a chain boundary.
     function build()
-        sys = _zero_lines!(PSB.build_system(PSB.PSITestSystems, "c_sys14"), ("Line13",))
+        sys = _zero_lines!(
+            deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14")),
+            ("Line13",),
+        )
         at_10_or_11 = c -> get_number(get_bus(c)) in (10, 11)
         for c in collect(get_components(at_10_or_11, StaticInjection, sys))
             remove_component!(sys, c)
@@ -1080,7 +1078,7 @@ end
     # Line3 (bus 2 → 3) gets r=0 and a reactance giving |imag(Y)| ≈ 1e3, below the
     # default 1e4 threshold, so it is NOT merged by default. A custom, lower threshold
     # makes it qualify and bus 3 merges into bus 2.
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     line = get_component(Line, sys, "Line3")
     set_r!(line, 0.0u"SU")
     set_x!(line, 1e-3u"SU")  # susceptance ≈ 1 / 1e-3 = 1e3
@@ -1105,7 +1103,7 @@ end
     # during assembly. With the default (1e-6) the substituted susceptance (~1e6) exceeds
     # the threshold and the branch is merged; a large custom value (1.0 → susceptance ~1.0)
     # drops below the threshold, so the branch is retained instead.
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     line = get_component(Line, sys, "Line3")  # bus 2 → 3
     set_r!(line, 0.0u"SU")
     set_x!(line, 0.0u"SU")
@@ -2162,7 +2160,7 @@ function _test_arc_subnetwork_axis_partitions(ybus::Ybus)
 end
 
 function _zero_c_sys14_lines(names)
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     for name in names
         line = get_component(Line, sys, name)
         set_r!(line, 0.0u"SU")

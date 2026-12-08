@@ -221,9 +221,10 @@ function _zero_impedance_merges(
                 _log_hvdc_skip(arc_key, guard.pairs[ix], _hvdc_line_name(guard, ix))
             else
                 name = _hvdc_line_name(guard, ix)
+                terminal_a, terminal_b = guard.pairs[ix]
                 throw(
                     IS.DataFormatError(
-                        "Zero-impedance branch $arc_key is parallel to a two-terminal HVDC line $name between buses $from_no and $to_no. Select $name through `irreducible_buses` to keep its terminals apart, or fix the system data.",
+                        "Zero-impedance branch $arc_key would join the terminals of two-terminal HVDC line $name (buses $terminal_a and $terminal_b) into one bus. Select $name through `irreducible_buses` to keep its terminals apart, or fix the system data.",
                     ),
                 )
             end
@@ -270,7 +271,9 @@ function _zero_impedance_arc_keys(
             push!(arc_keys, arc_key)
         end
     end
-    return arc_keys
+    # Sorted, so the merge order, and with it which arc of a blocked ring or chain keeps its
+    # arc, does not depend on branch-map iteration order.
+    return sort!(arc_keys)
 end
 
 # The bus pairs the merge must never join into one bus, in three ranges: the ends of each kept
@@ -290,7 +293,9 @@ struct _MergeGuard
 end
 
 # `(name, (from, to))` for every available two-terminal HVDC line in `sys`: first the lines
-# whose terminal pair is in `kept_terminals`, then the others.
+# whose terminal pair is in `kept_terminals`, then the others. Lines match by terminal pair, so
+# an unselected line on the same terminals as a selected one counts as selected: a jumper that
+# would join them skips instead of throwing, and the terminals stay apart either way.
 function _hvdc_terminal_pairs(sys::PSY.System, kept_terminals::Set{Tuple{Int, Int}})
     kept = Tuple{String, Tuple{Int, Int}}[]
     other = Tuple{String, Tuple{Int, Int}}[]

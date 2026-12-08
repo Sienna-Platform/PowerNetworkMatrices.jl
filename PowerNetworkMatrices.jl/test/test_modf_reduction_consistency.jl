@@ -248,6 +248,36 @@ end
           1
 end
 
+@testset "An unavailable outaged branch keeps no arc, so a parallel jumper merges" begin
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    line = PSY.get_component(PSY.Line, sys, "Line3")
+    jumper = PSY.Line(;
+        input_basis = u"CU",
+        name = "jumper",
+        available = true,
+        active_power_flow = 0.0,
+        reactive_power_flow = 0.0,
+        arc = PSY.get_arc(line),
+        r = 0.0,
+        x = 1e-6,
+        b = (from = 0.0, to = 0.0),
+        rating = 1.0,
+        angle_limits = (min = -1.5, max = 1.5),
+    )
+    PSY.add_component!(sys, jumper)
+    PSY.set_available!(line, false)
+    PSY.add_supplemental_attribute!(sys, line, PSY.FixedForcedOutage(; outage_status = 1.0))
+
+    plain = PNM.get_network_reduction_data(Ybus(sys))
+    @test PNM.get_zero_impedance_merge_map(plain) == Dict(3 => 2)
+    nrd = PNM.get_network_reduction_data(VirtualMODF(sys))
+    @test PNM.get_zero_impedance_merge_map(nrd) == PNM.get_zero_impedance_merge_map(plain)
+    @test isempty(PNM.get_user_kept_arcs(PNM.get_reductions(nrd)))
+    @test isempty(PNM.get_user_kept_branches(PNM.get_reductions(nrd)))
+    @test keys(PNM.get_bus_reduction_map(nrd)) == keys(PNM.get_bus_reduction_map(plain))
+    @test PNM.get_arc_axis(nrd) == PNM.get_arc_axis(plain)
+end
+
 # Minimal capturing logger: keeps every emitted record so the assertion below can be an
 # ordinary predicate over them rather than a log-pattern match. Used by the out-of-service
 # no-op test.

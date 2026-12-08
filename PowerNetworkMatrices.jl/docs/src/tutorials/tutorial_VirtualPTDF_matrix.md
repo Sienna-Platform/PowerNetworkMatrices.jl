@@ -158,7 +158,10 @@ v_ptdf_combined =
 
 ### Protecting Specific Buses from Reduction
 
-Select the components whose buses the reductions must not eliminate with the `irreducible_buses` keyword. It takes a `ComponentSelector` (see [`get_irreducible_bus_numbers`](@ref)). This example selects buses 1 and 2 by number:
+Select the components whose buses the radial, degree-two and Ward reductions must keep with the `irreducible_buses` keyword.
+It takes a `ComponentSelector` (see [`get_irreducible_bus_numbers`](@ref)).
+The zero-impedance merge that every build applies can still merge a selected bus into a neighbour; the reductions then keep the bus it merged into (see [Network Reduction Theory](@ref)).
+This example selects buses 1 and 2 by number:
 
 ```@repl tutorial_VirtualPTDF_matrix
 # Protect specific buses from radial reduction

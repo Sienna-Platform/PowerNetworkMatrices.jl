@@ -829,12 +829,15 @@ and network reductions while maintaining connectivity analysis.
 - `make_arc_admittance_matrices::Bool=false`: Whether to construct arc admittance matrices for power flow
 - `network_reductions::Vector{NetworkReduction}=[]`: Network reduction algorithms to apply
 - `include_constant_impedance_loads::Bool=true`: Whether to include constant impedance loads as shunt admittances
-- `irreducible_buses::IS.ComponentSelector=IS.make_selector()`: Components whose buses the network
-  reductions must keep. See [`get_irreducible_bus_numbers`](@ref) for the buses that each selected
-  component type keeps. A selected AC branch also keeps its arc: the two ends of the arc are
-  never merged. Neither are the two terminals of a selected two-terminal HVDC line; a
-  zero-impedance path between the terminals of an available HVDC line that is not selected
-  throws an `IS.DataFormatError`.
+- `irreducible_buses::IS.ComponentSelector=IS.make_selector()`: Components whose buses the
+  radial, degree-two and Ward reductions keep. See [`get_irreducible_bus_numbers`](@ref) for
+  the buses that each selected component type keeps. The zero-impedance merge can still merge
+  a selected bus into a neighbour; the reductions then keep the bus it merged into. A selected
+  AC branch that the build stamps (available, and for a switch closed by its status or through
+  `closed_switches`) also keeps its arc: the two ends of the arc are never merged. Neither
+  are the two terminals of a selected two-terminal HVDC line; a zero-impedance path between
+  the terminals of an available HVDC line that is not selected throws an
+  `IS.DataFormatError`.
 - `closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch}`: switches included as
   closed regardless of `branch_status`, provided they are available; their names are
   recorded in the reduction container (`get_closed_switches`). Each must be a component of
@@ -868,23 +871,20 @@ function Ybus(
     return _build_ybus(
         sys,
         get_irreducible_bus_numbers(sys, irreducible_buses),
-        _kept_arcs(sys, irreducible_buses),
-        _kept_branches(sys, irreducible_buses),
+        _selected_branches(sys, irreducible_buses),
         _kept_hvdc_terminals(sys, irreducible_buses);
         kwargs...,
     )
 end
 
-# `irreducible_buses` holds bus numbers, `user_kept_arcs` holds `(from, to)` bus-number pairs,
-# `user_kept_branches` the ids of the branches behind them and `user_kept_hvdc_terminals` the
-# `(from, to)` terminals of the selected two-terminal HVDC lines. Internal callers that derive
-# them (VirtualMODF outage protection) enter here; the public constructor takes a
-# `ComponentSelector`.
+# `irreducible_buses` holds bus numbers, `kept_branches` the AC branches whose arcs the merge
+# keeps and `user_kept_hvdc_terminals` the `(from, to)` terminals of the selected two-terminal
+# HVDC lines. Internal callers that derive them (VirtualMODF outage protection) enter here; the
+# public constructor takes a `ComponentSelector`.
 function _build_ybus(
     sys::PSY.System,
     irreducible_buses::Set{Int},
-    user_kept_arcs::Set{Tuple{Int, Int}},
-    user_kept_branches::Set{Int},
+    kept_branches::Set{PSY.ACTransmission},
     user_kept_hvdc_terminals::Set{Tuple{Int, Int}};
     make_arc_admittance_matrices::Bool = false,
     network_reductions::Vector{NetworkReduction} = NetworkReduction[],
@@ -898,15 +898,17 @@ function _build_ybus(
     # and its buses join the exempt buses, so the radial and degree-two reductions keep the
     # buses its ends merge into.
     exempt = copy(irreducible_buses)
-    kept_arcs = copy(user_kept_arcs)
-    kept_branches = copy(user_kept_branches)
     forced_closed = Set{String}()
     for switch in closed_switches
         PSY.get_available(switch) || continue
         push!(forced_closed, PSY.get_name(switch))
         _add_component_buses!(exempt, switch)
-        _add_component_arcs!(kept_arcs, switch)
-        _add_kept_branch!(kept_branches, switch)
+    end
+    # Only a branch this build stamps keeps its arc.
+    kept_arcs = Set{Tuple{Int, Int}}()
+    kept_ids = Set{Int}()
+    for branch in Iterators.flatten((kept_branches, closed_switches))
+        _add_kept_branch!(kept_arcs, kept_ids, branch, forced_closed)
     end
     ref_bus_numbers = Set{Int}()
     # Stored angles of the swing (REF) buses, used to pick the smallest-angle swing as the
@@ -919,7 +921,7 @@ function _build_ybus(
             exempt_buses = exempt,
             closed_switches = forced_closed,
             user_kept_arcs = kept_arcs,
-            user_kept_branches = kept_branches,
+            user_kept_branches = kept_ids,
             user_kept_hvdc_terminals = copy(user_kept_hvdc_terminals),
             zero_impedance_reduction = zero_impedance_reduction,
         ),
