@@ -363,24 +363,45 @@ end
     @test merged == 1
 end
 
-_hvdc_self_merge_message(arc_key) =
-    "Zero-impedance branch $arc_key is parallel to a two-terminal HVDC line"
+_hvdc_self_merge_message(arc_key, from_no, to_no) =
+    "Zero-impedance branch $arc_key is parallel to a two-terminal HVDC line HVDC_4_2 " *
+    "between buses $from_no and $to_no. Select HVDC_4_2 through `irreducible_buses` to " *
+    "keep its terminals apart, or fix the system data."
+
+function _hvdc_self_merge_error(f)
+    try
+        f()
+    catch e
+        return e
+    end
+    return nothing
+end
 
 @testset "ZeroImpedanceBranchReduction: a jumper parallel to an unselected HVDC line throws" begin
     sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
     _set_zero_impedance!(get_component(Line, sys, "Line4"))  # bus 2 → 4
     _add_hvdc_4_2!(sys)
 
-    err = try
-        Ybus(sys)
-        nothing
-    catch e
-        e
-    end
+    err = _hvdc_self_merge_error(() -> Ybus(sys))
     @test err isa IS.DataFormatError
-    @test occursin(_hvdc_self_merge_message((2, 4)), sprint(showerror, err))
-    @test occursin("buses 2 and 4. Fix the system data.", sprint(showerror, err))
+    @test occursin(_hvdc_self_merge_message((2, 4), 2, 4), sprint(showerror, err))
     @test_throws IS.DataFormatError VirtualMODF(sys)
+end
+
+@testset "ZeroImpedanceBranchReduction: pinning both HVDC terminal buses does not select the line" begin
+    # Selecting the terminal buses keeps them through the later reductions, but only the
+    # selected line keeps them apart in the merge; the error names the line to select.
+    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    _set_zero_impedance!(get_component(Line, sys, "Line4"))  # bus 2 → 4
+    _add_hvdc_4_2!(sys)
+
+    selector = make_selector(
+        make_selector(ACBus, "Bus 2"),
+        make_selector(ACBus, "Bus 4"),
+    )
+    err = _hvdc_self_merge_error(() -> Ybus(sys; irreducible_buses = selector))
+    @test err isa IS.DataFormatError
+    @test occursin(_hvdc_self_merge_message((2, 4), 2, 4), sprint(showerror, err))
 end
 
 @testset "ZeroImpedanceBranchReduction: a jumper chain across an unselected HVDC line throws" begin

@@ -102,7 +102,7 @@ Exports live only in the main module file.
     A merge blocked by a kept arc warns once per zero-impedance closed switch on the skipped or the kept arc (the ComplexF32 diagonal warning); otherwise it is logged at debug when the skipped zero-impedance branch is itself selected, and at info naming both arcs if not.
     The ComplexF32 diagonal of each bus a zero-impedance closed switch's ends merge into is summed in Float64 and narrowed once, after the merge (`_narrow_diagonal_once!`).
     A two-terminal HVDC line selected through `irreducible_buses` keeps its two terminals apart the same way: the jumper that would join them keeps its arc, logged at info naming the HVDC line, and `ReductionContainer` stores the pair (`get_user_kept_hvdc_terminals`).
-    A zero-impedance path joining the terminals of an available HVDC line nobody selected throws `IS.DataFormatError`, as upstream psy6 does; unavailable HVDC lines play no part.
+    A zero-impedance path joining the terminals of an available HVDC line nobody selected throws `IS.DataFormatError`, as upstream psy6 does, naming the line and telling the user to select it through `irreducible_buses` or fix the data; pinning both terminal buses does not select the line, and unavailable HVDC lines play no part.
     One `_MergeGuard` holds all three kinds of pair, and the lowest blocking index wins, so a kept arc or selected HVDC line that blocks the same join skips it instead of throwing.
     `VirtualMODF(sys)` keeps the arcs of outaged and monitored branches.
   - **Susceptance vs admittance islands:** branches with r>0, x=0 have b=0 and vanish from BA — the susceptance graph fragments more than the admittance graph → singular ABA.

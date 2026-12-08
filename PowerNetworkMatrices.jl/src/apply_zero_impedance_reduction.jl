@@ -220,9 +220,10 @@ function _zero_impedance_merges(
             elseif _is_kept_hvdc_pair(guard, ix)
                 _log_hvdc_skip(arc_key, guard.pairs[ix], _hvdc_line_name(guard, ix))
             else
+                name = _hvdc_line_name(guard, ix)
                 throw(
                     IS.DataFormatError(
-                        "Zero-impedance branch $arc_key is parallel to a two-terminal HVDC line between buses $from_no and $to_no. Fix the system data.",
+                        "Zero-impedance branch $arc_key is parallel to a two-terminal HVDC line $name between buses $from_no and $to_no. Select $name through `irreducible_buses` to keep its terminals apart, or fix the system data.",
                     ),
                 )
             end

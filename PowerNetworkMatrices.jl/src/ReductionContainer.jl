@@ -12,11 +12,11 @@ Holds the Ybus build configuration and the applied reduction specs.
 - `user_kept_hvdc_terminals`: the `(from, to)` bus numbers of every selected two-terminal
   HVDC line; the zero-impedance merge never joins its two terminals
 
-The zero-impedance merge reads only the kept arcs and the kept HVDC terminals: it can merge an exempt bus into another
-bus, so a selected branch or a closed switch keeps its arc while its buses merge like any
-other. The radial and degree-two reductions read only `exempt_buses` (see
-`get_reduction_exempt_buses`), each resolved to the bus it merged into, so they keep the
-merged ends of every selected branch and closed switch; per-step
+The zero-impedance merge reads only the kept arcs and the kept HVDC terminals: it can merge
+an exempt bus into another bus, so a selected branch or a closed switch keeps its arc while
+its buses merge like any other. The radial and degree-two reductions read only
+`exempt_buses` (see `get_reduction_exempt_buses`), each resolved to the bus it merged into,
+so they keep the merged ends of every selected branch and closed switch; per-step
 `NetworkReductionData.irreducible_buses` adds each reduction's system-derived complement on
 top. A Ward reduction keeps only its study buses, so it rejects a study area that leaves out
 any exempt bus, resolved the same way.
@@ -25,8 +25,8 @@ When the merge skips a zero-impedance arc to keep a kept arc, it warns once per 
 switch if a zero-impedance closed switch is on the skipped arc or on the kept arc (see
 [`Ybus`](@ref)). Otherwise it logs at debug level if a selected branch on the skipped arc is
 itself zero-impedance, and at info level naming both arcs if not. A skip that keeps the
-terminals of a selected HVDC line apart logs at info level naming the line. A merge that would
-join the terminals of an available HVDC line that is not selected throws an
+terminals of a selected HVDC line apart logs at info level naming the line. A merge that
+would join the terminals of an available HVDC line that is not selected throws an
 `IS.DataFormatError`.
 """
 @kwdef mutable struct ReductionContainer
@@ -81,7 +81,8 @@ $(TYPEDSIGNATURES)
 
 Return the `(from, to)` bus-number pairs of the two-terminal HVDC lines selected through
 `Ybus(sys; irreducible_buses)`. The zero-impedance merge never joins the two terminals of a
-selected HVDC line into one bus; the zero-impedance branch that would join them keeps its arc.
+selected HVDC line into one bus; the zero-impedance branch that would join them keeps its
+arc.
 """
 get_user_kept_hvdc_terminals(rb::ReductionContainer) = rb.user_kept_hvdc_terminals
 get_zero_impedance_reduction(rb::ReductionContainer) = rb.zero_impedance_reduction
@@ -140,8 +141,8 @@ function validate_reduction_type(
 end
 
 # `exempt_buses`, `closed_switches`, `user_kept_arcs`, `user_kept_branches`,
-# `user_kept_hvdc_terminals` and `zero_impedance_reduction` are configuration, seeded once at Ybus construction;
-# per-reduction steps never update them.
+# `user_kept_hvdc_terminals` and `zero_impedance_reduction` are configuration, seeded once
+# at Ybus construction; per-reduction steps never update them.
 function add_reduction!(r1::ReductionContainer, r2::ReductionContainer)
     if has_radial_reduction(r2)
         r1.radial_reduction = r2.radial_reduction
@@ -157,7 +158,8 @@ end
 Base.:(==)(x::ReductionContainer, y::ReductionContainer) = _fieldwise_equal(x, y)
 
 # Configuration fields (exempt_buses, closed_switches, user_kept_arcs, user_kept_branches,
-# user_kept_hvdc_terminals, zero_impedance_reduction) don't count toward emptiness; only applied-reduction slots do.
+# user_kept_hvdc_terminals, zero_impedance_reduction) don't count toward emptiness; only
+# applied-reduction slots do.
 function Base.isempty(rb::ReductionContainer)
     return all(isnothing, (rb.radial_reduction, rb.degree_two_reduction, rb.ward_reduction))
 end
