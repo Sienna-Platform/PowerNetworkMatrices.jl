@@ -832,7 +832,9 @@ and network reductions while maintaining connectivity analysis.
 - `irreducible_buses::IS.ComponentSelector=IS.make_selector()`: Components whose buses the network
   reductions must keep. See [`get_irreducible_bus_numbers`](@ref) for the buses that each selected
   component type keeps. A selected AC branch also keeps its arc: the two ends of the arc are
-  never merged.
+  never merged. Neither are the two terminals of a selected two-terminal HVDC line; a
+  zero-impedance path between the terminals of an available HVDC line that is not selected
+  throws an `IS.DataFormatError`.
 - `closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch}`: switches included as
   closed regardless of `branch_status`, provided they are available; their names are
   recorded in the reduction container (`get_closed_switches`). Each must be a component of
@@ -867,20 +869,23 @@ function Ybus(
         sys,
         get_irreducible_bus_numbers(sys, irreducible_buses),
         _kept_arcs(sys, irreducible_buses),
-        _kept_branches(sys, irreducible_buses);
+        _kept_branches(sys, irreducible_buses),
+        _kept_hvdc_terminals(sys, irreducible_buses);
         kwargs...,
     )
 end
 
-# `irreducible_buses` holds bus numbers, `user_kept_arcs` holds `(from, to)` bus-number pairs
-# and `user_kept_branches` the ids of the branches behind them. Internal callers that derive
+# `irreducible_buses` holds bus numbers, `user_kept_arcs` holds `(from, to)` bus-number pairs,
+# `user_kept_branches` the ids of the branches behind them and `user_kept_hvdc_terminals` the
+# `(from, to)` terminals of the selected two-terminal HVDC lines. Internal callers that derive
 # them (VirtualMODF outage protection) enter here; the public constructor takes a
 # `ComponentSelector`.
 function _build_ybus(
     sys::PSY.System,
     irreducible_buses::Set{Int},
     user_kept_arcs::Set{Tuple{Int, Int}},
-    user_kept_branches::Set{Int};
+    user_kept_branches::Set{Int},
+    user_kept_hvdc_terminals::Set{Tuple{Int, Int}};
     make_arc_admittance_matrices::Bool = false,
     network_reductions::Vector{NetworkReduction} = NetworkReduction[],
     include_constant_impedance_loads = true,
@@ -915,6 +920,7 @@ function _build_ybus(
             closed_switches = forced_closed,
             user_kept_arcs = kept_arcs,
             user_kept_branches = kept_branches,
+            user_kept_hvdc_terminals = copy(user_kept_hvdc_terminals),
             zero_impedance_reduction = zero_impedance_reduction,
         ),
     )

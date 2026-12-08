@@ -321,22 +321,26 @@ function _add_hvdc_4_2!(sys::System)
     return
 end
 
-@testset "ZeroImpedanceBranchReduction: zero-impedance line parallel to HVDC keeps both terminals" begin
+_hvdc_4_2_selector() = make_selector(TwoTerminalGenericHVDCLine, "HVDC_4_2")
+
+@testset "ZeroImpedanceBranchReduction: a selected HVDC line keeps a parallel jumper" begin
     sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
     _set_zero_impedance!(get_component(Line, sys, "Line4"))  # bus 2 → 4
     _add_hvdc_4_2!(sys)
 
     ybus =
         @test_logs (:info, r"arc \(2, 4\) is not merged.*HVDC_4_2 \(buses 4 and 2\)") match_mode =
-            :any Ybus(sys)
+            :any Ybus(sys; irreducible_buses = _hvdc_4_2_selector())
     nrd = get_network_reduction_data(ybus)
+    @test PNM.get_user_kept_hvdc_terminals(PNM.get_reductions(nrd)) == Set([(4, 2)])
     @test PNM.get_mapped_bus_number(nrd, 2) != PNM.get_mapped_bus_number(nrd, 4)
     @test 2 ∈ PNM.get_bus_axis(ybus)
     @test 4 ∈ PNM.get_bus_axis(ybus)
     @test (2, 4) ∉ PNM.get_removed_arcs(nrd)
+    @test haskey(PNM.get_arc_lookup(ybus), (2, 4))
 end
 
-@testset "ZeroImpedanceBranchReduction: zero-impedance ring around HVDC keeps both terminals" begin
+@testset "ZeroImpedanceBranchReduction: a selected HVDC line keeps a jumper chain apart" begin
     # Line3 (2-3) and Line6 (3-4) form a zero-impedance path between the HVDC terminals
     # 4 and 2: one of them merges, the other keeps its arc.
     sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
@@ -344,7 +348,10 @@ end
     _set_zero_impedance!(get_component(Line, sys, "Line6"))  # bus 3 → 4
     _add_hvdc_4_2!(sys)
 
-    ybus = @test_logs (:info, r"is not merged.*HVDC_4_2") match_mode = :any Ybus(sys)
+    ybus = @test_logs (:info, r"is not merged.*HVDC_4_2") match_mode = :any Ybus(
+        sys;
+        irreducible_buses = _hvdc_4_2_selector(),
+    )
     nrd = get_network_reduction_data(ybus)
     @test PNM.get_mapped_bus_number(nrd, 2) != PNM.get_mapped_bus_number(nrd, 4)
     merged = count(
@@ -354,6 +361,66 @@ end
         ((2, 3), (3, 4)),
     )
     @test merged == 1
+end
+
+_hvdc_self_merge_message(arc_key) =
+    "Zero-impedance branch $arc_key is parallel to a two-terminal HVDC line"
+
+@testset "ZeroImpedanceBranchReduction: a jumper parallel to an unselected HVDC line throws" begin
+    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    _set_zero_impedance!(get_component(Line, sys, "Line4"))  # bus 2 → 4
+    _add_hvdc_4_2!(sys)
+
+    err = try
+        Ybus(sys)
+        nothing
+    catch e
+        e
+    end
+    @test err isa IS.DataFormatError
+    @test occursin(_hvdc_self_merge_message((2, 4)), sprint(showerror, err))
+    @test occursin("buses 2 and 4. Fix the system data.", sprint(showerror, err))
+    @test_throws IS.DataFormatError VirtualMODF(sys)
+end
+
+@testset "ZeroImpedanceBranchReduction: a jumper chain across an unselected HVDC line throws" begin
+    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    _set_zero_impedance!(get_component(Line, sys, "Line3"))  # bus 2 → 3
+    _set_zero_impedance!(get_component(Line, sys, "Line6"))  # bus 3 → 4
+    _add_hvdc_4_2!(sys)
+
+    @test_throws IS.DataFormatError Ybus(sys)
+    # Selecting an AC branch elsewhere does not keep the HVDC terminals apart.
+    @test_throws IS.DataFormatError Ybus(
+        sys;
+        irreducible_buses = make_selector(Line, "Line1"),
+    )
+end
+
+@testset "ZeroImpedanceBranchReduction: a kept arc between unselected HVDC terminals skips instead of throwing" begin
+    # The selected zero-impedance Line4 (2-4) keeps buses 2 and 4 apart, so the merge never
+    # joins the terminals of HVDC_4_2 and nothing throws.
+    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    _set_zero_impedance!(get_component(Line, sys, "Line3"))  # bus 2 → 3
+    _set_zero_impedance!(get_component(Line, sys, "Line4"))  # bus 2 → 4
+    _set_zero_impedance!(get_component(Line, sys, "Line6"))  # bus 3 → 4
+    _add_hvdc_4_2!(sys)
+
+    ybus = Ybus(sys; irreducible_buses = make_selector(Line, "Line4"))
+    nrd = get_network_reduction_data(ybus)
+    @test PNM.get_mapped_bus_number(nrd, 2) != PNM.get_mapped_bus_number(nrd, 4)
+    @test isempty(PNM.get_user_kept_hvdc_terminals(PNM.get_reductions(nrd)))
+end
+
+@testset "ZeroImpedanceBranchReduction: VirtualMODF keeps a selected HVDC line's terminals apart" begin
+    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
+    _set_zero_impedance!(get_component(Line, sys, "Line4"))  # bus 2 → 4
+    _add_hvdc_4_2!(sys)
+
+    modf = VirtualMODF(sys; irreducible_buses = _hvdc_4_2_selector())
+    nrd = get_network_reduction_data(modf)
+    @test PNM.get_user_kept_hvdc_terminals(PNM.get_reductions(nrd)) == Set([(4, 2)])
+    @test PNM.get_mapped_bus_number(nrd, 2) != PNM.get_mapped_bus_number(nrd, 4)
 end
 
 @testset "ZeroImpedanceBranchReduction: an unavailable HVDC line does not keep a jumper" begin
@@ -793,7 +860,13 @@ _mapped_arc(nrd, arc::Tuple{Int, Int}) =
 
     ybus =
         @test_logs (:info, r"arc \(2, 4\) is not merged.*HVDC_4_2 \(buses 4 and 2\)") match_mode =
-            :any Ybus(sys; irreducible_buses = make_selector(Line, "Line7"))
+            :any Ybus(
+            sys;
+            irreducible_buses = make_selector(
+                make_selector(Line, "Line7"),
+                _hvdc_4_2_selector(),
+            ),
+        )
     nrd = get_network_reduction_data(ybus)
     mapped = Dict(b => PNM.get_mapped_bus_number(nrd, b) for b in (2, 4, 5))
     @test length(unique(values(mapped))) == 3

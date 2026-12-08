@@ -242,7 +242,8 @@ function VirtualMODF(
         sys,
         user_irreducible,
         applied_kept_arcs,
-        applied_kept_branches;
+        applied_kept_branches,
+        _kept_hvdc_terminals(sys, irreducible_buses);
         network_reductions = NetworkReduction[zero_impedance_reduction],
         kwargs...,
     )

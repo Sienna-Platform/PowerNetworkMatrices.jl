@@ -9,8 +9,10 @@ Holds the Ybus build configuration and the applied reduction specs.
 - `user_kept_arcs`: the `(from, to)` bus numbers of every selected AC branch, transformer
   winding and closed switch; the zero-impedance merge never joins the two ends of one
 - `user_kept_branches`: the ids of the selected branches and closed switches
+- `user_kept_hvdc_terminals`: the `(from, to)` bus numbers of every selected two-terminal
+  HVDC line; the zero-impedance merge never joins its two terminals
 
-The zero-impedance merge reads only the kept arcs: it can merge an exempt bus into another
+The zero-impedance merge reads only the kept arcs and the kept HVDC terminals: it can merge an exempt bus into another
 bus, so a selected branch or a closed switch keeps its arc while its buses merge like any
 other. The radial and degree-two reductions read only `exempt_buses` (see
 `get_reduction_exempt_buses`), each resolved to the bus it merged into, so they keep the
@@ -22,13 +24,17 @@ any exempt bus, resolved the same way.
 When the merge skips a zero-impedance arc to keep a kept arc, it warns once per closed
 switch if a zero-impedance closed switch is on the skipped arc or on the kept arc (see
 [`Ybus`](@ref)). Otherwise it logs at debug level if a selected branch on the skipped arc is
-itself zero-impedance, and at info level naming both arcs if not.
+itself zero-impedance, and at info level naming both arcs if not. A skip that keeps the
+terminals of a selected HVDC line apart logs at info level naming the line. A merge that would
+join the terminals of an available HVDC line that is not selected throws an
+`IS.DataFormatError`.
 """
 @kwdef mutable struct ReductionContainer
     exempt_buses::Set{Int} = Set{Int}()
     closed_switches::Set{String} = Set{String}()
     user_kept_arcs::Set{Tuple{Int, Int}} = Set{Tuple{Int, Int}}()
     user_kept_branches::Set{Int} = Set{Int}()
+    user_kept_hvdc_terminals::Set{Tuple{Int, Int}} = Set{Tuple{Int, Int}}()
     zero_impedance_reduction::Union{Nothing, ZeroImpedanceBranchReduction} = nothing
     radial_reduction::Union{Nothing, RadialReduction} = nothing
     degree_two_reduction::Union{Nothing, DegreeTwoReduction} = nothing
@@ -69,6 +75,15 @@ Return the ids of the selected branches and closed switches whose arcs the zero-
 merge keeps.
 """
 get_user_kept_branches(rb::ReductionContainer) = rb.user_kept_branches
+
+"""
+$(TYPEDSIGNATURES)
+
+Return the `(from, to)` bus-number pairs of the two-terminal HVDC lines selected through
+`Ybus(sys; irreducible_buses)`. The zero-impedance merge never joins the two terminals of a
+selected HVDC line into one bus; the zero-impedance branch that would join them keeps its arc.
+"""
+get_user_kept_hvdc_terminals(rb::ReductionContainer) = rb.user_kept_hvdc_terminals
 get_zero_impedance_reduction(rb::ReductionContainer) = rb.zero_impedance_reduction
 has_zero_impedance_reduction(rb::ReductionContainer) =
     !isnothing(rb.zero_impedance_reduction)
@@ -124,8 +139,8 @@ function validate_reduction_type(
     return
 end
 
-# `exempt_buses`, `closed_switches`, `user_kept_arcs`, `user_kept_branches` and
-# `zero_impedance_reduction` are configuration, seeded once at Ybus construction;
+# `exempt_buses`, `closed_switches`, `user_kept_arcs`, `user_kept_branches`,
+# `user_kept_hvdc_terminals` and `zero_impedance_reduction` are configuration, seeded once at Ybus construction;
 # per-reduction steps never update them.
 function add_reduction!(r1::ReductionContainer, r2::ReductionContainer)
     if has_radial_reduction(r2)
@@ -142,7 +157,7 @@ end
 Base.:(==)(x::ReductionContainer, y::ReductionContainer) = _fieldwise_equal(x, y)
 
 # Configuration fields (exempt_buses, closed_switches, user_kept_arcs, user_kept_branches,
-# zero_impedance_reduction) don't count toward emptiness; only applied-reduction slots do.
+# user_kept_hvdc_terminals, zero_impedance_reduction) don't count toward emptiness; only applied-reduction slots do.
 function Base.isempty(rb::ReductionContainer)
     return all(isnothing, (rb.radial_reduction, rb.degree_two_reduction, rb.ward_reduction))
 end
@@ -152,6 +167,7 @@ function Base.empty!(rb::ReductionContainer)
     empty!(rb.closed_switches)
     empty!(rb.user_kept_arcs)
     empty!(rb.user_kept_branches)
+    empty!(rb.user_kept_hvdc_terminals)
     rb.zero_impedance_reduction = nothing
     rb.radial_reduction = nothing
     rb.degree_two_reduction = nothing

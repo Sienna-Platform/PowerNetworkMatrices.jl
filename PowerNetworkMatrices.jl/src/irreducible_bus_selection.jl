@@ -67,6 +67,28 @@ function _kept_arcs(sys::PSY.System, selector::IS.ComponentSelector)
     return arcs
 end
 
+# Terminal pairs of the selected two-terminal HVDC lines, which the zero-impedance merge keeps
+# apart. Components without an HVDC rule contribute nothing; a pair with an unavailable end
+# bus is skipped.
+_add_hvdc_terminals!(::Set{Tuple{Int, Int}}, ::PSY.Component) = nothing
+
+_add_hvdc_terminals!(pairs::Set{Tuple{Int, Int}}, hvdc::PSY.TwoTerminalHVDC) =
+    _add_kept_arc!(pairs, PSY.get_arc(hvdc))
+
+"""
+    _kept_hvdc_terminals(sys::PSY.System, selector::IS.ComponentSelector) -> Set{Tuple{Int, Int}}
+
+Return the `(from, to)` bus numbers of the arc of each available `TwoTerminalHVDC` that
+`selector` selects.
+"""
+function _kept_hvdc_terminals(sys::PSY.System, selector::IS.ComponentSelector)
+    pairs = Set{Tuple{Int, Int}}()
+    for component in PSY.get_available_components(selector, sys)
+        _add_hvdc_terminals!(pairs, component)
+    end
+    return pairs
+end
+
 # ids of the selected AC branches behind the kept arcs. The zero-impedance merge reads
 # them only to tell a selected jumper from a jumper beside a selected branch.
 _add_kept_branch!(::Set{Int}, ::PSY.Component) = nothing
@@ -101,7 +123,10 @@ The bus rule for each component type:
   - `ACTransmission`: the from and to buses of the arc. A `ThreeWindingTransformer` gives the
     buses of each winding arc. The arc itself is also kept: a reduction never merges its two
     ends.
-  - `TwoTerminalHVDC`: the from and to buses of the arc.
+  - `TwoTerminalHVDC`: the from and to buses of the arc. The zero-impedance merge also keeps
+    the two terminals apart: the zero-impedance branch that would join them keeps its arc.
+    The merge throws an `IS.DataFormatError` for an available HVDC line that is not
+    selected and whose terminals a zero-impedance path joins.
   - `StaticInjection`: the bus of the injector.
 
 Unavailable buses are not in the result. A component of another type gives an

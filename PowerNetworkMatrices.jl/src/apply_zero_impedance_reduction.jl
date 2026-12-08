@@ -202,7 +202,7 @@ function _zero_impedance_merges(
     guard = _MergeGuard(
         zero_impedance_arcs,
         get_user_kept_arcs(reductions),
-        _hvdc_terminal_pairs(sys),
+        _hvdc_terminal_pairs(sys, get_user_kept_hvdc_terminals(reductions))...,
     )
     for arc_key in zero_impedance_arcs
         from_no = get(nr.reverse_bus_search_map, arc_key[1], arc_key[1])
@@ -217,8 +217,14 @@ function _zero_impedance_merges(
         if ix > 0
             if _is_kept_arc_pair(guard, ix)
                 _log_kept_arc_skip(skip_log, nrd, arc_key, guard.pairs[ix])
-            else
+            elseif _is_kept_hvdc_pair(guard, ix)
                 _log_hvdc_skip(arc_key, guard.pairs[ix], _hvdc_line_name(guard, ix))
+            else
+                throw(
+                    IS.DataFormatError(
+                        "Zero-impedance branch $arc_key is parallel to a two-terminal HVDC line between buses $from_no and $to_no. Fix the system data.",
+                    ),
+                )
             end
             continue
         end
@@ -266,45 +272,50 @@ function _zero_impedance_arc_keys(
     return arc_keys
 end
 
-# The bus pairs the merge must never join into one bus: the ends of each kept arc, then the
-# terminals of each available two-terminal HVDC line (`pairs[1:n_kept]` and `pairs[n_kept+1:end]`,
-# with `hvdc_lines` naming the latter). Only pairs with both ends in one zero-impedance
-# group can be violated, so `pairs` holds just those. `watch` maps each merge root to the
-# indices of the pairs with an end under it; a join checks the shorter of its two roots'
-# lists, since a pair spanning both roots appears in both.
+# The bus pairs the merge must never join into one bus, in three ranges: the ends of each kept
+# arc (`pairs[1:n_kept]`), the terminals of each selected two-terminal HVDC line
+# (`pairs[n_kept+1:n_kept_hvdc]`), and the terminals of each other available two-terminal HVDC
+# line (`pairs[n_kept_hvdc+1:end]`). Joining a pair of the first two ranges skips the merge;
+# joining one of the third throws. `hvdc_lines` names the HVDC pairs, from `n_kept + 1` on.
+# Only pairs with both ends in one zero-impedance group can be violated, so `pairs` holds just
+# those. `watch` maps each merge root to the indices of the pairs with an end under it; a join
+# checks the shorter of its two roots' lists, since a pair spanning both roots appears in both.
 struct _MergeGuard
     pairs::Vector{Tuple{Int, Int}}
     n_kept::Int
+    n_kept_hvdc::Int
     hvdc_lines::Vector{String}
     watch::Dict{Int, Vector{Int}}
 end
 
-# `(name, (from, to))` for every available two-terminal HVDC line in `sys`.
-function _hvdc_terminal_pairs(sys::PSY.System)
-    pairs = Tuple{String, Tuple{Int, Int}}[]
+# `(name, (from, to))` for every available two-terminal HVDC line in `sys`: first the lines
+# whose terminal pair is in `kept_terminals`, then the others.
+function _hvdc_terminal_pairs(sys::PSY.System, kept_terminals::Set{Tuple{Int, Int}})
+    kept = Tuple{String, Tuple{Int, Int}}[]
+    other = Tuple{String, Tuple{Int, Int}}[]
     for hvdc in PSY.get_available_components(PSY.TwoTerminalHVDC, sys)
         arc = PSY.get_arc(hvdc)
-        push!(
-            pairs,
-            (
-                PSY.get_name(hvdc),
-                (PSY.get_number(PSY.get_from(arc)), PSY.get_number(PSY.get_to(arc))),
-            ),
-        )
+        pair = (PSY.get_number(PSY.get_from(arc)), PSY.get_number(PSY.get_to(arc)))
+        if pair ∈ kept_terminals
+            push!(kept, (PSY.get_name(hvdc), pair))
+        else
+            push!(other, (PSY.get_name(hvdc), pair))
+        end
     end
-    return pairs
+    return kept, other
 end
 
 function _MergeGuard(
     zero_impedance_arcs::Vector{Tuple{Int, Int}},
     kept_arcs::Set{Tuple{Int, Int}},
-    hvdc_pairs::Vector{Tuple{String, Tuple{Int, Int}}},
+    kept_hvdc_pairs::Vector{Tuple{String, Tuple{Int, Int}}},
+    other_hvdc_pairs::Vector{Tuple{String, Tuple{Int, Int}}},
 )
     pairs = Tuple{Int, Int}[]
     hvdc_lines = String[]
     watch = Dict{Int, Vector{Int}}()
-    if isempty(kept_arcs) && isempty(hvdc_pairs)
-        return _MergeGuard(pairs, 0, hvdc_lines, watch)
+    if isempty(kept_arcs) && isempty(kept_hvdc_pairs) && isempty(other_hvdc_pairs)
+        return _MergeGuard(pairs, 0, 0, hvdc_lines, watch)
     end
     parent = Dict{Int, Int}()
     for (a, b) in zero_impedance_arcs
@@ -316,10 +327,14 @@ function _MergeGuard(
         _push_guarded_pair!(pairs, watch, parent, pair)
     end
     n_kept = length(pairs)
-    for (name, pair) in hvdc_pairs
+    for (name, pair) in kept_hvdc_pairs
         _push_guarded_pair!(pairs, watch, parent, pair) && push!(hvdc_lines, name)
     end
-    return _MergeGuard(pairs, n_kept, hvdc_lines, watch)
+    n_kept_hvdc = length(pairs)
+    for (name, pair) in other_hvdc_pairs
+        _push_guarded_pair!(pairs, watch, parent, pair) && push!(hvdc_lines, name)
+    end
+    return _MergeGuard(pairs, n_kept, n_kept_hvdc, hvdc_lines, watch)
 end
 
 # Record `(a, b)` when both ends lie in one zero-impedance group; return whether it did.
@@ -339,6 +354,7 @@ function _push_guarded_pair!(
 end
 
 _is_kept_arc_pair(guard::_MergeGuard, ix::Int) = ix <= guard.n_kept
+_is_kept_hvdc_pair(guard::_MergeGuard, ix::Int) = guard.n_kept < ix <= guard.n_kept_hvdc
 _hvdc_line_name(guard::_MergeGuard, ix::Int) = guard.hvdc_lines[ix - guard.n_kept]
 
 function _find_root!(parent::Dict{Int, Int}, x::Int)
@@ -356,8 +372,9 @@ end
 
 const _NO_WATCH = Int[]
 
-# Index into `guard.pairs` of a pair that joining roots `a` and `b` would put in one bus;
-# zero when there is none.
+# The lowest index into `guard.pairs` of a pair that joining roots `a` and `b` would put in
+# one bus; zero when there is none. The lowest index ranks a kept pair over a pair that throws,
+# because the skip it causes leaves every pair spanning `a` and `b` apart.
 function _blocking_pair_index(
     guard::_MergeGuard,
     nr::NetworkReductionData,
@@ -370,15 +387,18 @@ function _blocking_pair_index(
     if length(watch_a) <= length(watch_b)
         shorter = watch_a
     end
+    blocking = 0
     for ix in shorter
         p, q = guard.pairs[ix]
         root_p = get(nr.reverse_bus_search_map, p, p)
         root_q = get(nr.reverse_bus_search_map, q, q)
         if (root_p == a && root_q == b) || (root_p == b && root_q == a)
-            return ix
+            if iszero(blocking) || ix < blocking
+                blocking = ix
+            end
         end
     end
-    return 0
+    return blocking
 end
 
 # After `removed` merged into `survivor`, the survivor's root watches both lists. The

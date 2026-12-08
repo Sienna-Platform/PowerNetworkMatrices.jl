@@ -42,6 +42,7 @@ export get_applied_reductions
 export get_irreducible_bus_numbers
 export get_user_kept_arcs
 export get_user_kept_branches
+export get_user_kept_hvdc_terminals
 export get_zero_impedance_merge_map
 export get_closed_switches
 export DC_ABA_Matrix_Factorized
