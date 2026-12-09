@@ -189,7 +189,7 @@ that are, or merge into, a study bus join it. The outaged and monitored AC branc
 build stamps also keep their arcs (each in-service winding, for a three-winding
 transformer): the zero-impedance reduction never merges the two ends of such an arc into one
 bus. An unavailable branch, or an open switch not passed as `closed_switches`, is not in the
-network and keeps no arc.
+network: it keeps no arc and protects no bus.
 
 `WardReduction.study_buses` define the retained network rather than exempting buses, so,
 when outages are auto-registered (`automatically_register_outages`), they are validated
@@ -232,6 +232,7 @@ function VirtualMODF(
     network_reductions::Vector{NetworkReduction} = NetworkReduction[],
     irreducible_buses::IS.ComponentSelector = IS.make_selector(),
     automatically_register_outages::Bool = true,
+    closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch} = PSY.DiscreteControlledACBranch[],
     kwargs...,
 )
     user_irreducible = get_irreducible_bus_numbers(sys, irreducible_buses)
@@ -247,7 +248,8 @@ function VirtualMODF(
     # auto-applied zero-impedance reduction never merges a monitored/outaged branch's
     # ends into one bus. Registering an outage with previously-unseen monitored
     # components after construction shifts these sets and requires rebuilding the MODF.
-    protected_buses, protected_branches = _collect_protected_set(sys)
+    protected_buses, protected_branches =
+        _collect_protected_set(sys, Set{String}(PSY.get_name.(closed_switches)))
     kept_branches = union(_selected_branches(sys, irreducible_buses), protected_branches)
 
     # Build the base Ybus with the combined sets; this is the starting point for
@@ -258,6 +260,7 @@ function VirtualMODF(
         kept_branches,
         _kept_hvdc_terminals(sys, irreducible_buses);
         network_reductions = NetworkReduction[zero_impedance_reduction],
+        closed_switches = closed_switches,
         kwargs...,
     )
     # The zero-impedance merge does not read the exempt buses, so the protected buses join
