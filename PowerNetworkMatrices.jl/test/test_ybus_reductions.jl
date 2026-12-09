@@ -333,10 +333,12 @@ _hvdc_4_2_selector() = make_selector(TwoTerminalGenericHVDCLine, "HVDC_4_2")
     sys = _sys14_with_hvdc_4_2("Line4")
 
     ybus =
-        @test_logs (:info, r"arc \(2, 4\) is not merged.*HVDC_4_2 \(buses 4 and 2\)") match_mode =
-            :any Ybus(sys; irreducible_components = _hvdc_4_2_selector())
+        @test_logs (:debug, r"arc \(2, 4\) is not merged.*HVDC_4_2 \(buses 4 and 2\)") match_mode =
+            :any min_level = Logging.Debug Ybus(
+            sys;
+            irreducible_components = _hvdc_4_2_selector(),
+        )
     nrd = get_network_reduction_data(ybus)
-    @test PNM.get_user_kept_hvdc_terminals(PNM.get_reductions(nrd)) == Set([(4, 2)])
     @test PNM.get_mapped_bus_number(nrd, 2) != PNM.get_mapped_bus_number(nrd, 4)
     @test 2 ∈ PNM.get_bus_axis(ybus)
     @test 4 ∈ PNM.get_bus_axis(ybus)
@@ -349,10 +351,8 @@ end
     # 4 and 2: one of them merges, the other keeps its arc.
     sys = _sys14_with_hvdc_4_2("Line3", "Line6")
 
-    ybus = @test_logs (:info, r"is not merged.*HVDC_4_2") match_mode = :any Ybus(
-        sys;
-        irreducible_components = _hvdc_4_2_selector(),
-    )
+    ybus = @test_logs (:debug, r"is not merged.*HVDC_4_2") match_mode = :any min_level =
+        Logging.Debug Ybus(sys; irreducible_components = _hvdc_4_2_selector())
     nrd = get_network_reduction_data(ybus)
     @test PNM.get_mapped_bus_number(nrd, 2) != PNM.get_mapped_bus_number(nrd, 4)
     merged = count(
@@ -411,7 +411,6 @@ end
     ybus = Ybus(sys; irreducible_components = make_selector(Line, "Line4"))
     nrd = get_network_reduction_data(ybus)
     @test PNM.get_mapped_bus_number(nrd, 2) != PNM.get_mapped_bus_number(nrd, 4)
-    @test isempty(PNM.get_user_kept_hvdc_terminals(PNM.get_reductions(nrd)))
 end
 
 @testset "ZeroImpedanceBranchReduction: VirtualMODF keeps the terminals of an HVDC line included in irreducible_components apart" begin
@@ -419,7 +418,6 @@ end
 
     modf = VirtualMODF(sys; irreducible_components = _hvdc_4_2_selector())
     nrd = get_network_reduction_data(modf)
-    @test PNM.get_user_kept_hvdc_terminals(PNM.get_reductions(nrd)) == Set([(4, 2)])
     @test PNM.get_mapped_bus_number(nrd, 2) != PNM.get_mapped_bus_number(nrd, 4)
 end
 
@@ -840,27 +838,6 @@ end
 
 _mapped_arc(nrd, arc::Tuple{Int, Int}) =
     (PNM.get_mapped_bus_number(nrd, arc[1]), PNM.get_mapped_bus_number(nrd, arc[2]))
-
-@testset "ZeroImpedanceBranchReduction: HVDC skip names its line next to a kept arc" begin
-    # One zero-impedance group {2, 4, 5} guards both the included Line7 (4-5) and the
-    # terminals of HVDC_4_2, so the guard holds a kept pair ahead of the HVDC pair.
-    sys = _sys14_with_hvdc_4_2("Line4", "Line7")
-
-    ybus =
-        @test_logs (:info, r"arc \(2, 4\) is not merged.*HVDC_4_2 \(buses 4 and 2\)") match_mode =
-            :any Ybus(
-            sys;
-            irreducible_components = make_selector(
-                make_selector(Line, "Line7"),
-                _hvdc_4_2_selector(),
-            ),
-        )
-    nrd = get_network_reduction_data(ybus)
-    mapped = Dict(b => PNM.get_mapped_bus_number(nrd, b) for b in (2, 4, 5))
-    @test length(unique(values(mapped))) == 3
-    @test _has_arc_between(ybus, mapped[2], mapped[4])
-    @test _has_arc_between(ybus, mapped[4], mapped[5])
-end
 
 @testset "A zero-impedance branch included in irreducible_components keeps its arc" begin
     sys =

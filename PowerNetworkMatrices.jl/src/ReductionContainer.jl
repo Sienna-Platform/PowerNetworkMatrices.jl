@@ -6,21 +6,19 @@ Holds the Ybus build configuration and the applied reduction specs.
   reduction rejects a study area that leaves out any of them.
 - `closed_switches`: names of the available switches passed as `Ybus(sys; closed_switches)`,
   included in the network as closed regardless of their `branch_status`
-- `user_kept_arcs`, `user_kept_branches`: the arcs, and the ids, of the kept branches and
-  closed switches (see [`get_user_kept_arcs`](@ref))
-- `user_kept_hvdc_terminals`: the terminal pairs of the two-terminal HVDC lines included in
-  `irreducible_components`
-  (see [`get_user_kept_hvdc_terminals`](@ref))
+- `user_kept_arcs`: the arcs of the kept branches and closed switches, and the terminal pairs
+  of the two-terminal HVDC lines included in `irreducible_components` (see
+  [`get_user_kept_arcs`](@ref))
+- `user_kept_branches`: the ids of the kept branches and closed switches
 
-The zero-impedance merge reads only the kept arcs and the kept HVDC terminals, never the
-exempt buses; [`Ybus`](@ref) describes how it logs a skipped merge.
+The zero-impedance merge reads only the kept arcs, never the exempt buses; [`Ybus`](@ref)
+describes how it logs a skipped merge.
 """
 @kwdef mutable struct ReductionContainer
     exempt_buses::Set{Int} = Set{Int}()
     closed_switches::Set{String} = Set{String}()
     user_kept_arcs::Set{Tuple{Int, Int}} = Set{Tuple{Int, Int}}()
     user_kept_branches::Set{Int} = Set{Int}()
-    user_kept_hvdc_terminals::Set{Tuple{Int, Int}} = Set{Tuple{Int, Int}}()
     zero_impedance_reduction::Union{Nothing, ZeroImpedanceBranchReduction} = nothing
     radial_reduction::Union{Nothing, RadialReduction} = nothing
     degree_two_reduction::Union{Nothing, DegreeTwoReduction} = nothing
@@ -50,11 +48,12 @@ get_reduction_exempt_buses(rb::ReductionContainer) = rb.exempt_buses
 $(TYPEDSIGNATURES)
 
 Return the `(from, to)` bus-number pairs of the kept AC branches, transformer windings and
-closed switches (see [`get_closed_switches`](@ref)). The kept branches are those included
-in `Ybus(sys; irreducible_components)` and, for `VirtualMODF(sys)`, the outaged and
+closed switches (see [`get_closed_switches`](@ref)), and the terminal pairs of the
+two-terminal HVDC lines included in `Ybus(sys; irreducible_components)`. The kept branches
+are those included in `irreducible_components` and, for `VirtualMODF(sys)`, the outaged and
 monitored AC branches; each counts only when the build stamps it (available, and for a
 switch closed by its status or through `closed_switches`). The zero-impedance merge never
-joins the two ends of a kept arc into one bus.
+joins the two buses of a kept pair into one bus.
 """
 get_user_kept_arcs(rb::ReductionContainer) = rb.user_kept_arcs
 
@@ -69,14 +68,6 @@ build stamps it. The internal `get_user_kept_arcs` returns their arcs.
 """
 get_user_kept_branches(rb::ReductionContainer) = rb.user_kept_branches
 
-"""
-$(TYPEDSIGNATURES)
-
-Return the `(from, to)` bus-number pairs of the two-terminal HVDC lines included in
-`Ybus(sys; irreducible_components)`. The zero-impedance merge never joins the two terminals of
-such a line into one bus.
-"""
-get_user_kept_hvdc_terminals(rb::ReductionContainer) = rb.user_kept_hvdc_terminals
 get_zero_impedance_reduction(rb::ReductionContainer) = rb.zero_impedance_reduction
 has_zero_impedance_reduction(rb::ReductionContainer) =
     !isnothing(rb.zero_impedance_reduction)
@@ -158,7 +149,6 @@ function Base.empty!(rb::ReductionContainer)
     empty!(rb.closed_switches)
     empty!(rb.user_kept_arcs)
     empty!(rb.user_kept_branches)
-    empty!(rb.user_kept_hvdc_terminals)
     rb.zero_impedance_reduction = nothing
     rb.radial_reduction = nothing
     rb.degree_two_reduction = nothing

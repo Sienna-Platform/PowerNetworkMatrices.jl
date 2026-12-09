@@ -878,14 +878,14 @@ function Ybus(
 end
 
 # `irreducible_buses` holds bus numbers, `kept_branches` the AC branches whose arcs the merge
-# keeps and `user_kept_hvdc_terminals` the `(from, to)` terminals of the two-terminal HVDC
-# lines included in `irreducible_components`. Internal callers that derive them (VirtualMODF
+# keeps and `kept_hvdc_terminals` the `(from, to)` terminals of the two-terminal HVDC lines
+# included in `irreducible_components`, which the merge keeps apart like the ends of a kept arc. Internal callers that derive them (VirtualMODF
 # outage protection) enter here; the public constructor takes a `ComponentSelector`.
 function _build_ybus(
     sys::PSY.System,
     irreducible_buses::Set{Int},
     kept_branches::Set{PSY.ACTransmission},
-    user_kept_hvdc_terminals::Set{Tuple{Int, Int}};
+    kept_hvdc_terminals::Set{Tuple{Int, Int}};
     make_arc_admittance_matrices::Bool = false,
     network_reductions::Vector{NetworkReduction} = NetworkReduction[],
     include_constant_impedance_loads = true,
@@ -905,7 +905,7 @@ function _build_ybus(
         _add_component_buses!(exempt, switch)
     end
     # Only a branch this build stamps keeps its arc.
-    kept_arcs = Set{Tuple{Int, Int}}()
+    kept_arcs = copy(kept_hvdc_terminals)
     kept_ids = Set{Int}()
     for branch in Iterators.flatten((kept_branches, closed_switches))
         _add_kept_branch!(kept_arcs, kept_ids, branch, forced_closed)
@@ -922,7 +922,6 @@ function _build_ybus(
             closed_switches = forced_closed,
             user_kept_arcs = kept_arcs,
             user_kept_branches = kept_ids,
-            user_kept_hvdc_terminals = copy(user_kept_hvdc_terminals),
             zero_impedance_reduction = zero_impedance_reduction,
         ),
     )
