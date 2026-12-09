@@ -311,20 +311,25 @@ function _sys14_with_hvdc_4_2(zeroed...)
     for name in zeroed
         _set_zero_impedance!(get_component(Line, sys, name))
     end
+    _add_test_hvdc!(sys, "HVDC_4_2", "Bus 4", "Bus 2")
+    return sys
+end
+
+function _add_test_hvdc!(sys, name, from, to)
     hvdc = TwoTerminalGenericHVDCLine(; input_basis = u"CU",
-        name = "HVDC_4_2",
+        name = name,
         available = true,
         active_power_flow = 0.0,
         arc = Arc(;
-            from = get_component(ACBus, sys, "Bus 4"),
-            to = get_component(ACBus, sys, "Bus 2"),
+            from = get_component(ACBus, sys, from),
+            to = get_component(ACBus, sys, to),
         ),
         rating = 100.0,
         reactive_power_limits_from = (min = -100.0, max = 100.0),
         reactive_power_limits_to = (min = -100.0, max = 100.0),
     )
     add_component!(sys, hvdc)
-    return sys
+    return hvdc
 end
 
 _hvdc_4_2_selector() = make_selector(TwoTerminalGenericHVDCLine, "HVDC_4_2")
@@ -339,6 +344,7 @@ _hvdc_4_2_selector() = make_selector(TwoTerminalGenericHVDCLine, "HVDC_4_2")
             irreducible_components = _hvdc_4_2_selector(),
         )
     nrd = get_network_reduction_data(ybus)
+    @test PNM.get_user_kept_hvdc_terminals(PNM.get_reductions(nrd)) == Set([(4, 2)])
     @test PNM.get_mapped_bus_number(nrd, 2) != PNM.get_mapped_bus_number(nrd, 4)
     @test 2 ∈ PNM.get_bus_axis(ybus)
     @test 4 ∈ PNM.get_bus_axis(ybus)
@@ -411,6 +417,7 @@ end
     ybus = Ybus(sys; irreducible_components = make_selector(Line, "Line4"))
     nrd = get_network_reduction_data(ybus)
     @test PNM.get_mapped_bus_number(nrd, 2) != PNM.get_mapped_bus_number(nrd, 4)
+    @test isempty(PNM.get_user_kept_hvdc_terminals(PNM.get_reductions(nrd)))
 end
 
 @testset "ZeroImpedanceBranchReduction: VirtualMODF keeps the terminals of an HVDC line included in irreducible_components apart" begin
@@ -418,6 +425,7 @@ end
 
     modf = VirtualMODF(sys; irreducible_components = _hvdc_4_2_selector())
     nrd = get_network_reduction_data(modf)
+    @test PNM.get_user_kept_hvdc_terminals(PNM.get_reductions(nrd)) == Set([(4, 2)])
     @test PNM.get_mapped_bus_number(nrd, 2) != PNM.get_mapped_bus_number(nrd, 4)
 end
 

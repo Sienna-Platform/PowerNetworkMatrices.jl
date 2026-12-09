@@ -879,8 +879,9 @@ end
 
 # `irreducible_buses` holds bus numbers, `kept_branches` the AC branches whose arcs the merge
 # keeps and `kept_hvdc_terminals` the `(from, to)` terminals of the two-terminal HVDC lines
-# included in `irreducible_components`, which the merge keeps apart like the ends of a kept arc. Internal callers that derive them (VirtualMODF
-# outage protection) enter here; the public constructor takes a `ComponentSelector`.
+# included in `irreducible_components`, which the merge keeps apart like the ends of a kept
+# arc. Internal callers that derive them (VirtualMODF outage protection) enter here; the public
+# constructor takes a `ComponentSelector`.
 function _build_ybus(
     sys::PSY.System,
     irreducible_buses::Set{Int},
@@ -922,6 +923,7 @@ function _build_ybus(
             closed_switches = forced_closed,
             user_kept_arcs = kept_arcs,
             user_kept_branches = kept_ids,
+            user_kept_hvdc_terminals = copy(kept_hvdc_terminals),
             zero_impedance_reduction = zero_impedance_reduction,
         ),
     )
