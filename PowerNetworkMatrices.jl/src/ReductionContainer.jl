@@ -9,6 +9,7 @@ Holds the Ybus build configuration and the applied reduction specs.
 - `user_kept_arcs`: the arcs of the kept branches and closed switches, and the terminal pairs
   of the two-terminal HVDC lines included in `irreducible_components` (see
   [`get_user_kept_arcs`](@ref))
+- `user_kept_branches`: the ids of the kept branches and closed switches
 
 The zero-impedance merge reads only the kept arcs, never the exempt buses; [`Ybus`](@ref)
 describes how it logs a skipped merge.
@@ -17,6 +18,7 @@ describes how it logs a skipped merge.
     exempt_buses::Set{Int} = Set{Int}()
     closed_switches::Set{String} = Set{String}()
     user_kept_arcs::Set{Tuple{Int, Int}} = Set{Tuple{Int, Int}}()
+    user_kept_branches::Set{Int} = Set{Int}()
     zero_impedance_reduction::Union{Nothing, ZeroImpedanceBranchReduction} = nothing
     radial_reduction::Union{Nothing, RadialReduction} = nothing
     degree_two_reduction::Union{Nothing, DegreeTwoReduction} = nothing
@@ -54,6 +56,17 @@ switch closed by its status or through `closed_switches`). The zero-impedance me
 joins the two buses of a kept pair into one bus.
 """
 get_user_kept_arcs(rb::ReductionContainer) = rb.user_kept_arcs
+
+"""
+$(TYPEDSIGNATURES)
+
+Return the `IS.get_id` values of the kept AC branches and closed switches, whose arcs the
+zero-impedance merge never collapses into one bus. The kept branches are those included in
+`Ybus(sys; irreducible_components)`, the switches passed as `Ybus(sys; closed_switches)`
+and, for `VirtualMODF(sys)`, the outaged and monitored AC branches; each counts only when the
+build stamps it. The internal `get_user_kept_arcs` returns their arcs.
+"""
+get_user_kept_branches(rb::ReductionContainer) = rb.user_kept_branches
 
 get_zero_impedance_reduction(rb::ReductionContainer) = rb.zero_impedance_reduction
 has_zero_impedance_reduction(rb::ReductionContainer) =
@@ -135,6 +148,7 @@ function Base.empty!(rb::ReductionContainer)
     empty!(rb.exempt_buses)
     empty!(rb.closed_switches)
     empty!(rb.user_kept_arcs)
+    empty!(rb.user_kept_branches)
     rb.zero_impedance_reduction = nothing
     rb.radial_reduction = nothing
     rb.degree_two_reduction = nothing

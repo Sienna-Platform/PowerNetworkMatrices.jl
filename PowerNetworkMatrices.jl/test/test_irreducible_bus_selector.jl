@@ -166,6 +166,7 @@ end
     )
     nrd = get_network_reduction_data(included)
     @test isempty(_kept_arcs_of(included))
+    @test isempty(PNM.get_user_kept_branches(PNM.get_reductions(nrd)))
     @test PNM.get_zero_impedance_merge_map(nrd) ==
           PNM.get_zero_impedance_merge_map(get_network_reduction_data(plain))
     @test PNM.get_bus_axis(included) == PNM.get_bus_axis(plain)

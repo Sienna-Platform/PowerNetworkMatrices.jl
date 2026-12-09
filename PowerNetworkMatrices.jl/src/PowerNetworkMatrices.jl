@@ -40,6 +40,7 @@ export restore_ybus_modification!
 export compute_ybus_delta
 export get_applied_reductions
 export get_irreducible_bus_numbers
+export get_user_kept_branches
 export get_zero_impedance_merge_map
 export get_closed_switches
 export DC_ABA_Matrix_Factorized

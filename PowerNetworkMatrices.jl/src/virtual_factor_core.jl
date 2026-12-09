@@ -216,6 +216,7 @@ function Ybus(sys::PSY.System, core::VirtualFactorCore; kwargs...)
         exempt_buses = copy(get_reduction_exempt_buses(recorded)),
         closed_switches = copy(get_closed_switches(recorded)),
         user_kept_arcs = copy(get_user_kept_arcs(recorded)),
+        user_kept_branches = copy(get_user_kept_branches(recorded)),
     )
     ybus = _assemble_ybus(
         sys,

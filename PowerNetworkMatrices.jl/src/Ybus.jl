@@ -903,13 +903,15 @@ function _build_ybus(
     end
     # Only a branch this build stamps keeps its arc.
     kept_arcs = copy(kept_hvdc_terminals)
+    kept_ids = Set{Int}()
     for branch in Iterators.flatten((kept_branches, closed_switches))
-        _add_kept_branch!(kept_arcs, branch, forced_closed)
+        _add_kept_branch!(kept_arcs, kept_ids, branch, forced_closed)
     end
     configuration = ReductionContainer(;
         exempt_buses = exempt,
         closed_switches = forced_closed,
         user_kept_arcs = kept_arcs,
+        user_kept_branches = kept_ids,
     )
     return _assemble_ybus(sys, configuration; kwargs...)
 end

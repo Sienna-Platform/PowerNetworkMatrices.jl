@@ -48,17 +48,18 @@ function _add_kept_arc!(arcs::Set{Tuple{Int, Int}}, arc::PSY.Arc)
     return
 end
 
-# Record the arcs of a kept AC branch that Ybus stamps (`_in_ybus`, with the build's
-# `closed_switches`). An unavailable branch, or a switch that is open and not in
+# Record the arcs and the id of a kept AC branch that Ybus stamps (`_in_ybus`, with the
+# build's `closed_switches`). An unavailable branch, or a switch that is open and not in
 # `closed_switches`, is not in the network, so it keeps no arc for the merge to respect.
 function _add_kept_branch!(
     arcs::Set{Tuple{Int, Int}},
+    ids::Set{Int},
     branch::PSY.ACTransmission,
     closed_switches::Set{String},
 )
-    if _in_ybus(branch, closed_switches)
-        _add_branch_arcs!(arcs, branch)
-    end
+    _in_ybus(branch, closed_switches) || return
+    _add_branch_arcs!(arcs, branch)
+    push!(ids, IS.get_id(branch))
     return
 end
 
