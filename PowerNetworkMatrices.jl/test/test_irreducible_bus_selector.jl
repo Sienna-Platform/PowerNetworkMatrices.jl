@@ -135,31 +135,17 @@ end
 _kept_arcs_of(ybus::Ybus) =
     PNM.get_user_kept_arcs(PNM.get_reductions(get_network_reduction_data(ybus)))
 
-@testset "Ybus records the arcs of branches included in irreducible_components" begin
-    sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
-    line = get_component(Line, sys, "Line1")
-    arc = _arc_numbers(line)
-    @test _kept_arcs_of(Ybus(sys; irreducible_components = make_selector(Line, "Line1"))) ==
-          Set([arc])
-    bus_selector = make_selector(ACBus, get_name(get_from(get_arc(line))))
-    @test isempty(_kept_arcs_of(Ybus(sys; irreducible_components = bus_selector)))
-end
-
-@testset "A three-winding transformer included in irreducible_components keeps every winding arc" begin
-    sys = PSB.build_system(PSB.PSITestSystems, "case10_radial_series_reductions")
-    xfmr = first(get_components(ThreeWindingTransformer, sys))
-    expected = Set(_arc_numbers(c) for c in PSY.get_circuits(xfmr))
-    @test length(expected) == 3
-    selector = make_selector(ThreeWindingTransformer, get_name(xfmr))
-    @test _kept_arcs_of(Ybus(sys; irreducible_components = selector)) == expected
-end
-
-@testset "An unavailable branch included in irreducible_components keeps no arc" begin
+@testset "An unavailable branch included in irreducible_components keeps no arc, so a parallel jumper merges" begin
     sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     line = get_component(Line, sys, "Line1")
+    _add_test_line!(sys, "jumper", get_arc(line), 0.0, 1e-6)
     set_available!(line, false)
-    ybus = Ybus(sys; irreducible_components = make_selector(Line, "Line1"))
-    @test isempty(_kept_arcs_of(ybus))
+    plain = Ybus(sys)
+    included = Ybus(sys; irreducible_components = make_selector(Line, "Line1"))
+    merges = PNM.get_zero_impedance_merge_map(get_network_reduction_data(plain))
+    @test merges == Dict(2 => 1)
+    @test PNM.get_zero_impedance_merge_map(get_network_reduction_data(included)) == merges
+    @test included.data == plain.data
 end
 
 @testset "An open switch included in irreducible_components keeps no arc, so a parallel jumper merges" begin

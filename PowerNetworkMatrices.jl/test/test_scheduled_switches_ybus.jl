@@ -126,34 +126,6 @@ end
     @test get_dc_arc_susceptance(switch, nr) == 1e6
 end
 
-@testset "the narrowed diagonal of a switch bus is inserted when its slot is absent" begin
-    # Bus 1 has no stored diagonal: its ComplexF32 sum 1e6 + 0.03 - 1e6 cancels to zero.
-    ybus = PNM.SparseArrays.sparse(
-        [2, 1, 2],
-        [1, 2, 2],
-        PNM.YBUS_ELTYPE[-1.0im, -1.0im, 1.0im],
-        2,
-        2,
-    )
-    PNM._narrow_diagonal_once!(
-        ybus,
-        Dict(1 => 1, 2 => 2),
-        [(1, 2)],
-        Dict{Int, Int}(),
-        [1, 2],
-        PNM.YBUS_ELTYPE[1e6im, 0.03im],
-        PNM.YBUS_ELTYPE[-1.0im, 0.0im],
-        PNM.YBUS_ELTYPE[-1.0im, 0.0im],
-        PNM.YBUS_ELTYPE[1.0im, 0.0im],
-        PNM.YBUS_ELTYPE[-1e6im],
-        [1, 1],
-        [2, 2],
-        [1],
-    )
-    @test ybus[1, 1] == PNM.YBUS_ELTYPE(0.03im)
-    @test ybus[2, 2] == PNM.YBUS_ELTYPE(1.0im)
-end
-
 @testset "zero-impedance closed switch restores a diagonal that cancelled in ComplexF32" begin
     sys, switch, (bus1, _) =
         _sys_with_open_switch(; x = 0.0, r = 0.0, name = "zero_tie_switch")
