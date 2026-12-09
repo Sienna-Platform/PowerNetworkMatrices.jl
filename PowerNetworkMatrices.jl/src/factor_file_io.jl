@@ -466,8 +466,8 @@ The restored matrix has no components and no reduction maps. `NetworkModificatio
 `NetworkModification(mat, arc)` and `NetworkModification(mat, sys, outage)` throw an error.
 `get_branch_susceptances_by_arc` and `to_hdf5` throw an error. `mat[name, bus]` does not work.
 Its `ReductionContainer` holds no Ybus build configuration: `get_closed_switches`,
-`get_reduction_exempt_buses`, `get_user_kept_arcs` and `get_user_kept_branches` return
-empty sets whatever the source matrix held. Use
+`get_reduction_exempt_buses` and `get_user_kept_arcs` return empty sets whatever the source
+matrix held. Use
 `holds_components` on its core to tell a restored matrix from one built on a `System`.
 The function throws an error if the format version of the file is not 1.
 """

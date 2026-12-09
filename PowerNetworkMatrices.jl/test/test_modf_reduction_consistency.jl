@@ -260,7 +260,6 @@ end
     nrd = PNM.get_network_reduction_data(VirtualMODF(sys))
     @test PNM.get_zero_impedance_merge_map(nrd) == PNM.get_zero_impedance_merge_map(plain)
     @test isempty(PNM.get_user_kept_arcs(PNM.get_reductions(nrd)))
-    @test isempty(PNM.get_user_kept_branches(PNM.get_reductions(nrd)))
     @test isempty(PNM.get_reduction_exempt_buses(PNM.get_reductions(nrd)))
     @test keys(PNM.get_bus_reduction_map(nrd)) == keys(PNM.get_bus_reduction_map(plain))
     @test PNM.get_arc_axis(nrd) == PNM.get_arc_axis(plain)

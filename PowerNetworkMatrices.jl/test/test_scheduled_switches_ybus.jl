@@ -507,7 +507,6 @@ end
     @test PNM.get_closed_switches(rc) == Set(["tie_switch"])
     @test PNM.get_reduction_exempt_buses(rc) == union(pins, Set([other]))
     @test PNM.get_user_kept_arcs(rc) == Set([arc])
-    @test PNM.get_user_kept_branches(rc) == Set([IS.get_id(switch)])
 
     @test rc != PNM.ReductionContainer(; exempt_buses = Set([other]))
     empty!(rc)
@@ -528,7 +527,6 @@ end
     @test isempty(PNM.get_closed_switches(rc_unavailable))
     @test isempty(PNM.get_reduction_exempt_buses(rc_unavailable))
     @test isempty(PNM.get_user_kept_arcs(rc_unavailable))
-    @test isempty(PNM.get_user_kept_branches(rc_unavailable))
 end
 
 @testset "Reductions keep the buses of branches selected as irreducible" begin
