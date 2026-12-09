@@ -21,7 +21,7 @@ transformer) into one bus, nor the two terminals of a selected two-terminal HVDC
 zero-impedance branch whose merge would do so is not merged and keeps its arc, with its
 reactance raised to `minimum_retained_impedance` when `r == x == 0`. A zero-impedance path
 that would join the two terminals of an available two-terminal HVDC line that is not selected
-throws an `IS.DataFormatError`: select the line through `irreducible_buses` to keep its
+throws an `IS.DataFormatError`: select the line through `irreducible_components` to keep its
 terminals apart.
 
 Each switch passed as `Ybus(sys; closed_switches)` is kept like a selected branch: the merge

@@ -169,7 +169,7 @@ removed to reduce computational complexity.
 
 # Examples
 ```julia
-ybus = Ybus(system; irreducible_buses=make_selector(ACBus, "bus101"))
+ybus = Ybus(system; irreducible_components=make_selector(ACBus, "bus101"))
 reduction = RadialReduction()
 reduction_data = get_reduction(ybus, system, reduction)
 ```
@@ -811,7 +811,7 @@ end
         sys::PSY.System;
         make_arc_admittance_matrices::Bool = false,
         network_reductions::Vector{NetworkReduction} = NetworkReduction[],
-        irreducible_buses::IS.ComponentSelector = IS.make_selector(),
+        irreducible_components::IS.ComponentSelector = IS.make_selector(),
         include_constant_impedance_loads::Bool = true,
         kwargs...
     ) -> Ybus
@@ -829,7 +829,7 @@ and network reductions while maintaining connectivity analysis.
 - `make_arc_admittance_matrices::Bool=false`: Whether to construct arc admittance matrices for power flow
 - `network_reductions::Vector{NetworkReduction}=[]`: Network reduction algorithms to apply
 - `include_constant_impedance_loads::Bool=true`: Whether to include constant impedance loads as shunt admittances
-- `irreducible_buses::IS.ComponentSelector=IS.make_selector()`: Components whose buses the
+- `irreducible_components::IS.ComponentSelector=IS.make_selector()`: Components whose buses the
   radial, degree-two and Ward reductions keep. See [`get_irreducible_bus_numbers`](@ref) for
   the buses that each selected component type keeps. The zero-impedance merge can still merge
   a selected bus into a neighbour; the reductions then keep the bus it merged into. A selected
@@ -865,13 +865,13 @@ and network reductions while maintaining connectivity analysis.
 """
 function Ybus(
     sys::PSY.System;
-    irreducible_buses::IS.ComponentSelector = IS.make_selector(),
+    irreducible_components::IS.ComponentSelector = IS.make_selector(),
     kwargs...,
 )
     return _build_ybus(
         sys,
-        get_irreducible_bus_numbers(sys, irreducible_buses),
-        _selected_kept_components(sys, irreducible_buses)...;
+        get_irreducible_bus_numbers(sys, irreducible_components),
+        _selected_kept_components(sys, irreducible_components)...;
         kwargs...,
     )
 end
@@ -2574,7 +2574,7 @@ end
 # the study area. Each exempt bus counts as the bus the zero-impedance reduction merged it
 # into. `VirtualMODF(sys)` adds only the protected buses that pass this check (see
 # `_restrict_to_study_areas!`), so a bus outside the study area comes from a closed switch or
-# from `irreducible_buses`.
+# from `irreducible_components`.
 function _validate_exempt_buses_in_study_area(
     ybus::Ybus,
     sys::PSY.System,
@@ -2603,7 +2603,7 @@ function _validate_exempt_buses_in_study_area(
         if haskey(switches_at, bus)
             return "$bus (closed switch $(join(unique!(switches_at[bus]), ", ")))"
         end
-        return "$bus (irreducible_buses)"
+        return "$bus (irreducible_components)"
     end
     throw(
         IS.DataFormatError(

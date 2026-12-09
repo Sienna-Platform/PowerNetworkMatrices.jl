@@ -225,7 +225,7 @@ function _zero_impedance_merges(
                 terminal_a, terminal_b = guard.pairs[ix]
                 throw(
                     IS.DataFormatError(
-                        "Zero-impedance branch $arc_key would join the terminals of two-terminal HVDC line $name (buses $terminal_a and $terminal_b) into one bus. Select $name through `irreducible_buses` to keep its terminals apart, or fix the system data.",
+                        "Zero-impedance branch $arc_key would join the terminals of two-terminal HVDC line $name (buses $terminal_a and $terminal_b) into one bus. Select $name through `irreducible_components` to keep its terminals apart, or fix the system data.",
                     ),
                 )
             end

@@ -484,8 +484,8 @@ end
     # member, so a legitimate full outage was rejected as needing the tripped component.
     sys = _mk_zi_parallel_sys([(0.0, 0.0), (0.0, 0.1)])
     # Selecting a member keeps its arc, so the zero-impedance merge leaves the group.
-    ybus = Ybus(sys; irreducible_buses = make_selector(Line, "ZI1"))
-    vptdf = VirtualPTDF(sys; irreducible_buses = make_selector(Line, "ZI1"))
+    ybus = Ybus(sys; irreducible_components = make_selector(Line, "ZI1"))
+    vptdf = VirtualPTDF(sys; irreducible_components = make_selector(Line, "ZI1"))
     nr = get_network_reduction_data(ybus)
     @test haskey(PNM.get_parallel_branch_map(nr), (2, 3))
 

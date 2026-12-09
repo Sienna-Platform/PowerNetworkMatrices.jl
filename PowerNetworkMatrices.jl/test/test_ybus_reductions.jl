@@ -203,7 +203,7 @@ end
     @test Set(A.axes[2]) == Set(keys(nrd.bus_reduction_map))
 end
 
-@testset "Test irreducible_buses" begin
+@testset "Test irreducible_components" begin
     sys = PSB.build_system(PSSEParsingTestSystems, "psse_14_network_reduction_test_system")
     # Test irreducible bus input for radial reduction
     ybus = Ybus(sys; network_reductions = NetworkReduction[RadialReduction()])
@@ -211,7 +211,7 @@ end
     ybus = Ybus(
         sys;
         network_reductions = NetworkReduction[RadialReduction()],
-        irreducible_buses = bus_number_selector(Set([116])),
+        irreducible_components = bus_number_selector(Set([116])),
     )
     @test !haskey(get_network_reduction_data(ybus).reverse_bus_search_map, 116)
     @test get_network_reduction_data(ybus).irreducible_buses == Set{Int}(116)
@@ -222,7 +222,7 @@ end
     ybus = Ybus(
         sys;
         network_reductions = NetworkReduction[DegreeTwoReduction()],
-        irreducible_buses = bus_number_selector(Set([117])),
+        irreducible_components = bus_number_selector(Set([117])),
     )
     @test 117 ∉ get_network_reduction_data(ybus).removed_buses
     @test get_network_reduction_data(ybus).irreducible_buses ==
@@ -334,7 +334,7 @@ _hvdc_4_2_selector() = make_selector(TwoTerminalGenericHVDCLine, "HVDC_4_2")
 
     ybus =
         @test_logs (:info, r"arc \(2, 4\) is not merged.*HVDC_4_2 \(buses 4 and 2\)") match_mode =
-            :any Ybus(sys; irreducible_buses = _hvdc_4_2_selector())
+            :any Ybus(sys; irreducible_components = _hvdc_4_2_selector())
     nrd = get_network_reduction_data(ybus)
     @test PNM.get_user_kept_hvdc_terminals(PNM.get_reductions(nrd)) == Set([(4, 2)])
     @test PNM.get_mapped_bus_number(nrd, 2) != PNM.get_mapped_bus_number(nrd, 4)
@@ -351,7 +351,7 @@ end
 
     ybus = @test_logs (:info, r"is not merged.*HVDC_4_2") match_mode = :any Ybus(
         sys;
-        irreducible_buses = _hvdc_4_2_selector(),
+        irreducible_components = _hvdc_4_2_selector(),
     )
     nrd = get_network_reduction_data(ybus)
     @test PNM.get_mapped_bus_number(nrd, 2) != PNM.get_mapped_bus_number(nrd, 4)
@@ -366,7 +366,7 @@ end
 
 _hvdc_self_merge_message(arc_key) =
     "Zero-impedance branch $arc_key would join the terminals of two-terminal HVDC line " *
-    "HVDC_4_2 (buses 4 and 2) into one bus. Select HVDC_4_2 through `irreducible_buses` " *
+    "HVDC_4_2 (buses 4 and 2) into one bus. Select HVDC_4_2 through `irreducible_components` " *
     "to keep its terminals apart, or fix the system data."
 
 @testset "ZeroImpedanceBranchReduction: a jumper parallel to an unselected HVDC line throws" begin
@@ -386,7 +386,7 @@ end
         make_selector(ACBus, "Bus 2"),
         make_selector(ACBus, "Bus 4"),
     )
-    result = @test_throws IS.DataFormatError Ybus(sys; irreducible_buses = selector)
+    result = @test_throws IS.DataFormatError Ybus(sys; irreducible_components = selector)
     @test occursin(_hvdc_self_merge_message((2, 4)), sprint(showerror, result.value))
 end
 
@@ -399,7 +399,7 @@ end
     # Selecting an AC branch elsewhere does not keep the HVDC terminals apart.
     @test_throws IS.DataFormatError Ybus(
         sys;
-        irreducible_buses = make_selector(Line, "Line1"),
+        irreducible_components = make_selector(Line, "Line1"),
     )
 end
 
@@ -408,7 +408,7 @@ end
     # joins the terminals of HVDC_4_2 and nothing throws.
     sys = _sys14_with_hvdc_4_2("Line3", "Line4", "Line6")
 
-    ybus = Ybus(sys; irreducible_buses = make_selector(Line, "Line4"))
+    ybus = Ybus(sys; irreducible_components = make_selector(Line, "Line4"))
     nrd = get_network_reduction_data(ybus)
     @test PNM.get_mapped_bus_number(nrd, 2) != PNM.get_mapped_bus_number(nrd, 4)
     @test isempty(PNM.get_user_kept_hvdc_terminals(PNM.get_reductions(nrd)))
@@ -417,7 +417,7 @@ end
 @testset "ZeroImpedanceBranchReduction: VirtualMODF keeps a selected HVDC line's terminals apart" begin
     sys = _sys14_with_hvdc_4_2("Line4")
 
-    modf = VirtualMODF(sys; irreducible_buses = _hvdc_4_2_selector())
+    modf = VirtualMODF(sys; irreducible_components = _hvdc_4_2_selector())
     nrd = get_network_reduction_data(modf)
     @test PNM.get_user_kept_hvdc_terminals(PNM.get_reductions(nrd)) == Set([(4, 2)])
     @test PNM.get_mapped_bus_number(nrd, 2) != PNM.get_mapped_bus_number(nrd, 4)
@@ -585,7 +585,7 @@ end
     min_x_eps = 1e-3
     ybus = Ybus(
         sys;
-        irreducible_buses = bus_number_selector([1, 3, 4]),
+        irreducible_components = bus_number_selector([1, 3, 4]),
         network_reductions = NetworkReduction[
             ZeroImpedanceBranchReduction(; minimum_retained_impedance = min_x_eps),
             DegreeTwoReduction(),
@@ -680,7 +680,7 @@ end
         ybus = Ybus(
             sys;
             network_reductions = NetworkReduction[RadialReduction()],
-            irreducible_buses = bus_number_selector(Set(pins)),
+            irreducible_components = bus_number_selector(Set(pins)),
         )
         nrd = get_network_reduction_data(ybus)
         @test get(nrd.reverse_bus_search_map, 113, nothing) == 112
@@ -718,7 +718,7 @@ _zero_c_sys14_lines(names) =
     @test any(b -> !haskey(merge_map, b), keys(PNM.get_reverse_bus_search_map(radial)))
 
     for pins in (Set([4]), Set([2, 4]))
-        ybus = Ybus(sys; irreducible_buses = bus_number_selector(pins))
+        ybus = Ybus(sys; irreducible_components = bus_number_selector(pins))
         pinned = get_network_reduction_data(ybus)
         @test survivor ∈ PNM.get_bus_axis(ybus)
         for bus in (2, 3, 4)
@@ -807,7 +807,7 @@ end
             set_r!(line, 0.0u"SU")
             set_x!(line, 0.0u"SU")
         end
-        ybus = Ybus(sys; irreducible_buses = bus_number_selector(pinned))
+        ybus = Ybus(sys; irreducible_components = bus_number_selector(pinned))
         nrd = get_network_reduction_data(ybus)
         bus_ax = Set(PNM.get_bus_axis(ybus))
         @test Set([(2, 3), (3, 4), (2, 4)]) ⊆ PNM.get_removed_arcs(nrd)
@@ -826,7 +826,7 @@ end
         _zero_c_sys14_lines(("Line4",))
     @test get_bustype(get_component(ACBus, sys, "Bus 2")) == ACBusTypes.PV
     @test get_bustype(get_component(ACBus, sys, "Bus 4")) == ACBusTypes.PQ
-    ybus = Ybus(sys; irreducible_buses = bus_number_selector(Set([4])))
+    ybus = Ybus(sys; irreducible_components = bus_number_selector(Set([4])))
     nrd = get_network_reduction_data(ybus)
     @test PNM.get_mapped_bus_number(nrd, 4) == 2
     @test 2 ∈ PNM.get_bus_axis(ybus)
@@ -850,7 +850,7 @@ _mapped_arc(nrd, arc::Tuple{Int, Int}) =
         @test_logs (:info, r"arc \(2, 4\) is not merged.*HVDC_4_2 \(buses 4 and 2\)") match_mode =
             :any Ybus(
             sys;
-            irreducible_buses = make_selector(
+            irreducible_components = make_selector(
                 make_selector(Line, "Line7"),
                 _hvdc_4_2_selector(),
             ),
@@ -868,7 +868,7 @@ end
     ybus = @test_logs (:debug, r"arc \(2, 3\) holds a selected branch") min_level =
         Logging.Debug match_mode = :any Ybus(
         sys;
-        irreducible_buses = make_selector(Line, "Line3"),
+        irreducible_components = make_selector(Line, "Line3"),
     )
     from_no, to_no = _arc_numbers(_transmission(sys, "Line3"))
     @test from_no ∈ PNM.get_bus_axis(ybus)
@@ -885,7 +885,7 @@ end
     selector = make_selector(Line, "Line3")
     ybus = @test_logs (:info, r"arc \(3, 4\).*kept arc \(2, 3\)") match_mode = :any Ybus(
         sys;
-        irreducible_buses = selector,
+        irreducible_components = selector,
     )
     nrd = get_network_reduction_data(ybus)
     @test PNM.get_zero_impedance_merge_map(nrd) == Dict(4 => 2)
@@ -937,7 +937,7 @@ end
         )
         ybus = @test_logs (:info, message) match_mode = :any Ybus(
             sys;
-            irreducible_buses = make_selector(Line, "Line1"),
+            irreducible_components = make_selector(Line, "Line1"),
         )
         @test get_number(from_bus) ∈ PNM.get_bus_axis(ybus)
         @test get_number(to_bus) ∈ PNM.get_bus_axis(ybus)
@@ -956,7 +956,7 @@ end
     _add_jumper!(sys, terminals[1], terminals[2])
     ybus = Ybus(
         sys;
-        irreducible_buses = make_selector(ThreeWindingTransformer, get_name(xfmr)),
+        irreducible_components = make_selector(ThreeWindingTransformer, get_name(xfmr)),
     )
     nrd = get_network_reduction_data(ybus)
     @test PNM.get_mapped_bus_number(nrd, get_number(terminals[1])) ==
@@ -987,7 +987,7 @@ end
     ybus = Ybus(
         build();
         network_reductions = reductions,
-        irreducible_buses = bus_number_selector(Set([11])),
+        irreducible_components = bus_number_selector(Set([11])),
     )
     nrd = get_network_reduction_data(ybus)
     @test PNM.get_mapped_bus_number(nrd, 11) == 10
@@ -1001,14 +1001,15 @@ end
     lines = sort!(collect(get_components(Line, sys)); by = get_name)
     collapsed(nrd, ls) =
         count(l -> ((a, b) = _mapped_arc(nrd, _arc_numbers(l)); a == b), ls)
-    ybus = Ybus(sys; irreducible_buses = make_selector(Line))
+    ybus = Ybus(sys; irreducible_components = make_selector(Line))
     @test collapsed(get_network_reduction_data(ybus), lines) == 0
 
     # Short every seventh line and keep the rest: the merge then joins buses around
     # many kept arcs, and none of them may collapse.
     zeroed = Set(get_name(l) for l in lines[1:7:end])
     _zero_lines!(sys, zeroed)
-    ybus = Ybus(sys; irreducible_buses = make_selector(l -> get_name(l) ∉ zeroed, Line))
+    ybus =
+        Ybus(sys; irreducible_components = make_selector(l -> get_name(l) ∉ zeroed, Line))
     nrd = get_network_reduction_data(ybus)
     kept_lines = filter(l -> get_name(l) ∉ zeroed, lines)
     zeroed_lines = filter(l -> get_name(l) ∈ zeroed, lines)
@@ -1248,7 +1249,7 @@ end
 
     ybus = Ybus(
         sys;
-        irreducible_buses = bus_number_selector([1, 4, 5]),
+        irreducible_components = bus_number_selector([1, 4, 5]),
         network_reductions = NetworkReduction[DegreeTwoReduction()],
     )
     nr = get_network_reduction_data(ybus)
@@ -2124,7 +2125,10 @@ end
 
     # A pin on a merged bus does not move the labels off the surviving bus.
     ybus =
-        Ybus(_zero_c_sys14_lines(zeroed); irreducible_buses = bus_number_selector(Set([4])))
+        Ybus(
+            _zero_c_sys14_lines(zeroed);
+            irreducible_components = bus_number_selector(Set([4])),
+        )
     @test 4 ∉ PNM.get_bus_axis(ybus)
     arcs = reduce(vcat, values(ybus.arc_subnetwork_axis))
     @test (2, 5) ∈ arcs
@@ -2143,7 +2147,7 @@ end
     @test only(keys(Ybus(_zero_c_sys14_lines(())).subnetwork_axes)) == 1
     ybus = Ybus(
         _zero_c_sys14_lines(("Line1",));
-        irreducible_buses = bus_number_selector(Set([2])),
+        irreducible_components = bus_number_selector(Set([2])),
     )
     @test 2 ∉ PNM.get_bus_axis(ybus)
     @test only(keys(ybus.subnetwork_axes)) == 1

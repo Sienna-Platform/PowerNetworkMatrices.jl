@@ -311,15 +311,15 @@ end
     result = @test_throws IS.DataFormatError Ybus(
         sys;
         network_reductions = reductions,
-        irreducible_buses = bus_number_selector([2, 9]),
+        irreducible_components = bus_number_selector([2, 9]),
     )
-    @test occursin("exclude buses the reductions must keep: 9 (irreducible_buses).",
+    @test occursin("exclude buses the reductions must keep: 9 (irreducible_components).",
         sprint(showerror, result.value))
 
     ybus = Ybus(
         sys;
         network_reductions = reductions,
-        irreducible_buses = bus_number_selector([2]),
+        irreducible_components = bus_number_selector([2]),
     )
     @test Set(PNM.get_bus_axis(ybus)) == Set(study)
 end
@@ -351,7 +351,7 @@ end
     @test_throws IS.DataFormatError VirtualMODF(
         sys;
         network_reductions = reductions,
-        irreducible_buses = bus_number_selector([9]),
+        irreducible_components = bus_number_selector([9]),
     )
 end
 

@@ -2,7 +2,7 @@
 # outaged/monitored component non-queryable in the reduced network.
 
 # Add the buses of an outaged or monitored component. The bus rules are the
-# `irreducible_buses` selector rules; a component type without a rule warns and is skipped.
+# `irreducible_components` selector rules; a component type without a rule warns and is skipped.
 # An AC branch protects its buses only when the Ybus build stamps it, as for its arc.
 function _accumulate_protected_buses!(
     buses::Set{Int},
@@ -55,7 +55,7 @@ end
     _collect_protected_set(sys, closed_switches) -> Tuple{Set{Int}, Set{PSY.ACTransmission}}
 
 Buses and branches to protect so every `PSY.UnplannedOutage`'s outaged and monitored
-components remain queryable after reduction. The buses follow the `irreducible_buses`
+components remain queryable after reduction. The buses follow the `irreducible_components`
 selector rules; the branches are the outaged and monitored AC branches, whose arcs the
 zero-impedance merge never collapses when the Ybus build stamps them. An unavailable
 branch, or an open switch not named in `closed_switches`, keeps no arc and protects no bus.

@@ -49,7 +49,7 @@ end
     _add_node_breaker_branches!(sys, buses, [], [("tie_switch", 1, 14)], Dict())
     switch = PSY.get_component(PSY.DiscreteControlledACBranch, sys, "tie_switch")
     arc = _arc_numbers(switch)
-    ybus = Ybus(sys; irreducible_buses = bus_number_selector(collect(arc)))
+    ybus = Ybus(sys; irreducible_components = bus_number_selector(collect(arc)))
     nr = get_network_reduction_data(ybus)
     kinds = _check_every_arc(ybus)
     @test PSY.DiscreteControlledACBranch in kinds
@@ -225,7 +225,7 @@ end
     arc = _arc_numbers(line)
     ybus = @test_logs (:warn, r"Line13 has r=0.0 and x=0.0") match_mode = :any Ybus(
         sys;
-        irreducible_buses = make_selector(PSY.Line, "Line13"),
+        irreducible_components = make_selector(PSY.Line, "Line13"),
     )
     nr = get_network_reduction_data(ybus)
     @test haskey(PNM.get_direct_branch_map(nr), arc)

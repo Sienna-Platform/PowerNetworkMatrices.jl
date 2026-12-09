@@ -197,20 +197,20 @@ The merged bus is chosen by bus type only: REF over PV over PQ, and the from-bus
 
 ### Selected Buses Can Merge
 
-The buses selected through `irreducible_buses` are not exempt from this merge.
+The buses selected through `irreducible_components` are not exempt from this merge.
 A selected bus can merge into a neighbour; the radial and degree-two reductions then keep the bus it merged into.
 
 ### Kept Arcs
 
 Some branches keep their arc: the merge never joins its two ends into one bus.
-These are the AC branches selected through `irreducible_buses`, the switches passed as `closed_switches`, and, for `VirtualMODF(sys)`, the outaged and monitored AC branches.
+These are the AC branches selected through `irreducible_components`, the switches passed as `closed_switches`, and, for `VirtualMODF(sys)`, the outaged and monitored AC branches.
 A branch keeps its arc only when the build stamps it: it is available, and a switch is closed by its status or through `closed_switches`.
 An unavailable branch, or an open switch, is not in the network, so a zero-impedance branch beside it merges as usual.
 
 When merging a zero-impedance branch would join the ends of a kept arc, the merge skips it and that branch stays an arc at its own reactance.
 In a ring or chain of zero-impedance branches, the merge visits them in sorted `(from, to)` order, so the same branch keeps its arc on every build.
 
-The two terminals of a two-terminal HVDC line selected through `irreducible_buses` are kept apart in the same way.
+The two terminals of a two-terminal HVDC line selected through `irreducible_components` are kept apart in the same way.
 A zero-impedance path joining the terminals of an available HVDC line that is not selected is a data error.
 
 ## Combining Reductions

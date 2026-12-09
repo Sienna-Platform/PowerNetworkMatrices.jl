@@ -68,7 +68,7 @@ end
     )
     @test_throws ArgumentError Ybus(
         sys;
-        irreducible_buses = make_selector(TransmissionInterface, "interface"),
+        irreducible_components = make_selector(TransmissionInterface, "interface"),
     )
 end
 
@@ -80,12 +80,12 @@ end
     from_selector = Ybus(
         sys;
         network_reductions = radial,
-        irreducible_buses = make_selector(Line, "BUS 103_103-BUS 116_116-i_1"),
+        irreducible_components = make_selector(Line, "BUS 103_103-BUS 116_116-i_1"),
     )
     from_numbers = Ybus(
         sys;
         network_reductions = radial,
-        irreducible_buses = bus_number_selector([103, 116]),
+        irreducible_components = bus_number_selector([103, 116]),
     )
     @test !haskey(get_network_reduction_data(from_selector).reverse_bus_search_map, 116)
     @test _reduction_summary(from_selector) == _reduction_summary(from_numbers)
@@ -95,13 +95,13 @@ end
     from_selector = Ybus(
         sys;
         network_reductions = degree_two,
-        irreducible_buses = make_selector(ACBus, "BUS 116_117"),
+        irreducible_components = make_selector(ACBus, "BUS 116_117"),
     )
     from_numbers =
         Ybus(
             sys;
             network_reductions = degree_two,
-            irreducible_buses = bus_number_selector(Set([117])),
+            irreducible_components = bus_number_selector(Set([117])),
         )
     @test 117 ∉ get_network_reduction_data(from_selector).removed_buses
     @test _reduction_summary(from_selector) == _reduction_summary(from_numbers)
@@ -111,24 +111,25 @@ end
     sys = PSB.build_system(PSITestSystems, "c_sys14")
     selector = make_selector(ACBus, PSY.get_name(PSY.get_bus(sys, 8)))
     reductions = NetworkReduction[RadialReduction()]
-    ptdf_selector = PTDF(sys; network_reductions = reductions, irreducible_buses = selector)
+    ptdf_selector =
+        PTDF(sys; network_reductions = reductions, irreducible_components = selector)
     ptdf_numbers = PTDF(
         sys;
         network_reductions = reductions,
-        irreducible_buses = bus_number_selector([8]),
+        irreducible_components = bus_number_selector([8]),
     )
     @test ptdf_selector.axes == ptdf_numbers.axes
     @test isapprox(ptdf_selector.data, ptdf_numbers.data)
 
     modf_selector =
-        VirtualMODF(sys; network_reductions = reductions, irreducible_buses = selector)
+        VirtualMODF(sys; network_reductions = reductions, irreducible_components = selector)
     @test 8 ∈ get_network_reduction_data(modf_selector).irreducible_buses
 end
 
-@testset "irreducible_buses rejects bus numbers" begin
+@testset "irreducible_components rejects bus numbers" begin
     sys = PSB.build_system(PSITestSystems, "c_sys14")
-    @test_throws TypeError Ybus(sys; irreducible_buses = [8])
-    @test_throws TypeError VirtualMODF(sys; irreducible_buses = Set([8]))
+    @test_throws TypeError Ybus(sys; irreducible_components = [8])
+    @test_throws TypeError VirtualMODF(sys; irreducible_components = Set([8]))
 end
 
 _kept_arcs_of(ybus::Ybus) =
@@ -138,10 +139,10 @@ _kept_arcs_of(ybus::Ybus) =
     sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
     line = get_component(Line, sys, "Line1")
     arc = _arc_numbers(line)
-    @test _kept_arcs_of(Ybus(sys; irreducible_buses = make_selector(Line, "Line1"))) ==
+    @test _kept_arcs_of(Ybus(sys; irreducible_components = make_selector(Line, "Line1"))) ==
           Set([arc])
     bus_selector = make_selector(ACBus, get_name(get_from(get_arc(line))))
-    @test isempty(_kept_arcs_of(Ybus(sys; irreducible_buses = bus_selector)))
+    @test isempty(_kept_arcs_of(Ybus(sys; irreducible_components = bus_selector)))
 end
 
 @testset "A selected three-winding transformer keeps every winding arc" begin
@@ -150,14 +151,14 @@ end
     expected = Set(_arc_numbers(c) for c in PSY.get_circuits(xfmr))
     @test length(expected) == 3
     selector = make_selector(ThreeWindingTransformer, get_name(xfmr))
-    @test _kept_arcs_of(Ybus(sys; irreducible_buses = selector)) == expected
+    @test _kept_arcs_of(Ybus(sys; irreducible_components = selector)) == expected
 end
 
 @testset "An unavailable selected branch keeps no arc" begin
     sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     line = get_component(Line, sys, "Line1")
     set_available!(line, false)
-    ybus = Ybus(sys; irreducible_buses = make_selector(Line, "Line1"))
+    ybus = Ybus(sys; irreducible_components = make_selector(Line, "Line1"))
     @test isempty(_kept_arcs_of(ybus))
 end
 
@@ -172,7 +173,10 @@ end
           Dict(11 => 10)
     selected = Ybus(
         sys;
-        irreducible_buses = make_selector(PSY.DiscreteControlledACBranch, "open_switch"),
+        irreducible_components = make_selector(
+            PSY.DiscreteControlledACBranch,
+            "open_switch",
+        ),
     )
     nrd = get_network_reduction_data(selected)
     @test isempty(_kept_arcs_of(selected))
@@ -185,7 +189,10 @@ end
 
     closed = Ybus(
         sys;
-        irreducible_buses = make_selector(PSY.DiscreteControlledACBranch, "open_switch"),
+        irreducible_components = make_selector(
+            PSY.DiscreteControlledACBranch,
+            "open_switch",
+        ),
         closed_switches = [switch],
     )
     @test _kept_arcs_of(closed) == Set([_arc_numbers(switch)])

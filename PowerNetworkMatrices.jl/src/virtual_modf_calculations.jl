@@ -214,7 +214,7 @@ reduction that `Ybus` construction applies automatically.
         `VirtualMODF` holds its own base-solve cache with this bound, so N workers can hold
         up to N times it.
 - `network_reductions::Vector{NetworkReduction}`: Network reductions to apply
-- `irreducible_buses::IS.ComponentSelector`: Components whose buses the radial,
+- `irreducible_components::IS.ComponentSelector`: Components whose buses the radial,
         degree-two and Ward reductions keep (see [`get_irreducible_bus_numbers`](@ref)),
         and whose arcs and HVDC terminals the zero-impedance merge keeps apart, as for
         [`Ybus`](@ref). The zero-impedance merge can still merge a selected bus into a
@@ -230,12 +230,12 @@ function VirtualMODF(
     max_cache_size::Int = MAX_CACHE_SIZE_MiB,
     max_base_solve_cache_bytes::Int = MAX_BASE_SOLVE_CACHE_BYTES,
     network_reductions::Vector{NetworkReduction} = NetworkReduction[],
-    irreducible_buses::IS.ComponentSelector = IS.make_selector(),
+    irreducible_components::IS.ComponentSelector = IS.make_selector(),
     automatically_register_outages::Bool = true,
     closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch} = PSY.DiscreteControlledACBranch[],
     kwargs...,
 )
-    user_irreducible = get_irreducible_bus_numbers(sys, irreducible_buses)
+    user_irreducible = get_irreducible_bus_numbers(sys, irreducible_components)
     resolve_linear_solver(linear_solver)
 
     # Split so the zero-impedance entry reaches `Ybus` (which applies it first) instead of
@@ -251,7 +251,7 @@ function VirtualMODF(
     protected_buses, protected_branches =
         _collect_protected_set(sys, Set{String}(PSY.get_name.(closed_switches)))
     selected_branches, kept_hvdc_terminals =
-        _selected_kept_components(sys, irreducible_buses)
+        _selected_kept_components(sys, irreducible_components)
     Ymatrix = _build_ybus(
         sys,
         user_irreducible,
@@ -300,7 +300,7 @@ system's outages, sharing one factorization across multiple virtual matrices.
 The core arrives already reduced and factorized, so this path cannot protect the outaged
 and monitored buses the way `VirtualMODF(sys; ...)` does. Registration therefore validates
 each outage against the core's surviving arcs and errors when a reduction ate one. Reduce
-the core with those components in the `irreducible_buses` selector, or build from the system
+the core with those components in the `irreducible_components` selector, or build from the system
 instead.
 
 `max_cache_size` (MiB per contingency) and `max_base_solve_cache_bytes` are as for
@@ -386,7 +386,7 @@ function _validate_transmission_survived(
             $(join(names, ", ")) that a network reduction eliminated; every query would \
             return the base-case row. Build with \
             VirtualMODF(sys; network_reductions = ...) or select them with \
-            irreducible_buses.",
+            irreducible_components.",
         ),
     )
 end

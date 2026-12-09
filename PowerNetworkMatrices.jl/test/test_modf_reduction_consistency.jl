@@ -44,7 +44,7 @@ end
 # The protected buses are not stored separately on the MODF. The reduction data
 # is the single source of truth for which buses survived reduction: the keys of
 # `bus_reduction_map` are exactly the retained buses, for every reduction type
-# (Radial/DegreeTwo via `irreducible_buses`, Ward via `study_buses`).
+# (Radial/DegreeTwo via `irreducible_components`, Ward via `study_buses`).
 _retained_buses(vmodf) =
     Set(keys(PNM.get_bus_reduction_map(PNM.get_network_reduction_data(vmodf))))
 

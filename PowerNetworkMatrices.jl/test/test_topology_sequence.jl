@@ -1197,7 +1197,7 @@ end
         err = _max_error_against_rebuild(
             a -> ts[a, t], arcs, buses, names;
             builder = closed,
-            irreducible_buses = make_selector(PSY.DiscreteControlledACBranch, "s92"),
+            irreducible_components = make_selector(PSY.DiscreteControlledACBranch, "s92"),
         )
         @test err < 1e-10
     end
@@ -1213,14 +1213,17 @@ end
 
 @testset "Opening a zero-impedance switch whose bus merges through a TopologySequence matches a rebuild" begin
     # The switch is kept as passed in closed_switches, or as scheduled: closed by its status
-    # and selected through irreducible_buses.
+    # and selected through irreducible_components.
     selector = make_selector(PSY.DiscreteControlledACBranch, "s92")
     for (status, kwargs) in (
         (
             PSY.DiscreteControlledBranchStatus.OPEN,
             sys -> (; closed_switches = [_transmission(sys, "s92")]),
         ),
-        (PSY.DiscreteControlledBranchStatus.CLOSED, _ -> (; irreducible_buses = selector)),
+        (
+            PSY.DiscreteControlledBranchStatus.CLOSED,
+            _ -> (; irreducible_components = selector),
+        ),
     )
         sys = _corridor_with_s92_on_merged_bus(status)
         switch = _transmission(sys, "s92")
@@ -1244,7 +1247,7 @@ end
                 a -> ts[a, t], arcs, buses, names;
                 builder = () -> _corridor_with_s92_on_merged_bus(
                     PSY.DiscreteControlledBranchStatus.CLOSED),
-                irreducible_buses = selector,
+                irreducible_components = selector,
             )
             @test err < 1e-10
         end

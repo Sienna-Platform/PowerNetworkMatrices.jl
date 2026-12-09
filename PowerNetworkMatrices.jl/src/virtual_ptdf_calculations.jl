@@ -129,7 +129,7 @@ struct with an empty cache.
         arcs to be evaluated as soon as the VirtualPTDF is created.
 - `network_reductions::Vector{NetworkReduction}`:
         Network reductions applied when computing the matrix.
-- `irreducible_buses`, `closed_switches`:
+- `irreducible_components`, `closed_switches`:
         passed to [`Ybus`](@ref), which keeps the selected buses out of the radial and
         degree-two reductions, keeps the arcs of the selected branches and the closed
         switches, and includes the closed switches as closed.

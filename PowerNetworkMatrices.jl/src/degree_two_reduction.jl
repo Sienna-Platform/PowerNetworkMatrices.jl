@@ -4,7 +4,7 @@
 Folds degree-2 buses into equivalent series branches. Additionally protects
 system-derived buses (static-injection hosts, HVDC terminals, area-interchange
 and `TransmissionInterface` endpoints) on top of any user set passed via
-`Ybus(sys; irreducible_buses=...)`.
+`Ybus(sys; irreducible_components=...)`.
 
 # Fields
 - `reduce_reactive_power_injectors::Bool = true`: when `true`, buses whose only

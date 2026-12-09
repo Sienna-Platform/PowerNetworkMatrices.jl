@@ -60,7 +60,7 @@ You can protect certain buses from reduction even if they have degree two. Selec
 ybus_protected = Ybus(
     sys;
     network_reductions = NetworkReduction[DegreeTwoReduction()],
-    irreducible_buses = PSY.make_selector(b -> PSY.get_number(b) == 115, PSY.ACBus),
+    irreducible_components = PSY.make_selector(b -> PSY.get_number(b) == 115, PSY.ACBus),
 );
 reduction_data_protected = get_network_reduction_data(ybus_protected);
 # Compare with unprotected case: 

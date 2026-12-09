@@ -8,7 +8,7 @@ are computed.
 
 # Fields
 - `study_buses::Vector{Int}`: bus numbers to retain in the reduced network. They must
-  include every bus that `Ybus(sys; irreducible_buses, closed_switches)` keeps (see
+  include every bus that `Ybus(sys; irreducible_components, closed_switches)` keeps (see
   `get_reduction_exempt_buses`), or the bus it merged into when the zero-impedance
   reduction merged it; the reduction throws otherwise.
 

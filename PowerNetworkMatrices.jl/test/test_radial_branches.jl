@@ -78,7 +78,7 @@ end
     ybus = Ybus(
         sys;
         network_reductions = NetworkReduction[RadialReduction()],
-        irreducible_buses = bus_number_selector(Set([16, 17])),
+        irreducible_components = bus_number_selector(Set([16, 17])),
     )
     rr = get_network_reduction_data(ybus)
     @test !haskey(rr.reverse_bus_search_map, 16)
@@ -257,7 +257,7 @@ end
     pinned = Ybus(
         sys;
         network_reductions = reductions,
-        irreducible_buses = bus_number_selector([99]),
+        irreducible_components = bus_number_selector([99]),
     )
     @test 8 ∈ PNM.get_bus_axis(pinned)
     @test 99 ∉ PNM.get_bus_axis(pinned)

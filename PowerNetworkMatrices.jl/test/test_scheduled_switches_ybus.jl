@@ -222,7 +222,7 @@ end
     pins = Set(collect(arc))
     for kwargs in (
         (closed_switches = [switch],),
-        (closed_switches = [switch], irreducible_buses = _branch_selector(switch)),
+        (closed_switches = [switch], irreducible_components = _branch_selector(switch)),
     )
         ybus =
             @test_logs (:warn, r"Zero-impedance closed switch tie_switch .* 0\.03125 pu") min_level =
@@ -243,12 +243,12 @@ end
     PSY.set_branch_status!(switch, PSY.DiscreteControlledBranchStatus.CLOSED)
     pinned = @test_logs min_level = Logging.Info PNM.Ybus(
         sys;
-        irreducible_buses = bus_number_selector(pins),
+        irreducible_components = bus_number_selector(pins),
     )
     @test !_has_arc(pinned, arc)
     selected =
         @test_logs (:debug, r"holds a selected branch") match_mode = :any min_level =
-            Logging.Debug PNM.Ybus(sys; irreducible_buses = _branch_selector(switch))
+            Logging.Debug PNM.Ybus(sys; irreducible_components = _branch_selector(switch))
     @test _has_arc(selected, arc)
 end
 
@@ -451,7 +451,7 @@ end
     ybus = PNM.Ybus(
         sys;
         closed_switches = [switch],
-        irreducible_buses = bus_number_selector([other]),
+        irreducible_components = bus_number_selector([other]),
     )
     rc = PNM.get_reductions(PNM.get_network_reduction_data(ybus))
     @test PNM.get_closed_switches(rc) == Set(["tie_switch"])
@@ -471,7 +471,7 @@ end
             PNM.Ybus(
                 sys;
                 closed_switches = [switch],
-                irreducible_buses = _branch_selector(switch),
+                irreducible_components = _branch_selector(switch),
             ),
         ),
     )
@@ -505,7 +505,7 @@ end
         ybus = PNM.Ybus(
             sys;
             network_reductions = NetworkReduction[reduction],
-            irreducible_buses = _branch_selector(branch),
+            irreducible_components = _branch_selector(branch),
         )
         @test issubset(ends, PNM.get_bus_axis(ybus))
         @test _exempt_buses(ybus) == ends
@@ -527,15 +527,15 @@ end
     result = @test_throws IS.DataFormatError PNM.Ybus(
         sys;
         network_reductions = reductions,
-        irreducible_buses = _branch_selector(crossing),
+        irreducible_components = _branch_selector(crossing),
     )
-    @test occursin("$(outside) (irreducible_buses)", sprint(showerror, result.value))
+    @test occursin("$(outside) (irreducible_components)", sprint(showerror, result.value))
 
     inside = first(br for br in branches if all(in(study), _arc_bus_numbers(br)))
     ybus = PNM.Ybus(
         sys;
         network_reductions = reductions,
-        irreducible_buses = _branch_selector(inside),
+        irreducible_components = _branch_selector(inside),
     )
     @test issubset(_arc_bus_numbers(inside), PNM.get_bus_axis(ybus))
 end
@@ -609,7 +609,7 @@ end
         ybus = PNM.Ybus(
             sys;
             network_reductions = NetworkReduction[reduction],
-            irreducible_buses = _branch_selector(trf),
+            irreducible_components = _branch_selector(trf),
         )
         pins = _exempt_buses(ybus)
         @test 103 ∉ pins
