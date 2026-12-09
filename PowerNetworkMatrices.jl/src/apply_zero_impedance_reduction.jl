@@ -115,7 +115,6 @@ function _zero_impedance_merges(
     reductions = get_reductions(nrd)
     skipped = Tuple{Int, Int}[]
     guard = _MergeGuard(
-        zero_impedance_arcs,
         get_user_kept_arcs(reductions),
         sys,
         get_user_kept_hvdc_terminals(reductions),
@@ -236,9 +235,8 @@ end
 # `irreducible_components` (`pairs[n_kept+1:n_kept_hvdc]`), and the terminals of each other
 # available two-terminal HVDC line (`pairs[n_kept_hvdc+1:end]`). Joining a pair of the first
 # two ranges skips the merge; joining one of the third throws. `hvdc_lines` names the HVDC pairs, from `n_kept + 1` on.
-# Only pairs with both ends in one zero-impedance group can be violated, so `pairs` holds just
-# those. `watch` maps each merge root to the indices of the pairs with an end under it; a join
-# checks the shorter of its two roots' lists, since a pair spanning both roots appears in both.
+# `watch` maps each merge root to the indices of the pairs with an end under it; a join checks
+# the shorter of its two roots' lists, since a pair spanning both roots appears in both.
 struct _MergeGuard
     pairs::Vector{Tuple{Int, Int}}
     n_kept::Int
@@ -253,7 +251,6 @@ end
 # its terminals: a jumper that would join them skips instead of throwing, and the terminals
 # stay apart either way.
 function _MergeGuard(
-    zero_impedance_arcs::Vector{Tuple{Int, Int}},
     kept_arcs::Set{Tuple{Int, Int}},
     sys::PSY.System,
     kept_terminals::Set{Tuple{Int, Int}},
@@ -265,41 +262,29 @@ function _MergeGuard(
     pairs = Tuple{Int, Int}[]
     hvdc_lines = String[]
     watch = Dict{Int, Vector{Int}}()
-    if isempty(kept_arcs) && isempty(hvdc_pairs)
-        return _MergeGuard(pairs, 0, 0, hvdc_lines, watch)
-    end
-    parent = Dict{Int, Int}()
-    for (a, b) in zero_impedance_arcs
-        ra = _find_root!(parent, a)
-        rb = _find_root!(parent, b)
-        ra != rb && (parent[ra] = rb)
-    end
     for pair in kept_arcs
-        _push_guarded_pair!(pairs, watch, parent, pair)
+        _push_guarded_pair!(pairs, watch, pair)
     end
     n_kept = length(pairs)
     for (name, pair) in hvdc_pairs
         pair ∈ kept_terminals || continue
-        _push_guarded_pair!(pairs, watch, parent, pair) && push!(hvdc_lines, name)
+        _push_guarded_pair!(pairs, watch, pair) && push!(hvdc_lines, name)
     end
     n_kept_hvdc = length(pairs)
     for (name, pair) in hvdc_pairs
         pair ∈ kept_terminals && continue
-        _push_guarded_pair!(pairs, watch, parent, pair) && push!(hvdc_lines, name)
+        _push_guarded_pair!(pairs, watch, pair) && push!(hvdc_lines, name)
     end
     return _MergeGuard(pairs, n_kept, n_kept_hvdc, hvdc_lines, watch)
 end
 
-# Record `(a, b)` when both ends lie in one zero-impedance group; return whether it did.
+# Record `(a, b)` unless both ends are one bus; return whether it did.
 function _push_guarded_pair!(
     pairs::Vector{Tuple{Int, Int}},
     watch::Dict{Int, Vector{Int}},
-    parent::Dict{Int, Int},
     (a, b)::Tuple{Int, Int},
 )
     a == b && return false
-    (haskey(parent, a) && haskey(parent, b)) || return false
-    _find_root!(parent, a) == _find_root!(parent, b) || return false
     push!(pairs, (a, b))
     push!(get!(Vector{Int}, watch, a), length(pairs))
     push!(get!(Vector{Int}, watch, b), length(pairs))
@@ -309,19 +294,6 @@ end
 _is_kept_arc_pair(guard::_MergeGuard, ix::Int) = ix <= guard.n_kept
 _is_kept_hvdc_pair(guard::_MergeGuard, ix::Int) = guard.n_kept < ix <= guard.n_kept_hvdc
 _hvdc_line_name(guard::_MergeGuard, ix::Int) = guard.hvdc_lines[ix - guard.n_kept]
-
-function _find_root!(parent::Dict{Int, Int}, x::Int)
-    root = get!(parent, x, x)
-    while root != parent[root]
-        root = parent[root]
-    end
-    while x != root
-        nxt = parent[x]
-        parent[x] = root
-        x = nxt
-    end
-    return root
-end
 
 const _NO_WATCH = Int[]
 
