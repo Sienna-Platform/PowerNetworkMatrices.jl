@@ -210,6 +210,11 @@ An unavailable branch, or an open switch, is not in the network, so a zero-imped
 
 When merging a zero-impedance branch would join the ends of a kept arc, the merge skips it and that branch stays an arc at its own reactance.
 In a ring or chain of zero-impedance branches, the merge visits them in sorted `(from, to)` order, so the same branch keeps its arc on every build.
+A zero-impedance branch that is itself kept, such as an included jumper or a zero-impedance closed switch, stays an arc the same way.
+
+Each zero-impedance arc that stays carries a series admittance of about 1e6 pu, which the DC matrices hold exactly in Float64.
+The ComplexF32 `Ybus` cannot: after the merge, the diagonal of each bus its ends merge into is summed in Float64 and stored once, so it is within half a Float32 step of its exact value, about 0.03 pu near 1e6 pu.
+A build that keeps such arcs warns once, with their number and the first ten of them.
 
 The two terminals of a two-terminal HVDC line included in `irreducible_components` are kept apart in the same way.
 A zero-impedance path joining the terminals of an available HVDC line that `irreducible_components` does not include is a data error.

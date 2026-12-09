@@ -107,10 +107,12 @@ end
         _sys_with_open_switch(; x = 0.0, r = 0.0, name = "zero_tie_switch")
     @test PNM.ZERO_IMPEDANCE_X_EPSILON == 1e-6
     bound = eps(Float32(1e6)) / 2
-    ybus = @test_logs (:warn, r"zero_tie_switch .* 0\.03125 pu") match_mode = :any PNM.Ybus(
-        sys;
-        closed_switches = [switch],
-    )
+    ybus =
+        @test_logs (:warn, r"1 zero-impedance arc\(s\) stay arcs.*\(1, 3\).* 0\.03125 pu") match_mode =
+            :any PNM.Ybus(
+            sys;
+            closed_switches = [switch],
+        )
     @test _has_arc(ybus, (bus1, bus3))
     # Without the switch, a bus row sums to its true shunt.
     open_ybus = PNM.Ybus(sys)
@@ -136,7 +138,7 @@ end
     PNM._narrow_diagonal_once!(
         ybus,
         Dict(1 => 1, 2 => 2),
-        [1],
+        [(1, 2)],
         Dict{Int, Int}(),
         [1, 2],
         PNM.YBUS_ELTYPE[1e6im, 0.03im],
@@ -195,10 +197,8 @@ end
         push!(switches, switch)
     end
     ybus =
-        @test_logs (:warn, r"zero_tie_13") (:warn, r"zero_tie_35") match_mode = :any PNM.Ybus(
-            sys;
-            closed_switches = switches,
-        )
+        @test_logs (:warn, r"2 zero-impedance arc\(s\) stay arcs: \(1, 3\), \(3, 5\)") match_mode =
+            :any PNM.Ybus(sys; closed_switches = switches)
     open_ybus = PNM.Ybus(sys)
     hub = PNM.get_bus_lookup(ybus)[PSY.get_number(buses[3])]
     # Both switches stamp 1e6 pu on the hub bus, where a Float32 step is 0.125 pu.
@@ -209,7 +209,7 @@ end
     end
 end
 
-@testset "a parallel pair of zero-impedance closed switches warns once per switch" begin
+@testset "a parallel pair of zero-impedance closed switches warns once, for their one arc" begin
     sys, first_switch, (bus1, bus3) =
         _sys_with_open_switch(; x = 0.0, r = 0.0, name = "pair_switch_a")
     second_switch = PSY.DiscreteControlledACBranch(nothing)
@@ -225,16 +225,15 @@ end
     end
     nr = PNM.get_network_reduction_data(ybus)
     @test haskey(PNM.get_parallel_branch_map(nr), (bus1, bus3))
-    switch_warnings = [
+    warnings = [
         l.message for
-        l in logs if l.level == Logging.Warn && occursin("closed switch", l.message)
+        l in logs if l.level == Logging.Warn && occursin("stay arcs", l.message)
     ]
-    @test length(switch_warnings) == 2
-    @test count(m -> occursin("closed switch pair_switch_a ", m), switch_warnings) == 1
-    @test count(m -> occursin("closed switch pair_switch_b ", m), switch_warnings) == 1
+    @test length(warnings) == 1
+    @test occursin("1 zero-impedance arc(s) stay arcs", only(warnings))
 end
 
-@testset "a Ybus without zero-impedance closed switches is the plain ComplexF32 assembly" begin
+@testset "a Ybus without kept zero-impedance arcs is the plain ComplexF32 assembly" begin
     reference = Dict{String, Dict{Tuple{Int, Int}, ComplexF32}}()
     for line in readlines(joinpath(TEST_DATA_DIR, "ybus_plain_assembly_reference.txt"))
         startswith(line, "#") && continue
@@ -277,21 +276,21 @@ end
         (closed_switches = [switch], irreducible_components = _branch_selector(switch)),
     )
         ybus =
-            @test_logs (:warn, r"Zero-impedance closed switch tie_switch .* 0\.03125 pu") min_level =
+            @test_logs (:warn, r"stay arcs.*\(1, 3\).* 0\.03125 pu") min_level =
                 Logging.Warn PNM.Ybus(sys; kwargs...)
         @test _has_arc(ybus, arc)
         @test _exempt_buses(ybus) == pins
     end
 
-    # Each switch warns once.
+    # Each build warns once.
     logs, _ = Test.collect_test_logs() do
         PNM.Ybus(sys; closed_switches = [switch])
         PNM.Ybus(sys; closed_switches = [switch])
     end
-    @test count(l -> occursin("closed switch tie_switch", l.message), logs) == 1
+    @test count(l -> occursin("stay arcs", l.message), logs) == 2
 
     # Without closed_switches, pinning the switch's buses does not block the merge; including
-    # the switch in irreducible_components keeps its arc and logs the skip at debug level.
+    # the switch in irreducible_components keeps its arc and warns the same way.
     PSY.set_branch_status!(switch, PSY.DiscreteControlledBranchStatus.CLOSED)
     pinned = @test_logs min_level = Logging.Info PNM.Ybus(
         sys;
@@ -299,8 +298,10 @@ end
     )
     @test !_has_arc(pinned, arc)
     included =
-        @test_logs (:debug, r"holds a kept branch") match_mode = :any min_level =
-            Logging.Debug PNM.Ybus(sys; irreducible_components = _branch_selector(switch))
+        @test_logs (:warn, r"stay arcs.*\(1, 3\).* 0\.03125 pu") min_level = Logging.Warn PNM.Ybus(
+            sys;
+            irreducible_components = _branch_selector(switch),
+        )
     @test _has_arc(included, arc)
 end
 
@@ -340,22 +341,25 @@ end
     # A jumper between the switch's buses, in the reverse orientation so it is its own arc.
     _add_zero_impedance_line!(sys, "reverse_jumper", b, a)
     ybus = @test_logs (
-        :info,
+        :debug,
         r"\(3, 1\) is not merged: merging it would join the ends of kept arc \(1, 3\)",
-    ) match_mode =
-        :any PNM.Ybus(sys; closed_switches = [switch])
+    ) (:warn, r"1 zero-impedance arc\(s\) stay arcs: \(3, 1\)\.") match_mode = :any min_level =
+        Logging.Debug PNM.Ybus(sys; closed_switches = [switch])
     @test _has_arc(ybus, (b, a))
     @test _has_arc(ybus, (a, b))
 
-    # With a zero-impedance switch, both skips warn about the switch instead, once.
+    # With a zero-impedance switch, both arcs stay and the build warns once, naming both.
     sys, switch, (a, b) =
         _sys_with_open_switch(; x = 0.0, r = 0.0, name = "zero_switch_with_jumper")
     _add_zero_impedance_line!(sys, "reverse_jumper", b, a)
     logs, ybus = Test.collect_test_logs(; min_level = Logging.Info) do
         PNM.Ybus(sys; closed_switches = [switch])
     end
-    @test count(l -> occursin("closed switch zero_switch_with_jumper ", l.message), logs) ==
-          1
+    @test count(l -> occursin("stay arcs", l.message), logs) == 1
+    @test any(
+        l -> occursin("2 zero-impedance arc(s) stay arcs: (1, 3), (3, 1).", l.message),
+        logs,
+    )
     @test !any(l -> occursin("is not merged", l.message), logs)
     @test _has_arc(ybus, (b, a))
     @test _has_arc(ybus, (a, b))
@@ -390,16 +394,10 @@ end
     logs, ybus = Test.collect_test_logs() do
         PNM.Ybus(sys; closed_switches = [switch])
     end
-    @test count(
-        l -> l.level == Logging.Warn && occursin("closed switch zero_tie_13 ", l.message),
-        logs,
-    ) == 1
+    @test count(l -> l.level == Logging.Warn && occursin("stay arcs", l.message), logs) == 1
     nrd = PNM.get_network_reduction_data(ybus)
     @test any(
-        l -> occursin(
-            "between buses 1 and 3 is kept as an arc, (1, 2) after the zero-impedance merge",
-            l.message,
-        ),
+        l -> occursin("stay arcs: (1, 3) ((1, 2) after the merge).", l.message),
         logs,
     )
     @test PNM.get_zero_impedance_merge_map(nrd) == Dict(3 => 2)

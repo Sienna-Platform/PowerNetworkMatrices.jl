@@ -865,15 +865,47 @@ end
 @testset "A zero-impedance branch included in irreducible_components keeps its arc" begin
     sys =
         _zero_c_sys14_lines(("Line3",))
-    ybus = @test_logs (:debug, r"arc \(2, 3\) holds a kept branch") min_level =
-        Logging.Debug match_mode = :any Ybus(
-        sys;
-        irreducible_components = make_selector(Line, "Line3"),
-    )
+    ybus =
+        @test_logs (:warn, r"1 zero-impedance arc\(s\) stay arcs: \(2, 3\)\.") match_mode =
+            :any Ybus(sys; irreducible_components = make_selector(Line, "Line3"))
     from_no, to_no = _arc_numbers(_transmission(sys, "Line3"))
     @test from_no ∈ PNM.get_bus_axis(ybus)
     @test to_no ∈ PNM.get_bus_axis(ybus)
     @test _has_arc_between(ybus, from_no, to_no)
+end
+
+@testset "A zero-impedance line included in irreducible_components gets the narrowed diagonal" begin
+    # A jumper from bus 1 to bus 3, where c_sys14 has no branch, stamps 1e6 pu on both buses.
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    open_ybus = Ybus(sys)
+    buses = sort!(collect(get_components(ACBus, sys)); by = get_number)
+    arc = Arc(buses[1], buses[3])
+    add_component!(sys, arc)
+    _add_test_line!(sys, "jumper_13", arc, 0.0, 0.0)
+    selector = make_selector(Line, "jumper_13")
+    ybus = Ybus(sys; irreducible_components = selector)
+    for bus in (1, 3)
+        i = PNM.get_bus_lookup(ybus)[bus]
+        open_diagonal =
+            ComplexF64(open_ybus.data[PNM.get_bus_lookup(open_ybus)[bus], i])
+        # A shunt equal to minus the diagonal cancels the ComplexF32 assembly sum, so without
+        # the Float64 narrowing `dropzeros!` leaves the diagonal empty.
+        shunt = -ComplexF64(ybus.data[i, i])
+        shunted = deepcopy(sys)
+        add_component!(
+            shunted,
+            FixedAdmittance(;
+                name = "cancelling_shunt",
+                available = true,
+                bus = PSY.get_bus(shunted, bus),
+                Y = shunt,
+            ),
+        )
+        narrowed = Ybus(shunted; irreducible_components = selector).data[i, i]
+        expected = open_diagonal + shunt + 1 / complex(0.0, 1e-6)
+        @test abs(expected) > 1e-3
+        @test abs(narrowed - expected) <= 4 * eps(Float32(abs(open_diagonal)))
+    end
 end
 
 @testset "A branch included in irreducible_components in a zero-impedance ring keeps one other ring arc" begin
@@ -883,7 +915,10 @@ end
     ring = ("Line3", "Line6", "Line4")
     sys = _zero_c_sys14_lines(ring)
     selector = make_selector(Line, "Line3")
-    ybus = @test_logs (:info, r"arc \(3, 4\).*kept arc \(2, 3\)") match_mode = :any Ybus(
+    ybus = @test_logs (:debug, r"arc \(3, 4\).*kept arc \(2, 3\)") (
+        :warn,
+        r"2 zero-impedance arc\(s\) stay arcs: \(2, 3\), \(3, 4\) \(\(3, 2\) after the merge\)\.",
+    ) match_mode = :any min_level = Logging.Debug Ybus(
         sys;
         irreducible_components = selector,
     )
@@ -921,8 +956,8 @@ end
 
 @testset "A line included in irreducible_components keeps a parallel or an anti-parallel jumper" begin
     # Line1 runs from bus 1 to bus 2. The parallel jumper reuses Line1's own arc; the
-    # anti-parallel one runs from bus 2 to bus 1. The skipped jumper is not the included
-    # line, so the skip is reported at info level.
+    # anti-parallel one runs from bus 2 to bus 1. The skipped jumper stays an arc and is
+    # named in the warning.
     for skipped in ((1, 2), (2, 1))
         sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
         line = get_component(Line, sys, "Line1")
@@ -935,10 +970,12 @@ end
         message = Regex(
             "arc \\($(skipped[1]), $(skipped[2])\\) is not merged.*kept arc \\(1, 2\\)",
         )
-        ybus = @test_logs (:info, message) match_mode = :any Ybus(
-            sys;
-            irreducible_components = make_selector(Line, "Line1"),
-        )
+        ybus =
+            @test_logs (:debug, message) (:warn, r"1 zero-impedance arc\(s\) stay arcs") match_mode =
+                :any min_level = Logging.Debug Ybus(
+                sys;
+                irreducible_components = make_selector(Line, "Line1"),
+            )
         @test get_number(from_bus) ∈ PNM.get_bus_axis(ybus)
         @test get_number(to_bus) ∈ PNM.get_bus_axis(ybus)
         @test _has_arc_between(ybus, get_number(from_bus), get_number(to_bus))

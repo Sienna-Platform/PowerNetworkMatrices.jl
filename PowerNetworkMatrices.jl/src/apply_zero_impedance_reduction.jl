@@ -90,97 +90,17 @@ _bus_type_rank(bustype::Union{Nothing, ACBusTypes.Value}) =
         1
     end
 
-_is_closed_switch(switch::PSY.DiscreteControlledACBranch, closed_switches::Set{String}) =
-    PSY.get_name(switch) in closed_switches
-_is_closed_switch(::PSY.ACTransmission, ::Set{String}) = false
-_is_closed_switch(parallel_br::AbstractBranchesParallel, closed_switches::Set{String}) =
-    any(br -> _is_closed_switch(br, closed_switches), parallel_br)
-
-# Calls `f` on each switch of `br` listed in `closed_switches`: `br` itself, or the members of a
-# parallel group.
-_foreach_closed_switch(f::F, ::PSY.ACTransmission, ::Set{String}) where {F <: Function} =
-    nothing
-function _foreach_closed_switch(
-    f::F,
-    switch::PSY.DiscreteControlledACBranch,
-    closed_switches::Set{String},
-) where {F <: Function}
-    _is_closed_switch(switch, closed_switches) && f(switch)
-    return
-end
-function _foreach_closed_switch(
-    f::F,
-    parallel_br::AbstractBranchesParallel,
-    closed_switches::Set{String},
-) where {F <: Function}
-    for br in parallel_br
-        _foreach_closed_switch(f, br, closed_switches)
-    end
-    return
-end
-
-# A zero-impedance switch adds a series admittance of at least the reduction's susceptance
-# threshold (`1/min_x_eps` when `r == x == 0`) to its buses' diagonals, which the ComplexF32
-# Ybus stores to half a Float32 step at their magnitude. The DC matrices are Float64.
-# `arc` is the switch's own arc and `merged_arc` the arc it sits on after the merge.
-function _warn_zero_impedance_closed_switch(
-    switch::PSY.DiscreteControlledACBranch,
-    arc::Tuple{Int, Int},
-    merged_arc::Tuple{Int, Int},
-    min_x_eps::Float64,
-)
-    name = get_name(switch)
-    step = eps(Float32(abs(_finite_series_susceptance(switch, min_x_eps)))) / 2
-    @warn "Zero-impedance closed switch $name between buses $(arc[1]) and $(arc[2]) is kept as an arc, $merged_arc after the zero-impedance merge. It is exact in the DC matrices, but the $(YBUS_ELTYPE) Ybus diagonal at its buses is accurate only to half a Float32 step at the diagonal's magnitude, eps(Float32(abs(Y[i, i])))/2: about $step pu from this switch alone." maxlog =
-        1 _id = (:zero_impedance_closed_switch, name)
-    return
-end
-
-# The branch-map entries, by arc, of the zero-impedance arcs that hold a switch named in
-# `closed_switches`, alone or in a parallel group. Each is a kept arc, so the merge keeps it.
-function _zero_impedance_closed_switch_arcs(
-    nrd::NetworkReductionData,
-    reduction::ZeroImpedanceBranchReduction,
-)
-    arcs = Dict{Tuple{Int, Int}, PSY.ACTransmission}()
-    closed_switches = get_closed_switches(get_reductions(nrd))
-    isempty(closed_switches) && return arcs
-    susceptance_threshold = get_susceptance_threshold(reduction)
-    min_x_eps = get_minimum_retained_impedance(reduction)
-    resistance_tolerance = get_resistance_tolerance(reduction)
-    for branch_map in (get_direct_branch_map(nrd), get_parallel_branch_map(nrd))
-        for (arc_key, br) in branch_map
-            _is_closed_switch(br, closed_switches) || continue
-            _is_zero_impedance_arc(
-                br, susceptance_threshold, min_x_eps, resistance_tolerance) || continue
-            arcs[arc_key] = br
-        end
-    end
-    return arcs
-end
-
-# Bus numbers of the ends of the zero-impedance closed switches. The merge can join an end
-# into another bus; `_narrow_diagonal_once!` resolves each through the merge map.
-function _zero_impedance_switch_buses(
-    nrd::NetworkReductionData,
-    reduction::ZeroImpedanceBranchReduction,
-)
-    buses = Int[]
-    for (from_no, to_no) in keys(_zero_impedance_closed_switch_arcs(nrd, reduction))
-        push!(buses, from_no, to_no)
-    end
-    return unique!(sort!(buses))
-end
-
 function get_reduction(
     ybus::Ybus,
     sys::PSY.System,
     reduction::ZeroImpedanceBranchReduction,
 )
-    return _zero_impedance_merges(get_network_reduction_data(ybus), sys, reduction)
+    merges, _ = _zero_impedance_merges(get_network_reduction_data(ybus), sys, reduction)
+    return merges
 end
 
-# Reads no Ybus values, so assembly can call it before stamping.
+# Returns the merges and the zero-impedance arcs the merge skipped, which stay arcs. Reads no
+# Ybus values, so assembly can call it before stamping.
 function _zero_impedance_merges(
     nrd::NetworkReductionData,
     sys::PSY.System,
@@ -193,13 +113,7 @@ function _zero_impedance_merges(
     )
     zero_impedance_arcs = _zero_impedance_arc_keys(nrd, reduction)
     reductions = get_reductions(nrd)
-    skip_log = _KeptArcSkipLog(
-        _zero_impedance_closed_switch_arcs(nrd, reduction),
-        get_closed_switches(reductions),
-        get_user_kept_branches(reductions),
-        reduction,
-        Tuple{Int, Int}[],
-    )
+    skipped = Tuple{Int, Int}[]
     guard = _MergeGuard(
         zero_impedance_arcs,
         get_user_kept_arcs(reductions),
@@ -217,9 +131,11 @@ function _zero_impedance_merges(
         ix = _blocking_pair_index(guard, nr, from_no, to_no)
         if ix > 0
             if _is_kept_arc_pair(guard, ix)
-                _log_kept_arc_skip(skip_log, nrd, arc_key, guard.pairs[ix])
+                @debug "Zero-impedance arc $arc_key is not merged: merging it would join the ends of kept arc $(guard.pairs[ix])."
+                push!(skipped, arc_key)
             elseif _is_kept_hvdc_pair(guard, ix)
                 _log_hvdc_skip(arc_key, guard.pairs[ix], _hvdc_line_name(guard, ix))
+                push!(skipped, arc_key)
             else
                 name = _hvdc_line_name(guard, ix)
                 terminal_a, terminal_b = guard.pairs[ix]
@@ -246,9 +162,47 @@ function _zero_impedance_merges(
         _merge_watch_lists!(guard, from_no, to_no)
         push!(nr.removed_arcs, arc_key)
     end
-    _warn_kept_closed_switches(skip_log, nr)
     nr.merged_bus_pairs = copy(nr.reverse_bus_search_map)
-    return nr
+    return nr, skipped
+end
+
+const _MAX_LISTED_KEPT_ARCS = 10
+
+# A zero-impedance arc that stays an arc adds a series admittance of at least the reduction's
+# susceptance threshold (`1/min_x_eps` when `r == x == 0`) to its buses' diagonals, which the
+# ComplexF32 Ybus stores to half a Float32 step at their magnitude. The DC matrices are
+# Float64. `ybus` holds the narrowed diagonals of the merged network `merges`.
+function _warn_kept_zero_impedance_arcs(
+    ybus::Ybus,
+    arcs::Vector{Tuple{Int, Int}},
+    merges::NetworkReductionData,
+)
+    isempty(arcs) && return
+    data = get_data(ybus)
+    bus_lookup = get_bus_lookup(ybus)
+    magnitude = 0.0
+    for arc in arcs, bus in arc
+        i = bus_lookup[get_mapped_bus_number(merges, bus)]
+        magnitude = max(magnitude, Float64(abs(data[i, i])))
+    end
+    step = eps(Float32(magnitude)) / 2
+    listed = join(
+        (
+            _describe_kept_arc(arc, _remap_pair(merges, arc)) for
+            arc in first(arcs, _MAX_LISTED_KEPT_ARCS)
+        ),
+        ", ",
+    )
+    if length(arcs) > _MAX_LISTED_KEPT_ARCS
+        listed *= " and $(length(arcs) - _MAX_LISTED_KEPT_ARCS) more"
+    end
+    @warn "$(length(arcs)) zero-impedance arc(s) stay arcs: $listed. Merging one would join the ends of a kept arc or the terminals of a two-terminal HVDC line. They are exact in the DC matrices, but the $(YBUS_ELTYPE) Ybus diagonal at their buses is accurate only to half a Float32 step at the diagonal's magnitude, eps(Float32(abs(Y[i, i])))/2: up to $step pu here."
+    return
+end
+
+function _describe_kept_arc(arc::Tuple{Int, Int}, merged_arc::Tuple{Int, Int})
+    arc == merged_arc && return string(arc)
+    return "$arc ($merged_arc after the merge)"
 end
 
 # ZIBR is the first reduction applied, so only the direct and parallel branch maps are
@@ -413,100 +367,10 @@ function _merge_watch_lists!(guard::_MergeGuard, survivor::Int, removed::Int)
     return
 end
 
-# What a kept-arc skip needs to choose its log: the zero-impedance arcs holding a closed
-# switch (by arc key), the closed switch names, and the kept branch ids. `warn_arcs`
-# collects the switch arcs a skip kept, warned about once the merge map is final.
-struct _KeptArcSkipLog
-    switch_arcs::Dict{Tuple{Int, Int}, PSY.ACTransmission}
-    closed_switches::Set{String}
-    kept_branches::Set{Int}
-    reduction::ZeroImpedanceBranchReduction
-    warn_arcs::Vector{Tuple{Int, Int}}
-end
-
-# A skip at a zero-impedance closed switch, on the skipped arc or on the kept arc that blocks
-# it, keeps that switch as an arc: after the merge, it warns that the ComplexF32 Ybus diagonal
-# at the switch's buses is approximate, once per switch per process. Any other skip logs at
-# debug when a kept branch on the skipped arc is itself zero-impedance, and at info
-# otherwise.
-function _log_kept_arc_skip(
-    skip_log::_KeptArcSkipLog,
-    nrd::NetworkReductionData,
-    arc_key::Tuple{Int, Int},
-    kept::Tuple{Int, Int},
-)
-    warned = _push_switch_arc!(skip_log, arc_key)
-    if kept != arc_key
-        warned |= _push_switch_arc!(skip_log, kept)
-    end
-    warned && return
-    if _holds_kept_zero_impedance_branch(
-        _arc_branch(nrd, arc_key), skip_log.kept_branches, skip_log.reduction)
-        @debug "Zero-impedance arc $arc_key holds a kept branch; not merging its ends."
-    else
-        @info "Zero-impedance arc $arc_key is not merged: merging it would join the ends of kept arc $kept." maxlog =
-            20
-    end
-    return
-end
-
-# Record `arc` for a switch warning when it holds a zero-impedance closed switch.
-function _push_switch_arc!(skip_log::_KeptArcSkipLog, arc::Tuple{Int, Int})
-    haskey(skip_log.switch_arcs, arc) || return false
-    push!(skip_log.warn_arcs, arc)
-    return true
-end
-
-# Warn for each closed switch on the recorded arcs, naming the arc it sits on in the merged
-# network `nr`. Each switch warns once per process.
-function _warn_kept_closed_switches(skip_log::_KeptArcSkipLog, nr::NetworkReductionData)
-    min_x_eps = get_minimum_retained_impedance(skip_log.reduction)
-    for arc in unique!(skip_log.warn_arcs)
-        merged_arc = _remap_pair(nr, arc)
-        _foreach_closed_switch(
-            skip_log.switch_arcs[arc],
-            skip_log.closed_switches,
-        ) do switch
-            _warn_zero_impedance_closed_switch(switch, arc, merged_arc, min_x_eps)
-        end
-    end
-    return
-end
-
 function _log_hvdc_skip(arc_key::Tuple{Int, Int}, terminals::Tuple{Int, Int}, name::String)
     @info "Zero-impedance arc $arc_key is not merged: merging it would join the terminals of two-terminal HVDC line $name (buses $(terminals[1]) and $(terminals[2]))." maxlog =
         20
     return
-end
-
-# The branch-map entry on `arc_key`, which ZIBR found in the direct or the parallel map.
-_arc_branch(nrd::NetworkReductionData, arc_key::Tuple{Int, Int}) =
-    get(() -> get_parallel_branch_map(nrd)[arc_key], get_direct_branch_map(nrd), arc_key)
-
-# True when a kept branch on the zero-impedance arc, which holds no transformer, is itself
-# zero-impedance, so the skip keeps that branch rather than a jumper beside it.
-function _holds_kept_zero_impedance_branch(
-    br::PSY.ACTransmission,
-    kept_branches::Set{Int},
-    reduction::ZeroImpedanceBranchReduction,
-)
-    return IS.get_id(br) ∈ kept_branches && _is_zero_impedance_branch(
-        br,
-        get_susceptance_threshold(reduction),
-        get_minimum_retained_impedance(reduction),
-        get_resistance_tolerance(reduction),
-    )
-end
-
-function _holds_kept_zero_impedance_branch(
-    parallel_br::AbstractBranchesParallel,
-    kept_branches::Set{Int},
-    reduction::ZeroImpedanceBranchReduction,
-)
-    return any(
-        _holds_kept_zero_impedance_branch(br, kept_branches, reduction) for
-        br in parallel_br
-    )
 end
 
 # Merged endpoints get only the shunt part, summed in Float64: a large series admittance

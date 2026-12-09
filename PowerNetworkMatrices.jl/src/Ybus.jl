@@ -685,16 +685,16 @@ end
 
 # `sparse` sums a bus's diagonal entries in `YBUS_ELTYPE`, rounding after every term, and the
 # zero-impedance merge sums its buses' diagonals again. Next to the ~1e6 pu term of a
-# zero-impedance closed switch, each rounding is as large as half a Float32 step there. For the
-# bus each end of such a switch merged into, this sums the diagonal of the merged `ybus` in
-# ComplexF64 from the assembly entries and narrows it once, so the stored diagonal is within
-# `eps(Float32(abs(Y[i, i])))/2` of the sum of its entries. `bus_ax` and the assembly entries
-# index the buses before the merge, `merge_map` maps a merged bus to the bus it merged into,
-# and `bus_lookup` indexes `ybus`. Every other entry keeps its value.
+# zero-impedance arc the merge keeps, each rounding is as large as half a Float32 step there.
+# For the bus each end of such an arc in `kept_arcs` merged into, this sums the diagonal of the
+# merged `ybus` in ComplexF64 from the assembly entries and narrows it once, so the stored
+# diagonal is within `eps(Float32(abs(Y[i, i])))/2` of the sum of its entries. `bus_ax` and
+# the assembly entries index the buses before the merge, `merge_map` maps a merged bus to the
+# bus it merged into, and `bus_lookup` indexes `ybus`. Every other entry keeps its value.
 function _narrow_diagonal_once!(
     ybus::SparseArrays.SparseMatrixCSC{YBUS_ELTYPE, Int},
     bus_lookup::Dict{Int, Int},
-    switch_buses::Vector{Int},
+    kept_arcs::Vector{Tuple{Int, Int}},
     merge_map::Dict{Int, Int},
     bus_ax::Vector{Int},
     y11::Vector{YBUS_ELTYPE},
@@ -706,7 +706,7 @@ function _narrow_diagonal_once!(
     tb::Vector{Int},
     sb::Vector{Int},
 )
-    isempty(switch_buses) && return
+    isempty(kept_arcs) && return
     position = [bus_lookup[get(merge_map, bus, bus)] for bus in bus_ax]
     diagonal = zeros(ComplexF64, size(ybus, 1))
     for k in eachindex(fb)
@@ -723,7 +723,8 @@ function _narrow_diagonal_once!(
     end
     # `setindex!` also inserts the diagonal when the ComplexF32 sum cancelled to zero and
     # `dropzeros!` removed its slot.
-    for i in unique!([bus_lookup[get(merge_map, bus, bus)] for bus in switch_buses])
+    narrowed = Set(bus_lookup[get(merge_map, bus, bus)] for arc in kept_arcs for bus in arc)
+    for i in narrowed
         ybus[i, i] = YBUS_ELTYPE(diagonal[i])
     end
     return
@@ -838,17 +839,22 @@ and network reductions while maintaining connectivity analysis.
   recorded in the reduction container (`get_closed_switches`). Each must be a component of
   `sys`. A closed switch keeps its arc like an AC branch included in
   `irreducible_components`: the zero-impedance merge never joins its two ends, and other
-  zero-impedance branches at its buses still merge them into neighbouring buses. The radial and degree-two reductions keep the buses its ends
-  merge into, and a `WardReduction` must keep them as study buses. A switch that
-  `ZeroImpedanceBranchReduction` would merge (series admittance at or above its
-  susceptance threshold; `r == x == 0` takes `1/min_x_eps`, 1e6 pu by default) stays an arc
-  instead. It is exact in the DC matrices (`BA_Matrix`, `ABA_Matrix`, Float64) but
-  approximate in the `YBUS_ELTYPE` (ComplexF32) Y-bus: after the zero-impedance merge, the
-  diagonal of each bus its ends merge into is summed in Float64 and stored once, so it is
-  within `eps(Float32(abs(Y[i, i])))/2` of its exact value, about 0.03125 pu near 1e6 pu
-  and 0.0625 pu near 2e6 pu. A radial, degree-two or Ward reduction in
-  `network_reductions` that changes that diagonal adds its own Float32 rounding, so the
-  bound holds only where none does. Building with such a switch warns once per switch.
+  zero-impedance branches at its buses still merge them into neighbouring buses. The radial
+  and degree-two reductions keep the buses its ends merge into, and a `WardReduction` must
+  keep them as study buses.
+
+A zero-impedance branch (series admittance at or above the susceptance threshold of
+`ZeroImpedanceBranchReduction`; `r == x == 0` takes `1/min_x_eps`, 1e6 pu by default) whose
+merge would join the ends of a kept arc, or the terminals of a two-terminal HVDC line
+included in `irreducible_components`, stays an arc. That holds for an included zero-impedance
+branch and a zero-impedance closed switch, which keep their own arcs, as for a jumper beside a
+kept arc. Such an arc is exact in the DC matrices (`BA_Matrix`, `ABA_Matrix`, Float64) but
+approximate in the `YBUS_ELTYPE` (ComplexF32) Y-bus: after the zero-impedance merge, the
+diagonal of each bus its ends merge into is summed in Float64 and stored once, so it is within
+`eps(Float32(abs(Y[i, i])))/2` of its exact value, about 0.03125 pu near 1e6 pu and
+0.0625 pu near 2e6 pu. A radial, degree-two or Ward reduction in `network_reductions` that
+changes that diagonal adds its own Float32 rounding, so the bound holds only where none does.
+A build that keeps such arcs warns once, with their number and the first ten of them.
 
 # Returns
 - `Ybus`: Constructed Y-bus matrix with network topology and electrical parameters
@@ -972,9 +978,8 @@ function _build_ybus(
         switched_admittances,
         standard_loads,
     )
-    zero_impedance_merges = _zero_impedance_merges(nr, sys, zero_impedance_reduction)
-    # Read from the branch maps before the merge renumbers their arcs.
-    switch_buses = _zero_impedance_switch_buses(nr, zero_impedance_reduction)
+    zero_impedance_merges, kept_zero_impedance_arcs =
+        _zero_impedance_merges(nr, sys, zero_impedance_reduction)
     _stamp_merged_branches_as_shunts!(
         y11,
         y12,
@@ -1089,7 +1094,7 @@ function _build_ybus(
     _narrow_diagonal_once!(
         get_data(ybus),
         get_bus_lookup(ybus),
-        switch_buses,
+        kept_zero_impedance_arcs,
         get_zero_impedance_merge_map(zero_impedance_merges),
         bus_ax,
         y11,
@@ -1101,6 +1106,7 @@ function _build_ybus(
         tb,
         sb,
     )
+    _warn_kept_zero_impedance_arcs(ybus, kept_zero_impedance_arcs, zero_impedance_merges)
     for reduction in network_reductions
         ybus = build_reduced_ybus(ybus, sys, reduction)
     end
