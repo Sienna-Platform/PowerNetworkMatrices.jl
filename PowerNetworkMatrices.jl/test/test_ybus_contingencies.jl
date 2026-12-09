@@ -483,7 +483,8 @@ end
     # A finite BA-derived `delta_b` compared against a group susceptance summing an `Inf`
     # member, so a legitimate full outage was rejected as needing the tripped component.
     sys = _mk_zi_parallel_sys([(0.0, 0.0), (0.0, 0.1)])
-    # Selecting a member keeps its arc, so the zero-impedance merge leaves the group.
+    # Including a member in irreducible_components keeps its arc, so the zero-impedance merge
+    # leaves the group.
     ybus = Ybus(sys; irreducible_components = make_selector(Line, "ZI1"))
     vptdf = VirtualPTDF(sys; irreducible_components = make_selector(Line, "ZI1"))
     nr = get_network_reduction_data(ybus)

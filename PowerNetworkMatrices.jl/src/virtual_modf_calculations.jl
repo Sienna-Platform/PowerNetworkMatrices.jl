@@ -217,7 +217,7 @@ reduction that `Ybus` construction applies automatically.
 - `irreducible_components::IS.ComponentSelector`: Components whose buses the radial,
         degree-two and Ward reductions keep (see [`get_irreducible_bus_numbers`](@ref)),
         and whose arcs and HVDC terminals the zero-impedance merge keeps apart, as for
-        [`Ybus`](@ref). The zero-impedance merge can still merge a selected bus into a
+        [`Ybus`](@ref). The zero-impedance merge can still merge one of those buses into a
         neighbour. Default: `IS.make_selector()`
 - `automatically_register_outages::Bool`: Register all system `PSY.UnplannedOutage` attributes (default: true)
 """
@@ -254,12 +254,12 @@ function VirtualMODF(
     # ends into one bus. Registering an outage with previously-unseen monitored
     # components after construction shifts these sets and requires rebuilding the MODF.
     protected_buses = _collect_protected_buses(sys)
-    selected_branches, kept_hvdc_terminals =
-        _selected_kept_components(sys, irreducible_components)
+    included_branches, kept_hvdc_terminals =
+        _included_kept_components(sys, irreducible_components)
     Ymatrix = _build_ybus(
         sys,
         user_irreducible,
-        union(selected_branches, _contingency_relevant_branches(sys)),
+        union(included_branches, _contingency_relevant_branches(sys)),
         kept_hvdc_terminals;
         network_reductions = NetworkReduction[zero_impedance_reduction],
         kwargs...,

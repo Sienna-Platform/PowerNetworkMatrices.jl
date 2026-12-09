@@ -15,17 +15,18 @@ parallel with a normal line still merges the buses. The bus with the stronger ty
 survives (REF over PV over PQ), and the from-bus survives a tie.
 
 Irreducible buses do not affect the merge: a pinned bus can be merged into another bus,
-and later reductions keep the bus it merged into. Selected branches do: the merge never
-joins the two ends of a selected AC branch (or of a winding of a selected three-winding
-transformer) into one bus, nor the two terminals of a selected two-terminal HVDC line. A
-zero-impedance branch whose merge would do so is not merged and keeps its arc, with its
-reactance raised to `minimum_retained_impedance` when `r == x == 0`. A zero-impedance path
-that would join the two terminals of an available two-terminal HVDC line that is not selected
-throws an `IS.DataFormatError`: select the line through `irreducible_components` to keep its
-terminals apart.
+and later reductions keep the bus it merged into. Branches included in
+`irreducible_components` do: the merge never joins the two ends of such an AC branch (or of a
+winding of such a three-winding transformer) into one bus, nor the two terminals of such a
+two-terminal HVDC line. A zero-impedance branch whose merge would do so is not merged and
+keeps its arc, with its reactance raised to `minimum_retained_impedance` when `r == x == 0`.
+A zero-impedance path that would join the two terminals of an available two-terminal HVDC
+line that `irreducible_components` does not include throws an `IS.DataFormatError`: include
+the line in `irreducible_components` to keep its terminals apart.
 
-Each switch passed as `Ybus(sys; closed_switches)` is kept like a selected branch: the merge
-never joins its two ends, and its buses can merge into other buses.
+Each switch passed as `Ybus(sys; closed_switches)` is kept like a branch included in
+`irreducible_components`: the merge never joins its two ends, and its buses can merge into
+other buses.
 
 # Fields
 - `susceptance_threshold::Float64 = ZERO_IMPEDANCE_BRANCH_YBUS_SUSCEPTANCE_THRESHOLD`

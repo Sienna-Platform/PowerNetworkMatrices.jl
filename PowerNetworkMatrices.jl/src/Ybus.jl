@@ -826,19 +826,19 @@ and network reductions while maintaining connectivity analysis.
 - `include_constant_impedance_loads::Bool=true`: Whether to include constant impedance loads as shunt admittances
 - `irreducible_components::IS.ComponentSelector=IS.make_selector()`: Components whose buses the
   radial, degree-two and Ward reductions keep. See [`get_irreducible_bus_numbers`](@ref) for
-  the buses that each selected component type keeps. The zero-impedance merge can still merge
-  a selected bus into a neighbour; the reductions then keep the bus it merged into. A selected
-  AC branch that the build stamps (available, and for a switch closed by its status or through
-  `closed_switches`) also keeps its arc: the two ends of the arc are never merged. Neither
-  are the two terminals of a selected two-terminal HVDC line; a zero-impedance path between
-  the terminals of an available HVDC line that is not selected throws an
-  `IS.DataFormatError`.
+  the buses that each included component type keeps. The zero-impedance merge can still merge
+  one of those buses into a neighbour; the reductions then keep the bus it merged into. An
+  included AC branch that the build stamps (available, and for a switch closed by its status
+  or through `closed_switches`) also keeps its arc: the two ends of the arc are never merged.
+  Neither are the two terminals of an included two-terminal HVDC line; a zero-impedance path
+  between the terminals of an available HVDC line that `irreducible_components` does not
+  include throws an `IS.DataFormatError`.
 - `closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch}`: switches included as
   closed regardless of `branch_status`, provided they are available; their names are
   recorded in the reduction container (`get_closed_switches`). Each must be a component of
-  `sys`. A closed switch keeps its arc like a selected AC branch: the zero-impedance merge
-  never joins its two ends, and other zero-impedance branches at its buses still merge them
-  into neighbouring buses. The radial and degree-two reductions keep the buses its ends
+  `sys`. A closed switch keeps its arc like an AC branch included in
+  `irreducible_components`: the zero-impedance merge never joins its two ends, and other
+  zero-impedance branches at its buses still merge them into neighbouring buses. The radial and degree-two reductions keep the buses its ends
   merge into, and a `WardReduction` must keep them as study buses. A switch that
   `ZeroImpedanceBranchReduction` would merge (series admittance at or above its
   susceptance threshold; `r == x == 0` takes `1/min_x_eps`, 1e6 pu by default) stays an arc
@@ -866,15 +866,15 @@ function Ybus(
     return _build_ybus(
         sys,
         get_irreducible_bus_numbers(sys, irreducible_components),
-        _selected_kept_components(sys, irreducible_components)...;
+        _included_kept_components(sys, irreducible_components)...;
         kwargs...,
     )
 end
 
 # `irreducible_buses` holds bus numbers, `kept_branches` the AC branches whose arcs the merge
-# keeps and `user_kept_hvdc_terminals` the `(from, to)` terminals of the selected two-terminal
-# HVDC lines. Internal callers that derive them (VirtualMODF outage protection) enter here; the
-# public constructor takes a `ComponentSelector`.
+# keeps and `user_kept_hvdc_terminals` the `(from, to)` terminals of the two-terminal HVDC
+# lines included in `irreducible_components`. Internal callers that derive them (VirtualMODF
+# outage protection) enter here; the public constructor takes a `ComponentSelector`.
 function _build_ybus(
     sys::PSY.System,
     irreducible_buses::Set{Int},
@@ -888,9 +888,9 @@ function _build_ybus(
     network_reductions, zero_impedance_reduction =
         _split_zero_impedance_reduction(network_reductions)
     _validate_closed_switches(sys, closed_switches)
-    # A closed switch is kept like a selected branch: the zero-impedance merge keeps its arc,
-    # and its buses join the exempt buses, so the radial and degree-two reductions keep the
-    # buses its ends merge into.
+    # A closed switch is kept like a branch included in `irreducible_components`: the
+    # zero-impedance merge keeps its arc, and its buses join the exempt buses, so the radial
+    # and degree-two reductions keep the buses its ends merge into.
     exempt = copy(irreducible_buses)
     forced_closed = Set{String}()
     for switch in closed_switches

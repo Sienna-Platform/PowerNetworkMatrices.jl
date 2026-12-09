@@ -1188,7 +1188,8 @@ end
     @test !is_arc_out(ts, arc, 1)
     @test is_arc_out(ts, arc, 2)
 
-    # The rebuild closes s92 by its status and selects it so that it stays an arc.
+    # The rebuild closes s92 by its status and includes it in irreducible_components so that it
+    # stays an arc.
     closed =
         () -> _corridor_with_zero_impedance_s92(PSY.DiscreteControlledBranchStatus.CLOSED)
     arcs = PNM.get_arc_axis(vmodf)
@@ -1213,7 +1214,7 @@ end
 
 @testset "Opening a zero-impedance switch whose bus merges through a TopologySequence matches a rebuild" begin
     # The switch is kept as passed in closed_switches, or as scheduled: closed by its status
-    # and selected through irreducible_components.
+    # and included in irreducible_components.
     selector = make_selector(PSY.DiscreteControlledACBranch, "s92")
     for (status, kwargs) in (
         (

@@ -278,10 +278,10 @@ end
     @test PNM.arc_dc_resistance(nr_lossy, (1, 2)) ≈ expected
 end
 
-@testset "dc phase shift: parallel zero-impedance group kept by a selected switch" begin
-    # A selected switch keeps its arc, so the zero-impedance reduction skips the merge and
-    # the two switches survive as a `BranchesParallel`. Each raw weight is `Inf`, so a
-    # susceptance-weighted average would read `Inf·0/Inf = NaN`.
+@testset "dc phase shift: parallel zero-impedance group kept by a switch included in irreducible_components" begin
+    # A switch included in irreducible_components keeps its arc, so the zero-impedance
+    # reduction skips the merge and the two switches survive as a `BranchesParallel`. Each raw
+    # weight is `Inf`, so a susceptance-weighted average would read `Inf·0/Inf = NaN`.
     sys = _mk_zi_parallel_sys([(0.0, 0.0), (0.0, 0.0)])
     nr = get_network_reduction_data(
         Ybus(sys; irreducible_components = make_selector(Line, "ZI1")),

@@ -290,18 +290,18 @@ end
     end
     @test count(l -> occursin("closed switch tie_switch", l.message), logs) == 1
 
-    # Without closed_switches, pinning the switch's buses does not block the merge; selecting
-    # the switch keeps its arc and logs the skip at debug level.
+    # Without closed_switches, pinning the switch's buses does not block the merge; including
+    # the switch in irreducible_components keeps its arc and logs the skip at debug level.
     PSY.set_branch_status!(switch, PSY.DiscreteControlledBranchStatus.CLOSED)
     pinned = @test_logs min_level = Logging.Info PNM.Ybus(
         sys;
         irreducible_components = bus_number_selector(pins),
     )
     @test !_has_arc(pinned, arc)
-    selected =
-        @test_logs (:debug, r"holds a selected branch") match_mode = :any min_level =
+    included =
+        @test_logs (:debug, r"holds a kept branch") match_mode = :any min_level =
             Logging.Debug PNM.Ybus(sys; irreducible_components = _branch_selector(switch))
-    @test _has_arc(selected, arc)
+    @test _has_arc(included, arc)
 end
 
 # A zero-impedance line from bus `from_no` to bus `to_no`, on the existing arc between them in

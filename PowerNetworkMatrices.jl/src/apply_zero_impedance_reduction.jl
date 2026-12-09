@@ -225,7 +225,7 @@ function _zero_impedance_merges(
                 terminal_a, terminal_b = guard.pairs[ix]
                 throw(
                     IS.DataFormatError(
-                        "Zero-impedance branch $arc_key would join the terminals of two-terminal HVDC line $name (buses $terminal_a and $terminal_b) into one bus. Select $name through `irreducible_components` to keep its terminals apart, or fix the system data.",
+                        "Zero-impedance branch $arc_key would join the terminals of two-terminal HVDC line $name (buses $terminal_a and $terminal_b) into one bus. Include $name in `irreducible_components` to keep its terminals apart, or fix the system data.",
                     ),
                 )
             end
@@ -278,10 +278,10 @@ function _zero_impedance_arc_keys(
 end
 
 # The bus pairs the merge must never join into one bus, in three ranges: the ends of each kept
-# arc (`pairs[1:n_kept]`), the terminals of each selected two-terminal HVDC line
-# (`pairs[n_kept+1:n_kept_hvdc]`), and the terminals of each other available two-terminal HVDC
-# line (`pairs[n_kept_hvdc+1:end]`). Joining a pair of the first two ranges skips the merge;
-# joining one of the third throws. `hvdc_lines` names the HVDC pairs, from `n_kept + 1` on.
+# arc (`pairs[1:n_kept]`), the terminals of each two-terminal HVDC line included in
+# `irreducible_components` (`pairs[n_kept+1:n_kept_hvdc]`), and the terminals of each other
+# available two-terminal HVDC line (`pairs[n_kept_hvdc+1:end]`). Joining a pair of the first
+# two ranges skips the merge; joining one of the third throws. `hvdc_lines` names the HVDC pairs, from `n_kept + 1` on.
 # Only pairs with both ends in one zero-impedance group can be violated, so `pairs` holds just
 # those. `watch` maps each merge root to the indices of the pairs with an end under it; a join
 # checks the shorter of its two roots' lists, since a pair spanning both roots appears in both.
@@ -294,9 +294,10 @@ struct _MergeGuard
 end
 
 # The HVDC pairs come from every available two-terminal HVDC line in `sys`, those whose
-# terminal pair is in `kept_terminals` first. Lines match by terminal pair, so an unselected
-# line on the same terminals as a selected one counts as selected: a jumper that would join
-# them skips instead of throwing, and the terminals stay apart either way.
+# terminal pair is in `kept_terminals` first. Lines match by terminal pair, so a line that
+# `irreducible_components` does not include counts as included when an included line shares
+# its terminals: a jumper that would join them skips instead of throwing, and the terminals
+# stay apart either way.
 function _MergeGuard(
     zero_impedance_arcs::Vector{Tuple{Int, Int}},
     kept_arcs::Set{Tuple{Int, Int}},
@@ -413,7 +414,7 @@ function _merge_watch_lists!(guard::_MergeGuard, survivor::Int, removed::Int)
 end
 
 # What a kept-arc skip needs to choose its log: the zero-impedance arcs holding a closed
-# switch (by arc key), the closed switch names, and the selected branch ids. `warn_arcs`
+# switch (by arc key), the closed switch names, and the kept branch ids. `warn_arcs`
 # collects the switch arcs a skip kept, warned about once the merge map is final.
 struct _KeptArcSkipLog
     switch_arcs::Dict{Tuple{Int, Int}, PSY.ACTransmission}
@@ -426,7 +427,7 @@ end
 # A skip at a zero-impedance closed switch, on the skipped arc or on the kept arc that blocks
 # it, keeps that switch as an arc: after the merge, it warns that the ComplexF32 Ybus diagonal
 # at the switch's buses is approximate, once per switch per process. Any other skip logs at
-# debug when a selected branch on the skipped arc is itself zero-impedance, and at info
+# debug when a kept branch on the skipped arc is itself zero-impedance, and at info
 # otherwise.
 function _log_kept_arc_skip(
     skip_log::_KeptArcSkipLog,
@@ -441,7 +442,7 @@ function _log_kept_arc_skip(
     warned && return
     if _holds_kept_zero_impedance_branch(
         _arc_branch(nrd, arc_key), skip_log.kept_branches, skip_log.reduction)
-        @debug "Zero-impedance arc $arc_key holds a selected branch; not merging its ends."
+        @debug "Zero-impedance arc $arc_key holds a kept branch; not merging its ends."
     else
         @info "Zero-impedance arc $arc_key is not merged: merging it would join the ends of kept arc $kept." maxlog =
             20
@@ -482,7 +483,7 @@ end
 _arc_branch(nrd::NetworkReductionData, arc_key::Tuple{Int, Int}) =
     get(() -> get_parallel_branch_map(nrd)[arc_key], get_direct_branch_map(nrd), arc_key)
 
-# True when a selected branch on the zero-impedance arc, which holds no transformer, is itself
+# True when a kept branch on the zero-impedance arc, which holds no transformer, is itself
 # zero-impedance, so the skip keeps that branch rather than a jumper beside it.
 function _holds_kept_zero_impedance_branch(
     br::PSY.ACTransmission,

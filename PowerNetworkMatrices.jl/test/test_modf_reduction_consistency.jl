@@ -240,7 +240,7 @@ end
     outage = PSY.FixedForcedOutage(; outage_status = 1.0)
     PSY.add_supplemental_attribute!(sys, line, outage)
     # The skipped arc is the outaged jumper itself, so the skip is reported at debug level.
-    vmodf = @test_logs (:debug, r"arc \(2, 3\) holds a selected branch") min_level =
+    vmodf = @test_logs (:debug, r"arc \(2, 3\) holds a kept branch") min_level =
         Logging.Debug match_mode = :any VirtualMODF(sys)
     contingencies = get_registered_contingencies(vmodf)
     @test haskey(contingencies, IS.get_id(outage))

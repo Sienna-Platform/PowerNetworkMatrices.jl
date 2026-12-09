@@ -329,7 +329,7 @@ end
 
 _hvdc_4_2_selector() = make_selector(TwoTerminalGenericHVDCLine, "HVDC_4_2")
 
-@testset "ZeroImpedanceBranchReduction: a selected HVDC line keeps a parallel jumper" begin
+@testset "ZeroImpedanceBranchReduction: an HVDC line included in irreducible_components keeps a parallel jumper" begin
     sys = _sys14_with_hvdc_4_2("Line4")
 
     ybus =
@@ -344,7 +344,7 @@ _hvdc_4_2_selector() = make_selector(TwoTerminalGenericHVDCLine, "HVDC_4_2")
     @test haskey(PNM.get_arc_lookup(ybus), (2, 4))
 end
 
-@testset "ZeroImpedanceBranchReduction: a selected HVDC line keeps a jumper chain apart" begin
+@testset "ZeroImpedanceBranchReduction: an HVDC line included in irreducible_components keeps a jumper chain apart" begin
     # Line3 (2-3) and Line6 (3-4) form a zero-impedance path between the HVDC terminals
     # 4 and 2: one of them merges, the other keeps its arc.
     sys = _sys14_with_hvdc_4_2("Line3", "Line6")
@@ -366,10 +366,10 @@ end
 
 _hvdc_self_merge_message(arc_key) =
     "Zero-impedance branch $arc_key would join the terminals of two-terminal HVDC line " *
-    "HVDC_4_2 (buses 4 and 2) into one bus. Select HVDC_4_2 through `irreducible_components` " *
-    "to keep its terminals apart, or fix the system data."
+    "HVDC_4_2 (buses 4 and 2) into one bus. Include HVDC_4_2 in `irreducible_components` to " *
+    "keep its terminals apart, or fix the system data."
 
-@testset "ZeroImpedanceBranchReduction: a jumper parallel to an unselected HVDC line throws" begin
+@testset "ZeroImpedanceBranchReduction: a jumper parallel to an HVDC line not in irreducible_components throws" begin
     sys = _sys14_with_hvdc_4_2("Line4")
 
     result = @test_throws IS.DataFormatError Ybus(sys)
@@ -377,9 +377,9 @@ _hvdc_self_merge_message(arc_key) =
     @test_throws IS.DataFormatError VirtualMODF(sys)
 end
 
-@testset "ZeroImpedanceBranchReduction: pinning both HVDC terminal buses does not select the line" begin
-    # Selecting the terminal buses keeps them through the later reductions, but only the
-    # selected line keeps them apart in the merge; the error names the line to select.
+@testset "ZeroImpedanceBranchReduction: including both HVDC terminal buses does not include the line" begin
+    # Including the terminal buses keeps them through the later reductions, but only including
+    # the line keeps them apart in the merge; the error names the line to include.
     sys = _sys14_with_hvdc_4_2("Line4")
 
     selector = make_selector(
@@ -390,22 +390,22 @@ end
     @test occursin(_hvdc_self_merge_message((2, 4)), sprint(showerror, result.value))
 end
 
-@testset "ZeroImpedanceBranchReduction: a jumper chain across an unselected HVDC line throws" begin
+@testset "ZeroImpedanceBranchReduction: a jumper chain across an HVDC line not in irreducible_components throws" begin
     sys = _sys14_with_hvdc_4_2("Line3", "Line6")
 
     # The error names the HVDC terminals, which only the chain as a whole joins.
     result = @test_throws IS.DataFormatError Ybus(sys)
     @test occursin("(buses 4 and 2)", sprint(showerror, result.value))
-    # Selecting an AC branch elsewhere does not keep the HVDC terminals apart.
+    # Including an AC branch elsewhere does not keep the HVDC terminals apart.
     @test_throws IS.DataFormatError Ybus(
         sys;
         irreducible_components = make_selector(Line, "Line1"),
     )
 end
 
-@testset "ZeroImpedanceBranchReduction: a kept arc between unselected HVDC terminals skips instead of throwing" begin
-    # The selected zero-impedance Line4 (2-4) keeps buses 2 and 4 apart, so the merge never
-    # joins the terminals of HVDC_4_2 and nothing throws.
+@testset "ZeroImpedanceBranchReduction: a kept arc between HVDC terminals not in irreducible_components skips instead of throwing" begin
+    # The zero-impedance Line4 (2-4), included in irreducible_components, keeps buses 2 and 4
+    # apart, so the merge never joins the terminals of HVDC_4_2 and nothing throws.
     sys = _sys14_with_hvdc_4_2("Line3", "Line4", "Line6")
 
     ybus = Ybus(sys; irreducible_components = make_selector(Line, "Line4"))
@@ -414,7 +414,7 @@ end
     @test isempty(PNM.get_user_kept_hvdc_terminals(PNM.get_reductions(nrd)))
 end
 
-@testset "ZeroImpedanceBranchReduction: VirtualMODF keeps a selected HVDC line's terminals apart" begin
+@testset "ZeroImpedanceBranchReduction: VirtualMODF keeps the terminals of an HVDC line included in irreducible_components apart" begin
     sys = _sys14_with_hvdc_4_2("Line4")
 
     modf = VirtualMODF(sys; irreducible_components = _hvdc_4_2_selector())
@@ -842,7 +842,7 @@ _mapped_arc(nrd, arc::Tuple{Int, Int}) =
     (PNM.get_mapped_bus_number(nrd, arc[1]), PNM.get_mapped_bus_number(nrd, arc[2]))
 
 @testset "ZeroImpedanceBranchReduction: HVDC skip names its line next to a kept arc" begin
-    # One zero-impedance group {2, 4, 5} guards both the selected Line7 (4-5) and the
+    # One zero-impedance group {2, 4, 5} guards both the included Line7 (4-5) and the
     # terminals of HVDC_4_2, so the guard holds a kept pair ahead of the HVDC pair.
     sys = _sys14_with_hvdc_4_2("Line4", "Line7")
 
@@ -862,10 +862,10 @@ _mapped_arc(nrd, arc::Tuple{Int, Int}) =
     @test _has_arc_between(ybus, mapped[4], mapped[5])
 end
 
-@testset "A selected zero-impedance branch keeps its arc" begin
+@testset "A zero-impedance branch included in irreducible_components keeps its arc" begin
     sys =
         _zero_c_sys14_lines(("Line3",))
-    ybus = @test_logs (:debug, r"arc \(2, 3\) holds a selected branch") min_level =
+    ybus = @test_logs (:debug, r"arc \(2, 3\) holds a kept branch") min_level =
         Logging.Debug match_mode = :any Ybus(
         sys;
         irreducible_components = make_selector(Line, "Line3"),
@@ -876,9 +876,9 @@ end
     @test _has_arc_between(ybus, from_no, to_no)
 end
 
-@testset "A selected branch in a zero-impedance ring keeps one other ring arc" begin
+@testset "A branch included in irreducible_components in a zero-impedance ring keeps one other ring arc" begin
     # Line3 (2-3), Line6 (3-4) and Line4 (2-4) form a zero-impedance triangle; Line3 is
-    # selected. The merge visits zero-impedance arcs in sorted order: (2, 4) merges bus 4
+    # included in irreducible_components. The merge visits zero-impedance arcs in sorted order: (2, 4) merges bus 4
     # into bus 2, and (3, 4) would then join bus 2 to bus 3, so Line6 keeps its arc.
     ring = ("Line3", "Line6", "Line4")
     sys = _zero_c_sys14_lines(ring)
@@ -919,9 +919,9 @@ function _add_jumper!(sys::System, from::ACBus, to::ACBus)
     return
 end
 
-@testset "A selected line keeps a parallel or an anti-parallel jumper" begin
+@testset "A line included in irreducible_components keeps a parallel or an anti-parallel jumper" begin
     # Line1 runs from bus 1 to bus 2. The parallel jumper reuses Line1's own arc; the
-    # anti-parallel one runs from bus 2 to bus 1. The skipped jumper is not the selected
+    # anti-parallel one runs from bus 2 to bus 1. The skipped jumper is not the included
     # line, so the skip is reported at info level.
     for skipped in ((1, 2), (2, 1))
         sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
@@ -945,7 +945,7 @@ end
     end
 end
 
-@testset "A selected three-winding transformer keeps every winding arc" begin
+@testset "A three-winding transformer included in irreducible_components keeps every winding arc" begin
     # The kept arcs of a three-winding transformer are its terminal-to-star windings. A
     # jumper between two terminals joins no winding's ends, so it merges the terminals and
     # their two windings share one arc to the star bus; no winding collapses.

@@ -63,21 +63,21 @@ function _add_kept_branch!(
     return
 end
 
-# Terminal pairs of the selected two-terminal HVDC lines, which the zero-impedance merge keeps
-# apart. A pair with an unavailable end bus is skipped.
+# Terminal pairs of the two-terminal HVDC lines included in `irreducible_components`, which the
+# zero-impedance merge keeps apart. A pair with an unavailable end bus is skipped.
 _add_hvdc_terminals!(::Set{Tuple{Int, Int}}, ::PSY.Component) = nothing
 
 _add_hvdc_terminals!(pairs::Set{Tuple{Int, Int}}, hvdc::PSY.TwoTerminalHVDC) =
     _add_kept_arc!(pairs, PSY.get_arc(hvdc))
 
 """
-    _selected_kept_components(sys, selector) -> Tuple{Set{PSY.ACTransmission}, Set{Tuple{Int, Int}}}
+    _included_kept_components(sys, selector) -> Tuple{Set{PSY.ACTransmission}, Set{Tuple{Int, Int}}}
 
-Return the available `ACTransmission` components that `selector` selects, whose arcs the Ybus
-build keeps when it stamps them, and the `(from, to)` bus numbers of each available
-`TwoTerminalHVDC` it selects.
+Return the available `ACTransmission` components that `selector` includes, whose arcs the
+Ybus build keeps when it stamps them, and the `(from, to)` bus numbers of each available
+`TwoTerminalHVDC` it includes.
 """
-function _selected_kept_components(sys::PSY.System, selector::IS.ComponentSelector)
+function _included_kept_components(sys::PSY.System, selector::IS.ComponentSelector)
     branches = Set{PSY.ACTransmission}()
     hvdc_terminals = Set{Tuple{Int, Int}}()
     for component in PSY.get_available_components(selector, sys)
@@ -105,8 +105,8 @@ The bus rule for each component type:
     kept: a reduction never merges its two ends.
   - `TwoTerminalHVDC`: the from and to buses of the arc. The zero-impedance merge also keeps
     the two terminals apart: the zero-impedance branch that would join them keeps its arc.
-    The merge throws an `IS.DataFormatError` for an available HVDC line that is not
-    selected and whose terminals a zero-impedance path joins.
+    The merge throws an `IS.DataFormatError` for an available HVDC line that `selector`
+    does not include and whose terminals a zero-impedance path joins.
   - `StaticInjection`: the bus of the injector.
 
 Unavailable buses are not in the result. A component of another type gives an

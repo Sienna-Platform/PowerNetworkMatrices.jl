@@ -135,7 +135,7 @@ end
 _kept_arcs_of(ybus::Ybus) =
     PNM.get_user_kept_arcs(PNM.get_reductions(get_network_reduction_data(ybus)))
 
-@testset "Ybus records the arcs of selected branches" begin
+@testset "Ybus records the arcs of branches included in irreducible_components" begin
     sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
     line = get_component(Line, sys, "Line1")
     arc = _arc_numbers(line)
@@ -145,7 +145,7 @@ _kept_arcs_of(ybus::Ybus) =
     @test isempty(_kept_arcs_of(Ybus(sys; irreducible_components = bus_selector)))
 end
 
-@testset "A selected three-winding transformer keeps every winding arc" begin
+@testset "A three-winding transformer included in irreducible_components keeps every winding arc" begin
     sys = PSB.build_system(PSB.PSITestSystems, "case10_radial_series_reductions")
     xfmr = first(get_components(ThreeWindingTransformer, sys))
     expected = Set(_arc_numbers(c) for c in PSY.get_circuits(xfmr))
@@ -154,7 +154,7 @@ end
     @test _kept_arcs_of(Ybus(sys; irreducible_components = selector)) == expected
 end
 
-@testset "An unavailable selected branch keeps no arc" begin
+@testset "An unavailable branch included in irreducible_components keeps no arc" begin
     sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     line = get_component(Line, sys, "Line1")
     set_available!(line, false)
@@ -162,7 +162,7 @@ end
     @test isempty(_kept_arcs_of(ybus))
 end
 
-@testset "A selected open switch keeps no arc, so a parallel jumper merges" begin
+@testset "An open switch included in irreducible_components keeps no arc, so a parallel jumper merges" begin
     sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     arc = get_arc(get_component(Line, sys, "Line13"))
     switch = _add_test_switch!(sys, "open_switch", arc)
@@ -171,21 +171,21 @@ end
     plain = Ybus(sys)
     @test PNM.get_zero_impedance_merge_map(get_network_reduction_data(plain)) ==
           Dict(11 => 10)
-    selected = Ybus(
+    included = Ybus(
         sys;
         irreducible_components = make_selector(
             PSY.DiscreteControlledACBranch,
             "open_switch",
         ),
     )
-    nrd = get_network_reduction_data(selected)
-    @test isempty(_kept_arcs_of(selected))
+    nrd = get_network_reduction_data(included)
+    @test isempty(_kept_arcs_of(included))
     @test isempty(PNM.get_user_kept_branches(PNM.get_reductions(nrd)))
     @test PNM.get_zero_impedance_merge_map(nrd) ==
           PNM.get_zero_impedance_merge_map(get_network_reduction_data(plain))
-    @test PNM.get_bus_axis(selected) == PNM.get_bus_axis(plain)
-    @test PNM.get_arc_axis(selected) == PNM.get_arc_axis(plain)
-    @test selected.data == plain.data
+    @test PNM.get_bus_axis(included) == PNM.get_bus_axis(plain)
+    @test PNM.get_arc_axis(included) == PNM.get_arc_axis(plain)
+    @test included.data == plain.data
 
     closed = Ybus(
         sys;

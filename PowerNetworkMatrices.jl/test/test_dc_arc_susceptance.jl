@@ -217,7 +217,7 @@ end
           _ba_arc_value(BA_Matrix(ybus), nr, _arc_numbers(shifter))
 end
 
-@testset "get_dc_arc_susceptance: a selected zero-impedance tie matches BA" begin
+@testset "get_dc_arc_susceptance: a zero-impedance tie included in irreducible_components matches BA" begin
     sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     line = PSY.get_component(PSY.Line, sys, "Line13")
     PSY.set_r!(line, 0.0u"SU")
