@@ -60,7 +60,7 @@ _retained_buses(vmodf) =
         PSY.add_supplemental_attribute!(sys, line, _fixed_outage())
     end
 
-    protected = first(PNM._collect_protected_set(sys, Set{String}()))
+    protected = first(PNM._collect_protected_set(sys))
     for line in outaged
         fb, tb = _arc_buses(line)
         @test fb in protected
@@ -79,7 +79,7 @@ end
         _fixed_outage(; monitored = [monitored]),
     )
 
-    protected = first(PNM._collect_protected_set(sys, Set{String}()))
+    protected = first(PNM._collect_protected_set(sys))
     # Both the outaged branch and its monitored branch contribute their buses.
     for branch in (outaged, monitored)
         fb, tb = _arc_buses(branch)
@@ -99,7 +99,7 @@ end
     # Regression: Transformer3W <: ACTransmission but has no `get_arc`, so the
     # generic ACTransmission path would throw MethodError. It must route to the
     # 3WT-specific method and protect all of the transformer's buses.
-    protected = first(PNM._collect_protected_set(sys, Set{String}()))
+    protected = first(PNM._collect_protected_set(sys))
     @test !isempty(protected)
     for arc in PSY.get_arc.(PSY.get_circuits(t3w))
         @test PSY.get_number(PSY.get_from(arc)) in protected
@@ -128,13 +128,13 @@ end
     fb, tb = _arc_buses(line)
     planned = _planned_outage()
     PSY.add_supplemental_attribute!(sys, line, planned)
-    protected = first(PNM._collect_protected_set(sys, Set{String}()))
+    protected = first(PNM._collect_protected_set(sys))
     @test fb ∉ protected
     @test tb ∉ protected
     @test isempty(PNM._contingency_relevant_branches(sys))
 
     PSY.add_supplemental_attribute!(sys, line, _fixed_outage())
-    protected = first(PNM._collect_protected_set(sys, Set{String}()))
+    protected = first(PNM._collect_protected_set(sys))
     @test fb in protected
     @test tb in protected
     @test line in PNM._contingency_relevant_branches(sys)
@@ -266,7 +266,7 @@ end
     @test PNM.get_arc_axis(nrd) == PNM.get_arc_axis(plain)
 end
 
-@testset "An outaged open switch protects its buses only when closed_switches closes it" begin
+@testset "An outaged switch protects its buses only when its status closes it" begin
     sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     arc = PSY.get_arc(PSY.get_component(PSY.Line, sys, "Line13"))
     switch = _add_test_switch!(sys, "open_switch", arc)
@@ -275,11 +275,18 @@ end
     open_rc = PNM.get_reductions(PNM.get_network_reduction_data(VirtualMODF(sys)))
     @test isempty(PNM.get_reduction_exempt_buses(open_rc))
     @test isempty(PNM.get_user_kept_arcs(open_rc))
-    closed_rc = PNM.get_reductions(
-        PNM.get_network_reduction_data(VirtualMODF(sys; closed_switches = [switch])),
-    )
+    PSY.set_branch_status!(switch, PSY.DiscreteControlledBranchStatus.CLOSED)
+    closed_rc = PNM.get_reductions(PNM.get_network_reduction_data(VirtualMODF(sys)))
     @test PNM.get_reduction_exempt_buses(closed_rc) == Set([10, 11])
     @test PNM.get_user_kept_arcs(closed_rc) == Set([(10, 11)])
+end
+
+@testset "VirtualMODF rejects closed_switches" begin
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    arc = PSY.get_arc(PSY.get_component(PSY.Line, sys, "Line13"))
+    switch = _add_test_switch!(sys, "open_switch", arc)
+    @test_throws ArgumentError VirtualMODF(sys; closed_switches = [switch])
+    @test_throws "closed_switches" VirtualMODF(sys; closed_switches = [switch])
 end
 
 # Minimal capturing logger: keeps every emitted record so the assertion below can be an

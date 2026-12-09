@@ -188,8 +188,8 @@ reductions. Under a `WardReduction`, which keeps nothing outside its study buses
 that are, or merge into, a study bus join it. The outaged and monitored AC branches the Ybus
 build stamps also keep their arcs (each in-service winding, for a three-winding
 transformer): the zero-impedance reduction never merges the two ends of such an arc into one
-bus. An unavailable branch, or an open switch not passed as `closed_switches`, is not in the
-network: it keeps no arc and protects no bus.
+bus. An unavailable branch, or an open switch, is not in the network: it keeps no arc and
+protects no bus.
 
 `WardReduction.study_buses` define the retained network rather than exempting buses, so,
 when outages are auto-registered (`automatically_register_outages`), they are validated
@@ -220,8 +220,6 @@ reduction that `Ybus` construction applies automatically.
         [`Ybus`](@ref). The zero-impedance merge can still merge a selected bus into a
         neighbour. Default: `IS.make_selector()`
 - `automatically_register_outages::Bool`: Register all system `PSY.UnplannedOutage` attributes (default: true)
-- `closed_switches`: passed to [`Ybus`](@ref), which includes the switches as closed and
-        keeps their arcs
 """
 function VirtualMODF(
     sys::PSY.System;
@@ -232,9 +230,16 @@ function VirtualMODF(
     network_reductions::Vector{NetworkReduction} = NetworkReduction[],
     irreducible_components::IS.ComponentSelector = IS.make_selector(),
     automatically_register_outages::Bool = true,
-    closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch} = PSY.DiscreteControlledACBranch[],
     kwargs...,
 )
+    if haskey(kwargs, :closed_switches)
+        throw(
+            ArgumentError(
+                "VirtualMODF does not support the keyword argument `closed_switches`; " *
+                "switches enter the network by their own status.",
+            ),
+        )
+    end
     user_irreducible = get_irreducible_bus_numbers(sys, irreducible_components)
     resolve_linear_solver(linear_solver)
 
@@ -248,8 +253,7 @@ function VirtualMODF(
     # auto-applied zero-impedance reduction never merges a monitored/outaged branch's
     # ends into one bus. Registering an outage with previously-unseen monitored
     # components after construction shifts these sets and requires rebuilding the MODF.
-    protected_buses, protected_branches =
-        _collect_protected_set(sys, Set{String}(PSY.get_name.(closed_switches)))
+    protected_buses, protected_branches = _collect_protected_set(sys)
     selected_branches, kept_hvdc_terminals =
         _selected_kept_components(sys, irreducible_components)
     Ymatrix = _build_ybus(
@@ -258,7 +262,6 @@ function VirtualMODF(
         union(selected_branches, protected_branches),
         kept_hvdc_terminals;
         network_reductions = NetworkReduction[zero_impedance_reduction],
-        closed_switches = closed_switches,
         kwargs...,
     )
     # The zero-impedance merge does not read the exempt buses, so the protected buses join
