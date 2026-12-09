@@ -465,6 +465,10 @@ Read a `VirtualPTDF` from a file that [`to_hdf5`](@ref) wrote. The function does
 The restored matrix has no components and no reduction maps. `NetworkModification(mat, branch)`,
 `NetworkModification(mat, arc)` and `NetworkModification(mat, sys, outage)` throw an error.
 `get_branch_susceptances_by_arc` and `to_hdf5` throw an error. `mat[name, bus]` does not work.
+Its `ReductionContainer` holds no Ybus build configuration: `get_closed_switches`,
+`get_reduction_exempt_buses`, `get_user_kept_arcs`, `get_user_kept_branches` and
+`get_user_kept_hvdc_terminals` return empty sets whatever the source matrix held. Use
+`holds_components` on its core to tell a restored matrix from one built on a `System`.
 The function throws an error if the format version of the file is not 1.
 """
 function from_hdf5(
@@ -500,7 +504,8 @@ Read a `VirtualMODF` from a file that [`to_hdf5`](@ref) wrote. If the file has t
 the DC row kernels only. The file holds no cache settings. `max_cache_size` and
 `max_base_solve_cache_bytes` have the same meaning as in the `VirtualMODF` constructor. The
 restored matrix has the same limits as a restored `VirtualPTDF`: `NetworkModification` from
-a branch or outage, `get_branch_susceptances_by_arc` and `to_hdf5` throw an error.
+a branch or outage, `get_branch_susceptances_by_arc` and `to_hdf5` throw an error, and its
+`ReductionContainer` holds no Ybus build configuration.
 """
 function from_hdf5(
     ::Type{VirtualMODF},

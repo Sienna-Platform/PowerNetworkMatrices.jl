@@ -1179,6 +1179,28 @@ function _add_test_line!(sys, name, arc, r, x)
     )
 end
 
+# Add an available switch named `name` on `arc` with series impedance `(r, x)` and branch
+# status `status`.
+function _add_test_switch!(
+    sys,
+    name,
+    arc;
+    r = 0.01,
+    x = 0.05,
+    status = PSY.DiscreteControlledBranchStatus.OPEN,
+)
+    switch = PSY.DiscreteControlledACBranch(nothing)
+    switch.name = name
+    switch.arc = arc
+    switch.r = r
+    switch.x = x
+    switch.rating = 10.0
+    switch.available = true
+    PSY.set_branch_status!(switch, status)
+    PSY.add_component!(sys, switch)
+    return switch
+end
+
 # Detached components suffice for map-filing tests: `add_to_branch_maps!` only reads arc bus
 # numbers, never impedances (which require an attached system).
 function _mk_detached_pst_fixture()
@@ -1903,4 +1925,22 @@ function _two_subnetwork_corridor()
         ("L1012", 10, 12, 0.15), ("L1314", 13, 14, 0.05))
     switches = (_CORRIDOR_SWITCHES..., ("s1013", 10, 13), ("s1412", 14, 12))
     return _add_node_breaker_branches!(sys, buses, lines, switches, Dict{String, Float64}())
+end
+
+# c_sys14 with a zero-impedance jumper "jumper_1314" beside Line15 (13 -> 14), which merges
+# bus 14 into bus 13 (both PQ, so the from-bus survives), and a switch "switch_1412" with
+# x = 0.05 from bus 14 to bus 12 with branch status `status`.
+function _c_sys14_with_switch_on_merged_bus(status)
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    _add_test_line!(
+        sys,
+        "jumper_1314",
+        PSY.get_arc(_transmission(sys, "Line15")),
+        0.0,
+        1e-6,
+    )
+    bus(n) = only(PSY.get_components(b -> PSY.get_number(b) == n, PSY.ACBus, sys))
+    arc = PSY.Arc(bus(14), bus(12))
+    PSY.add_component!(sys, arc)
+    return sys, _add_test_switch!(sys, "switch_1412", arc; status = status)
 end

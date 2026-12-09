@@ -90,195 +90,268 @@ _bus_type_rank(bustype::Union{Nothing, ACBusTypes.Value}) =
         1
     end
 
-_is_closed_switch(switch::PSY.DiscreteControlledACBranch, closed_switches::Set{String}) =
-    PSY.get_name(switch) in closed_switches
-_is_closed_switch(::PSY.ACTransmission, ::Set{String}) = false
-_is_closed_switch(parallel_br::AbstractBranchesParallel, closed_switches::Set{String}) =
-    any(br -> _is_closed_switch(br, closed_switches), parallel_br)
-
-# A closed switch keeps its buses so that it stays an arc, so skipping its merge is expected;
-# it warns that the ComplexF32 Ybus diagonal at its buses is approximate. Any other skip means
-# irreducible buses blocked a merge. Each switch, and each bus pair, warns once per process.
-function _log_skipped_zero_impedance_merge(
-    br::PSY.ACTransmission,
-    from_no::Int,
-    to_no::Int,
-    closed_switches::Set{String},
-    min_x_eps::Float64,
-)
-    if _is_closed_switch(br, closed_switches)
-        _foreach_closed_switch(br, closed_switches) do switch
-            _warn_zero_impedance_closed_switch(switch, from_no, to_no, min_x_eps)
-        end
-    else
-        @warn "Zero-impedance branch between two irreducible buses $from_no and $to_no; skipping merge." maxlog =
-            1 _id = (:zero_impedance_irreducible_pair, from_no, to_no)
-    end
-    return
-end
-
-# Calls `f` on each switch of `br` listed in `closed_switches`: `br` itself, or the members of a
-# parallel group.
-_foreach_closed_switch(f::F, ::PSY.ACTransmission, ::Set{String}) where {F <: Function} =
-    nothing
-function _foreach_closed_switch(
-    f::F,
-    switch::PSY.DiscreteControlledACBranch,
-    closed_switches::Set{String},
-) where {F <: Function}
-    _is_closed_switch(switch, closed_switches) && f(switch)
-    return
-end
-function _foreach_closed_switch(
-    f::F,
-    parallel_br::AbstractBranchesParallel,
-    closed_switches::Set{String},
-) where {F <: Function}
-    for br in parallel_br
-        _foreach_closed_switch(f, br, closed_switches)
-    end
-    return
-end
-
-# A zero-impedance switch adds a series admittance of at least the reduction's susceptance
-# threshold (`1/min_x_eps` when `r == x == 0`) to its buses' diagonals, which the ComplexF32
-# Ybus stores to half a Float32 step at their magnitude. The DC matrices are Float64.
-function _warn_zero_impedance_closed_switch(
-    switch::PSY.DiscreteControlledACBranch,
-    from_no::Int,
-    to_no::Int,
-    min_x_eps::Float64,
-)
-    name = get_name(switch)
-    step = eps(Float32(abs(_finite_series_susceptance(switch, min_x_eps)))) / 2
-    @warn "Zero-impedance closed switch $name between buses $from_no and $to_no is kept as an arc. It is exact in the DC matrices, but the $(YBUS_ELTYPE) Ybus diagonal at its buses is accurate only to half a Float32 step at the diagonal's magnitude, eps(Float32(abs(Y[i, i])))/2: about $step pu from this switch alone." maxlog =
-        1 _id = (:zero_impedance_closed_switch, name)
-    return
-end
-
-# Positions in `bus_lookup` of the buses of the zero-impedance closed switches, alone or in a
-# parallel group, that `_zero_impedance_merges` keeps as arcs. A closed switch's buses are
-# exempt from the reductions, so every such switch stays an arc.
-function _zero_impedance_switch_bus_indices(
-    nrd::NetworkReductionData,
-    reduction::ZeroImpedanceBranchReduction,
-    bus_lookup::Dict{Int, Int},
-)
-    indices = Int[]
-    closed_switches = get_closed_switches(get_reductions(nrd))
-    isempty(closed_switches) && return indices
-    susceptance_threshold = get_susceptance_threshold(reduction)
-    min_x_eps = get_minimum_retained_impedance(reduction)
-    resistance_tolerance = get_resistance_tolerance(reduction)
-    for branch_map in (get_direct_branch_map(nrd), get_parallel_branch_map(nrd))
-        for (arc_key, br) in branch_map
-            _is_closed_switch(br, closed_switches) || continue
-            _is_zero_impedance_arc(
-                br, susceptance_threshold, min_x_eps, resistance_tolerance) || continue
-            push!(indices, bus_lookup[arc_key[1]], bus_lookup[arc_key[2]])
-        end
-    end
-    return unique!(sort!(indices))
-end
-
 function get_reduction(
     ybus::Ybus,
     sys::PSY.System,
     reduction::ZeroImpedanceBranchReduction,
 )
-    return _zero_impedance_merges(get_network_reduction_data(ybus), sys, reduction)
+    merges, _ = _zero_impedance_merges(get_network_reduction_data(ybus), sys, reduction)
+    return merges
 end
 
-# Reads no Ybus values, so assembly can call it before stamping.
+# Returns the merges and the zero-impedance arcs the merge skipped, which stay arcs. Reads no
+# Ybus values, so assembly can call it before stamping.
 function _zero_impedance_merges(
     nrd::NetworkReductionData,
     sys::PSY.System,
     reduction::ZeroImpedanceBranchReduction,
 )
     nr = NetworkReductionData()
-    exempt = get_reduction_exempt_buses(get_reductions(nrd))
-    closed_switches = get_closed_switches(get_reductions(nrd))
-    hvdc_terminals = [
-        (PSY.get_number(PSY.get_from(arc)), PSY.get_number(PSY.get_to(arc))) for
-        arc in PSY.get_arc.(PSY.get_components(PSY.TwoTerminalHVDC, sys))
-    ]
     bus_type_rank = Dict{Int, Int}(
         PSY.get_number(b) => _bus_type_rank(PSY.get_bustype(b)) for
         b in PSY.get_components(PSY.ACBus, sys)
     )
+    zero_impedance_arcs = _zero_impedance_arc_keys(nrd, reduction)
+    reductions = get_reductions(nrd)
+    skipped = Tuple{Int, Int}[]
+    guard = _MergeGuard(get_user_kept_arcs(reductions), sys)
+    for arc_key in zero_impedance_arcs
+        from_no, to_no = _remap_pair(nr, arc_key)
+        if from_no == to_no
+            # Both endpoints already resolve into the same merged group: the arc is a
+            # self-loop, not a skipped merge, so it still has to be dropped.
+            push!(nr.removed_arcs, arc_key)
+            continue
+        end
+        ix = _blocking_pair_index(guard, nr, from_no, to_no)
+        if ix > 0
+            pair = guard.pairs[ix]
+            if _is_kept_pair(guard, ix)
+                @debug "Zero-impedance arc $arc_key is not merged: merging it would join the $(_describe_kept_pair(guard, pair, get_user_kept_hvdc_terminals(reductions)))."
+                push!(skipped, arc_key)
+            else
+                _throw_hvdc_terminal_merge(guard, arc_key, pair)
+            end
+            continue
+        end
+        if bus_type_rank[to_no] > bus_type_rank[from_no]
+            # Flip so the stronger bus type survives. Both ends are merged-group roots, so
+            # a chain of merges ends on its strongest bus.
+            from_no, to_no = to_no, from_no
+        end
+
+        _update_bus_maps!(
+            nr.reverse_bus_search_map,
+            nr.bus_reduction_map,
+            to_no,
+            from_no,
+        )
+        _merge_watch_lists!(guard, from_no, to_no)
+        push!(nr.removed_arcs, arc_key)
+    end
+    nr.merged_bus_pairs = copy(nr.reverse_bus_search_map)
+    return nr, skipped
+end
+
+const _MAX_LISTED_KEPT_ARCS = 10
+
+# A zero-impedance arc that stays an arc adds a series admittance of at least the reduction's
+# susceptance threshold (`1/min_x_eps` when `r == x == 0`) to its buses' diagonals, which the
+# ComplexF32 Ybus stores to half a Float32 step at their magnitude. The DC matrices are
+# Float64. `ybus` holds the narrowed diagonals of the merged network `merges`.
+function _warn_kept_zero_impedance_arcs(
+    ybus::Ybus,
+    arcs::Vector{Tuple{Int, Int}},
+    merges::NetworkReductionData,
+)
+    isempty(arcs) && return
+    data = get_data(ybus)
+    bus_lookup = get_bus_lookup(ybus)
+    magnitude = 0.0
+    for arc in arcs, bus in arc
+        i = bus_lookup[get_mapped_bus_number(merges, bus)]
+        magnitude = max(magnitude, Float64(abs(data[i, i])))
+    end
+    step = eps(Float32(magnitude)) / 2
+    listed = join(
+        (
+            _describe_kept_arc(arc, _remap_pair(merges, arc)) for
+            arc in first(arcs, _MAX_LISTED_KEPT_ARCS)
+        ),
+        ", ",
+    )
+    if length(arcs) > _MAX_LISTED_KEPT_ARCS
+        listed *= " and $(length(arcs) - _MAX_LISTED_KEPT_ARCS) more"
+    end
+    @warn "$(length(arcs)) zero-impedance arc(s) stay arcs: $listed. Merging one would join the ends of a kept arc or the terminals of a two-terminal HVDC line. They are exact in the DC matrices, but the $(YBUS_ELTYPE) Ybus diagonal at their buses is accurate only to half a Float32 step at the diagonal's magnitude, eps(Float32(abs(Y[i, i])))/2: up to $step pu here."
+    return
+end
+
+function _describe_kept_arc(arc::Tuple{Int, Int}, merged_arc::Tuple{Int, Int})
+    arc == merged_arc && return string(arc)
+    return "$arc ($merged_arc after the merge)"
+end
+
+# ZIBR is the first reduction applied, so only the direct and parallel branch maps are
+# populated; series/3W arcs do not exist yet (3W arcs are transformers anyway). Iterating
+# the maps gives the merge granularity directly (one entry per arc) and lets us examine
+# each branch, matching PSS(e), instead of the summed Ybus entry.
+function _zero_impedance_arc_keys(
+    nrd::NetworkReductionData,
+    reduction::ZeroImpedanceBranchReduction,
+)
     susceptance_threshold = get_susceptance_threshold(reduction)
     # Match the substitute reactance used for `r == x == 0` branches during assembly,
     # so a branch's merge eligibility is judged against the admittance it contributed.
     min_x_eps = get_minimum_retained_impedance(reduction)
     resistance_tolerance = get_resistance_tolerance(reduction)
-    # ZIBR is the first reduction applied, so only the direct and parallel branch maps
-    # are populated; series/3W arcs do not exist yet (3W arcs are transformers anyway).
-    # Iterating the maps gives the merge granularity directly (one entry per arc) and
-    # lets us examine each branch, matching PSS(e), instead of the summed Ybus entry.
+    arc_keys = Tuple{Int, Int}[]
     for branch_map in (get_direct_branch_map(nrd), get_parallel_branch_map(nrd))
         for (arc_key, br) in branch_map
             _is_zero_impedance_arc(
                 br, susceptance_threshold, min_x_eps, resistance_tolerance) || continue
-            from_no = get(nr.reverse_bus_search_map, arc_key[1], arc_key[1])
-            to_no = get(nr.reverse_bus_search_map, arc_key[2], arc_key[2])
-            from_irred = from_no ∈ exempt
-            to_irred = to_no ∈ exempt
-            if from_no == to_no
-                # Both endpoints already resolve into the same merged group: the arc is a
-                # self-loop, not a skipped merge, so it still has to be dropped.
-                push!(nr.removed_arcs, arc_key)
-                continue
-            elseif from_irred && to_irred
-                _log_skipped_zero_impedance_merge(
-                    br,
-                    from_no,
-                    to_no,
-                    closed_switches,
-                    min_x_eps,
-                )
-                continue
-            elseif _joins_hvdc_terminals(nr, hvdc_terminals, from_no, to_no)
-                throw(
-                    IS.DataFormatError(
-                        "Zero-impedance branch $arc_key is parallel to a two-terminal HVDC line between buses $from_no and $to_no. Fix the system data.",
-                    ),
-                )
-            elseif to_irred ||
-                   (!from_irred && bus_type_rank[to_no] > bus_type_rank[from_no])
-                # Flip so the irreducible bus, else the stronger bus type, survives. Both
-                # ends are merged-group roots, so a chain of merges ends on its strongest bus.
-                from_no, to_no = to_no, from_no
-            end
-
-            _update_bus_maps!(
-                nr.reverse_bus_search_map,
-                nr.bus_reduction_map,
-                to_no,
-                from_no,
-            )
-            push!(nr.removed_arcs, arc_key)
+            push!(arc_keys, arc_key)
         end
     end
-    nr.merged_bus_pairs = copy(nr.reverse_bus_search_map)
-    return nr
+    # Sorted, so the merge order, and with it which arc of a blocked ring or chain keeps its
+    # arc, does not depend on branch-map iteration order.
+    return sort!(arc_keys)
 end
 
-# A zero-impedance path between both terminals of a two-terminal HVDC line is invalid
-# data: the merge makes the HVDC line a self-loop.
-function _joins_hvdc_terminals(
+# The bus pairs the merge must never join into one bus, in two ranges: the kept arcs, which
+# include the terminals of each two-terminal HVDC line included in `irreducible_components`
+# (`pairs[1:n_kept]`), and the terminals of each other available two-terminal HVDC line
+# (`pairs[n_kept+1:end]`). Joining a pair of the first range skips the merge; joining one of
+# the second throws. `hvdc_lines` names the lines on each available HVDC terminal pair.
+# `watch` maps each merge root to the indices of the pairs with an end under it; a join checks
+# the shorter of its two roots' lists, since a pair spanning both roots appears in both.
+struct _MergeGuard
+    pairs::Vector{Tuple{Int, Int}}
+    n_kept::Int
+    hvdc_lines::Dict{Tuple{Int, Int}, Vector{String}}
+    watch::Dict{Int, Vector{Int}}
+end
+
+# Lines match by terminal pair, so a line that `irreducible_components` does not include
+# counts as included when a kept arc joins its terminals in the same orientation: a jumper
+# that would join them skips instead of throwing, and the terminals stay apart either way.
+function _MergeGuard(kept_arcs::Set{Tuple{Int, Int}}, sys::PSY.System)
+    hvdc_lines = Dict{Tuple{Int, Int}, Vector{String}}()
+    for hvdc in PSY.get_available_components(PSY.TwoTerminalHVDC, sys)
+        names = get!(Vector{String}, hvdc_lines, get_arc_tuple(PSY.get_arc(hvdc)))
+        push!(names, PSY.get_name(hvdc))
+    end
+    foreach(sort!, values(hvdc_lines))
+    pairs = Tuple{Int, Int}[]
+    watch = Dict{Int, Vector{Int}}()
+    for pair in kept_arcs
+        _push_guarded_pair!(pairs, watch, pair)
+    end
+    n_kept = length(pairs)
+    for pair in keys(hvdc_lines)
+        pair ∈ kept_arcs || _push_guarded_pair!(pairs, watch, pair)
+    end
+    return _MergeGuard(pairs, n_kept, hvdc_lines, watch)
+end
+
+# Record `(a, b)` unless both ends are one bus.
+function _push_guarded_pair!(
+    pairs::Vector{Tuple{Int, Int}},
+    watch::Dict{Int, Vector{Int}},
+    (a, b)::Tuple{Int, Int},
+)
+    a == b && return
+    push!(pairs, (a, b))
+    push!(get!(Vector{Int}, watch, a), length(pairs))
+    push!(get!(Vector{Int}, watch, b), length(pairs))
+    return
+end
+
+_is_kept_pair(guard::_MergeGuard, ix::Int) = ix <= guard.n_kept
+
+# A kept pair is named as an HVDC terminal pair only when an HVDC line included in
+# `irreducible_components` put it there; a kept AC arc on the terminals of a line that is not
+# included is named as a kept arc.
+function _describe_kept_pair(
+    guard::_MergeGuard,
+    pair::Tuple{Int, Int},
+    kept_hvdc_terminals::Set{Tuple{Int, Int}},
+)
+    if pair ∈ kept_hvdc_terminals && haskey(guard.hvdc_lines, pair)
+        return "terminals of $(_hvdc_line_names(guard, pair)) (buses $(pair[1]) and $(pair[2]))"
+    end
+    return "ends of kept arc $pair"
+end
+
+function _throw_hvdc_terminal_merge(
+    guard::_MergeGuard,
+    arc_key::Tuple{Int, Int},
+    pair::Tuple{Int, Int},
+)
+    names = guard.hvdc_lines[pair]
+    terminal_a, terminal_b = pair
+    if length(names) == 1
+        remedy = "Include $(only(names)) in `irreducible_components` to keep its terminals apart"
+    else
+        remedy = "Include $(join(names, ", ")) in `irreducible_components` to keep their terminals apart"
+    end
+    throw(
+        IS.DataFormatError(
+            "Zero-impedance branch $arc_key would join the terminals of $(_hvdc_line_names(guard, pair)) (buses $terminal_a and $terminal_b) into one bus. $remedy, or fix the system data.",
+        ),
+    )
+end
+
+function _hvdc_line_names(guard::_MergeGuard, pair::Tuple{Int, Int})
+    names = guard.hvdc_lines[pair]
+    if length(names) == 1
+        return "two-terminal HVDC line $(only(names))"
+    end
+    return "two-terminal HVDC lines $(join(names, ", "))"
+end
+
+const _NO_WATCH = Int[]
+
+# The lowest index into `guard.pairs` of a pair that joining roots `a` and `b` would put in
+# one bus; zero when there is none. The lowest index ranks a kept pair over a pair that throws,
+# because the skip it causes leaves every pair spanning `a` and `b` apart.
+function _blocking_pair_index(
+    guard::_MergeGuard,
     nr::NetworkReductionData,
-    hvdc_terminals::Vector{Tuple{Int, Int}},
     a::Int,
     b::Int,
 )
-    for (from_no, to_no) in hvdc_terminals
-        from_root = get(nr.reverse_bus_search_map, from_no, from_no)
-        to_root = get(nr.reverse_bus_search_map, to_no, to_no)
-        if (from_root == a && to_root == b) || (from_root == b && to_root == a)
-            return true
+    watch_a = get(guard.watch, a, _NO_WATCH)
+    watch_b = get(guard.watch, b, _NO_WATCH)
+    shorter = watch_b
+    if length(watch_a) <= length(watch_b)
+        shorter = watch_a
+    end
+    blocking = 0
+    for ix in shorter
+        p, q = guard.pairs[ix]
+        root_p = get(nr.reverse_bus_search_map, p, p)
+        root_q = get(nr.reverse_bus_search_map, q, q)
+        if (root_p == a && root_q == b) || (root_p == b && root_q == a)
+            if iszero(blocking) || ix < blocking
+                blocking = ix
+            end
         end
     end
-    return false
+    return blocking
+end
+
+# After `removed` merged into `survivor`, the survivor's root watches both lists. The
+# longer list absorbs the shorter, so `_NO_WATCH` is never the one appended to.
+function _merge_watch_lists!(guard::_MergeGuard, survivor::Int, removed::Int)
+    moving = pop!(guard.watch, removed, _NO_WATCH)
+    isempty(moving) && return
+    staying = get(guard.watch, survivor, _NO_WATCH)
+    if length(staying) < length(moving)
+        staying, moving = moving, staying
+    end
+    guard.watch[survivor] = append!(staying, moving)
+    return
 end
 
 # Merged endpoints get only the shunt part, summed in Float64: a large series admittance

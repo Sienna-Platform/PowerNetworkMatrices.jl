@@ -50,7 +50,9 @@ function get_reduction(
     # Fail fast with a clear message if an exempt bus is not in the matrix, rather than
     # throwing a raw KeyError on the lookup below.
     validate_buses(A, exempt)
-    irreducible_positions = Set([A.lookup[2][x] for x in exempt])
+    # A pinned bus absorbed by a prior merge is protected through the bus that replaced it.
+    merge_map = get_network_reduction_data(A).reverse_bus_search_map
+    irreducible_positions = Set([A.lookup[2][get(merge_map, x, x)] for x in exempt])
     exempt_positions = union(get_ref_bus_position(A), irreducible_positions)
     bus_reduction_map, reverse_bus_search_map, radial_arcs, final_arc_map =
         calculate_radial_arcs(A.data, A.lookup[1], A.lookup[2], Set(exempt_positions))

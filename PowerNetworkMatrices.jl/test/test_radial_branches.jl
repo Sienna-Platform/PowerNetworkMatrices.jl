@@ -226,3 +226,39 @@ end
     @test (3, 4) in radial_arcs
     @test (2, 3) in radial_arcs
 end
+
+@testset "RadialReduction keeps a pinned bus that a prior merge absorbed" begin
+    # Bus 8 is a leaf on transformer 7-8. A zero-impedance line merges the new PQ bus 99 into
+    # bus 8 (PV), which stays a leaf, so only the pin on bus 99 keeps it from the radial
+    # reduction.
+    sys = deepcopy(build_system(PSITestSystems, "c_sys14"; add_forecasts = false))
+    bus8 = get_component(ACBus, sys, "Bus 8")
+    stub = ACBus(;
+        number = 99,
+        name = "stub",
+        available = true,
+        bustype = ACBusTypes.PQ,
+        angle = 0.0,
+        magnitude = 1.0,
+        voltage_limits = (min = 0.9, max = 1.1),
+        base_voltage = get_base_voltage(bus8),
+        input_basis = u"CU",
+    )
+    add_component!(sys, stub)
+    arc = Arc(; from = bus8, to = stub)
+    add_component!(sys, arc)
+    _add_test_line!(sys, "stub_jumper", arc, 0.0, 0.0)
+
+    merged = get_network_reduction_data(Ybus(sys))
+    @test PNM.get_zero_impedance_merge_map(merged) == Dict(99 => 8)
+    reductions = NetworkReduction[RadialReduction()]
+    unpinned = Ybus(sys; network_reductions = reductions)
+    @test 8 ∉ PNM.get_bus_axis(unpinned)
+    pinned = Ybus(
+        sys;
+        network_reductions = reductions,
+        irreducible_components = bus_number_selector([99]),
+    )
+    @test 8 ∈ PNM.get_bus_axis(pinned)
+    @test 99 ∉ PNM.get_bus_axis(pinned)
+end

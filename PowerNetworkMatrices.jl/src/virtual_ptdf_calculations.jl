@@ -130,8 +130,9 @@ struct with an empty cache.
 - `network_reductions::Vector{NetworkReduction}`:
         Network reductions applied when computing the matrix.
 - `irreducible_components`, `closed_switches`:
-        passed to [`Ybus`](@ref), which keeps the selected buses and the buses of the closed
-        switches out of the reductions and includes the closed switches as closed.
+        passed to [`Ybus`](@ref), which keeps the buses that `irreducible_components`
+        includes out of the radial and degree-two reductions, keeps the arcs of the branches
+        it includes and of the closed switches, and includes the closed switches as closed.
 """
 function VirtualPTDF(
     sys::PSY.System;
