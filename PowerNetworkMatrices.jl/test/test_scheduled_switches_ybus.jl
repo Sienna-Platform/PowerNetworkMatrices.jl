@@ -328,15 +328,7 @@ function _sys14_with_switch_and_jumper()
     buses = sort!(collect(PSY.get_components(PSY.ACBus, sys)); by = PSY.get_number)
     arc = PSY.Arc(buses[1], buses[3])
     PSY.add_component!(sys, arc)
-    switch = PSY.DiscreteControlledACBranch(nothing)
-    switch.name = "zero_tie_13"
-    switch.arc = arc
-    switch.x = 0.0
-    switch.r = 0.0
-    switch.rating = 10.0
-    switch.available = true
-    PSY.set_branch_status!(switch, PSY.DiscreteControlledBranchStatus.OPEN)
-    PSY.add_component!(sys, switch)
+    switch = _add_test_switch!(sys, "zero_tie_13", arc; r = 0.0, x = 0.0)
     _add_zero_impedance_line!(sys, "jumper_23", 2, 3)
     return sys, switch
 end

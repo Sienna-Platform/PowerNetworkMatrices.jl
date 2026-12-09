@@ -131,16 +131,13 @@ end
     @test_throws TypeError VirtualMODF(sys; irreducible_buses = Set([8]))
 end
 
-_arc_numbers(arc::PSY.Arc) =
-    (PSY.get_number(PSY.get_from(arc)), PSY.get_number(PSY.get_to(arc)))
-
 _kept_arcs_of(ybus::Ybus) =
     PNM.get_user_kept_arcs(PNM.get_reductions(get_network_reduction_data(ybus)))
 
 @testset "Ybus records the arcs of selected branches" begin
     sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
     line = get_component(Line, sys, "Line1")
-    arc = _arc_numbers(get_arc(line))
+    arc = _arc_numbers(line)
     @test _kept_arcs_of(Ybus(sys; irreducible_buses = make_selector(Line, "Line1"))) ==
           Set([arc])
     bus_selector = make_selector(ACBus, get_name(get_from(get_arc(line))))
@@ -150,7 +147,7 @@ end
 @testset "A selected three-winding transformer keeps every winding arc" begin
     sys = PSB.build_system(PSB.PSITestSystems, "case10_radial_series_reductions")
     xfmr = first(get_components(ThreeWindingTransformer, sys))
-    expected = Set(_arc_numbers(PSY.get_arc(c)) for c in PSY.get_circuits(xfmr))
+    expected = Set(_arc_numbers(c) for c in PSY.get_circuits(xfmr))
     @test length(expected) == 3
     selector = make_selector(ThreeWindingTransformer, get_name(xfmr))
     @test _kept_arcs_of(Ybus(sys; irreducible_buses = selector)) == expected
@@ -167,28 +164,8 @@ end
 @testset "A selected open switch keeps no arc, so a parallel jumper merges" begin
     sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     arc = get_arc(get_component(Line, sys, "Line13"))
-    switch = PSY.DiscreteControlledACBranch(nothing)
-    switch.name = "open_switch"
-    switch.arc = arc
-    switch.r = 0.01
-    switch.x = 0.05
-    switch.available = true
-    PSY.set_branch_status!(switch, PSY.DiscreteControlledBranchStatus.OPEN)
-    add_component!(sys, switch)
-    jumper = Line(;
-        input_basis = u"CU",
-        name = "jumper",
-        available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
-        arc = arc,
-        r = 0.0,
-        x = 1e-6,
-        b = (from = 0.0, to = 0.0),
-        rating = 1.0,
-        angle_limits = (min = -1.5, max = 1.5),
-    )
-    add_component!(sys, jumper)
+    switch = _add_test_switch!(sys, "open_switch", arc)
+    _add_test_line!(sys, "jumper", arc, 0.0, 1e-6)
 
     plain = Ybus(sys)
     @test PNM.get_zero_impedance_merge_map(get_network_reduction_data(plain)) ==
@@ -211,5 +188,5 @@ end
         irreducible_buses = make_selector(PSY.DiscreteControlledACBranch, "open_switch"),
         closed_switches = [switch],
     )
-    @test _kept_arcs_of(closed) == Set([_arc_numbers(arc)])
+    @test _kept_arcs_of(closed) == Set([_arc_numbers(switch)])
 end

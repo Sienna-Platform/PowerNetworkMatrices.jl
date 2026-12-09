@@ -250,15 +250,13 @@ function VirtualMODF(
     # components after construction shifts these sets and requires rebuilding the MODF.
     protected_buses, protected_branches =
         _collect_protected_set(sys, Set{String}(PSY.get_name.(closed_switches)))
-    kept_branches = union(_selected_branches(sys, irreducible_buses), protected_branches)
-
-    # Build the base Ybus with the combined sets; this is the starting point for
-    # further reductions.
+    selected_branches, kept_hvdc_terminals =
+        _selected_kept_components(sys, irreducible_buses)
     Ymatrix = _build_ybus(
         sys,
         user_irreducible,
-        kept_branches,
-        _kept_hvdc_terminals(sys, irreducible_buses);
+        union(selected_branches, protected_branches),
+        kept_hvdc_terminals;
         network_reductions = NetworkReduction[zero_impedance_reduction],
         closed_switches = closed_switches,
         kwargs...,
@@ -266,14 +264,11 @@ function VirtualMODF(
     # The zero-impedance merge does not read the exempt buses, so the protected buses join
     # them after the build, once the merge map is known. A Ward reduction keeps only its
     # study buses, so a protected bus is kept only when the bus it merged into is one.
-    merge_map = get_zero_impedance_merge_map(get_network_reduction_data(Ymatrix))
+    # Ward's `study_buses` is also validated against the contingencies this MODF registers.
+    nrd = get_network_reduction_data(Ymatrix)
+    merge_map = get_zero_impedance_merge_map(nrd)
     _restrict_to_study_areas!(protected_buses, network_reductions, merge_map)
-    _add_exempt_buses!(get_reductions(get_network_reduction_data(Ymatrix)), protected_buses)
-
-    # radial/degree-two read the container's exempt buses: the user's, seeded by
-    # `_build_ybus`, and the protected ones added above. Ward's `study_buses` defines the
-    # retained network rather than exempting buses, so it is validated against the
-    # contingencies, but only the ones this MODF will actually register.
+    union!(get_reduction_exempt_buses(get_reductions(nrd)), protected_buses)
     automatically_register_outages &&
         _validate_ward_contingency_coverage(network_reductions, sys, merge_map)
     for reduction in network_reductions

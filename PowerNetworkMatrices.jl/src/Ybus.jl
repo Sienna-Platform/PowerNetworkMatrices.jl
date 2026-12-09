@@ -871,8 +871,7 @@ function Ybus(
     return _build_ybus(
         sys,
         get_irreducible_bus_numbers(sys, irreducible_buses),
-        _selected_branches(sys, irreducible_buses),
-        _kept_hvdc_terminals(sys, irreducible_buses);
+        _selected_kept_components(sys, irreducible_buses)...;
         kwargs...,
     )
 end
@@ -2596,9 +2595,7 @@ function _validate_exempt_buses_in_study_area(
             ),
         )
         switch = PSY.get_component(PSY.DiscreteControlledACBranch, sys, name)
-        arc = PSY.get_arc(switch)
-        for bus in (PSY.get_from(arc), PSY.get_to(arc))
-            number = PSY.get_number(bus)
+        for number in get_arc_tuple(PSY.get_arc(switch))
             push!(get!(Vector{String}, switches_at, get(merge_map, number, number)), name)
         end
     end

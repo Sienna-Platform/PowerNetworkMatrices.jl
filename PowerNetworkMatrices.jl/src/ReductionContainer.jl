@@ -1,39 +1,18 @@
 """
 Holds the Ybus build configuration and the applied reduction specs.
 
-- `exempt_buses`: the buses the radial and degree-two reductions keep: those selected by
-  `Ybus(sys; irreducible_buses)` and the buses of each closed switch. `VirtualMODF(sys)`
-  adds the buses of the outaged and monitored components after the zero-impedance merge,
-  which does not read them.
+- `exempt_buses`: the buses the radial and degree-two reductions keep, each resolved to the
+  bus the zero-impedance merge put it in (see [`get_reduction_exempt_buses`](@ref)). A Ward
+  reduction rejects a study area that leaves out any of them.
 - `closed_switches`: names of the available switches passed as `Ybus(sys; closed_switches)`,
   included in the network as closed regardless of their `branch_status`
-- `user_kept_arcs`: the `(from, to)` bus numbers of every kept AC branch, transformer
-  winding and closed switch; the zero-impedance merge never joins the two ends of one. The
-  kept branches are those selected through `Ybus(sys; irreducible_buses)` and, for
-  `VirtualMODF(sys)`, the outaged and monitored AC branches. A kept branch counts only when
-  the build stamps it: available, and for a switch closed by its status or through
-  `closed_switches`.
-- `user_kept_branches`: the ids of the kept branches and closed switches behind
-  `user_kept_arcs`
-- `user_kept_hvdc_terminals`: the `(from, to)` bus numbers of every selected two-terminal
-  HVDC line; the zero-impedance merge never joins its two terminals
+- `user_kept_arcs`, `user_kept_branches`: the arcs, and the ids, of the kept branches and
+  closed switches (see [`get_user_kept_arcs`](@ref))
+- `user_kept_hvdc_terminals`: the terminal pairs of the selected two-terminal HVDC lines
+  (see [`get_user_kept_hvdc_terminals`](@ref))
 
-The zero-impedance merge reads only the kept arcs and the kept HVDC terminals: it can merge
-an exempt bus into another bus, so a selected branch or a closed switch keeps its arc while
-its buses merge like any other. The radial and degree-two reductions read only
-`exempt_buses` (see `get_reduction_exempt_buses`), each resolved to the bus it merged into,
-so they keep the merged ends of every selected branch and closed switch; per-step
-`NetworkReductionData.irreducible_buses` adds each reduction's system-derived complement on
-top. A Ward reduction keeps only its study buses, so it rejects a study area that leaves out
-any exempt bus, resolved the same way.
-
-When the merge skips a zero-impedance arc to keep a kept arc, it warns once per closed
-switch if a zero-impedance closed switch is on the skipped arc or on the kept arc (see
-[`Ybus`](@ref)). Otherwise it logs at debug level if a selected branch on the skipped arc is
-itself zero-impedance, and at info level naming both arcs if not. A skip that keeps the
-terminals of a selected HVDC line apart logs at info level naming the line. A merge that
-would join the terminals of an available HVDC line that is not selected throws an
-`IS.DataFormatError`.
+The zero-impedance merge reads only the kept arcs and the kept HVDC terminals, never the
+exempt buses; [`Ybus`](@ref) describes how it logs a skipped merge.
 """
 @kwdef mutable struct ReductionContainer
     exempt_buses::Set{Int} = Set{Int}()
@@ -60,9 +39,9 @@ get_closed_switches(rb::ReductionContainer) = rb.closed_switches
 
 The buses the radial and degree-two reductions keep: those selected by
 `Ybus(sys; irreducible_buses)` and the buses of every switch in
-[`get_closed_switches`](@ref). `VirtualMODF(sys)` adds the buses of the outaged and
-monitored components after the zero-impedance merge. The zero-impedance merge can merge
-them; the reductions then keep the bus each merged into.
+[`get_closed_switches`](@ref). `VirtualMODF(sys)` adds, after the zero-impedance merge, the
+buses of the outaged and monitored components in the network. The zero-impedance merge can
+merge them; the reductions then keep the bus each merged into.
 """
 get_reduction_exempt_buses(rb::ReductionContainer) = rb.exempt_buses
 
@@ -81,8 +60,7 @@ get_user_kept_arcs(rb::ReductionContainer) = rb.user_kept_arcs
 """
 $(TYPEDSIGNATURES)
 
-Return the ids of the kept branches and closed switches whose arcs the zero-impedance
-merge keeps (see [`get_user_kept_arcs`](@ref)).
+Return the ids of the branches behind [`get_user_kept_arcs`](@ref).
 """
 get_user_kept_branches(rb::ReductionContainer) = rb.user_kept_branches
 
@@ -91,8 +69,7 @@ $(TYPEDSIGNATURES)
 
 Return the `(from, to)` bus-number pairs of the two-terminal HVDC lines selected through
 `Ybus(sys; irreducible_buses)`. The zero-impedance merge never joins the two terminals of a
-selected HVDC line into one bus; the zero-impedance branch that would join them keeps its
-arc.
+selected HVDC line into one bus.
 """
 get_user_kept_hvdc_terminals(rb::ReductionContainer) = rb.user_kept_hvdc_terminals
 get_zero_impedance_reduction(rb::ReductionContainer) = rb.zero_impedance_reduction
@@ -150,10 +127,8 @@ function validate_reduction_type(
     return
 end
 
-# `exempt_buses`, `closed_switches`, `user_kept_arcs`, `user_kept_branches`,
-# `user_kept_hvdc_terminals` and `zero_impedance_reduction` are configuration, seeded at Ybus
-# construction (`_add_exempt_buses!` extends `exempt_buses` after the zero-impedance merge);
-# per-reduction steps never update them.
+# The configuration fields are seeded at Ybus construction (VirtualMODF extends
+# `exempt_buses` after the zero-impedance merge); per-reduction steps never update them.
 function add_reduction!(r1::ReductionContainer, r2::ReductionContainer)
     if has_radial_reduction(r2)
         r1.radial_reduction = r2.radial_reduction
@@ -166,19 +141,9 @@ function add_reduction!(r1::ReductionContainer, r2::ReductionContainer)
     end
 end
 
-# Adds `buses` to the exempt buses after the zero-impedance merge and before any other
-# reduction. VirtualMODF adds its protected buses here, because the merge map decides which
-# of them a Ward study area keeps.
-function _add_exempt_buses!(rb::ReductionContainer, buses::Set{Int})
-    union!(rb.exempt_buses, buses)
-    return
-end
-
 Base.:(==)(x::ReductionContainer, y::ReductionContainer) = _fieldwise_equal(x, y)
 
-# Configuration fields (exempt_buses, closed_switches, user_kept_arcs, user_kept_branches,
-# user_kept_hvdc_terminals, zero_impedance_reduction) don't count toward emptiness; only
-# applied-reduction slots do.
+# Configuration fields don't count toward emptiness; only applied-reduction slots do.
 function Base.isempty(rb::ReductionContainer)
     return all(isnothing, (rb.radial_reduction, rb.degree_two_reduction, rb.ward_reduction))
 end

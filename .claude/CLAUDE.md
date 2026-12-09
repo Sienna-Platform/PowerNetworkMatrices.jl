@@ -108,7 +108,7 @@ Exports live only in the main module file.
     A two-terminal HVDC line selected through `irreducible_buses` keeps its two terminals apart the same way: the jumper that would join them keeps its arc, logged at info naming the HVDC line, and `ReductionContainer` stores the pair (`get_user_kept_hvdc_terminals`).
     A zero-impedance path joining the terminals of an available HVDC line nobody selected throws `IS.DataFormatError`, as upstream psy6 does, naming the line and telling the user to select it through `irreducible_buses` or fix the data; pinning both terminal buses does not select the line, and unavailable HVDC lines play no part.
     One `_MergeGuard` holds all three kinds of pair, and the lowest blocking index wins, so a kept arc or selected HVDC line that blocks the same join skips it instead of throwing.
-    `VirtualMODF(sys)` keeps the arcs of outaged and monitored branches and adds their buses to the exempt buses after the merge (`_add_exempt_buses!`), because the merge map decides which of them a Ward study area keeps.
+    `VirtualMODF(sys)` keeps the arcs of outaged and monitored branches and adds their buses to the exempt buses after the merge, because the merge map decides which of them a Ward study area keeps; a branch the build does not stamp protects neither its arc nor its buses.
     A matrix restored from a factor file has an empty `ReductionContainer` configuration; consumers check `holds_components(core)` before reading it.
   - **Susceptance vs admittance islands:** branches with r>0, x=0 have b=0 and vanish from BA — the susceptance graph fragments more than the admittance graph → singular ABA.
     Zero-impedance reduction must resolve *both* endpoints to union-find roots before merging.

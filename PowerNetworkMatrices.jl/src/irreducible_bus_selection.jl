@@ -44,7 +44,7 @@ end
 function _add_kept_arc!(arcs::Set{Tuple{Int, Int}}, arc::PSY.Arc)
     PSY.get_available(PSY.get_from(arc)) || return
     PSY.get_available(PSY.get_to(arc)) || return
-    push!(arcs, (PSY.get_number(PSY.get_from(arc)), PSY.get_number(PSY.get_to(arc))))
+    push!(arcs, get_arc_tuple(arc))
     return
 end
 
@@ -63,40 +63,28 @@ function _add_kept_branch!(
     return
 end
 
-"""
-    _selected_branches(sys::PSY.System, selector::IS.ComponentSelector) -> Set{PSY.ACTransmission}
-
-Return the available `ACTransmission` components that `selector` selects. The Ybus build
-keeps the arcs of those it stamps.
-"""
-function _selected_branches(sys::PSY.System, selector::IS.ComponentSelector)
-    branches = Set{PSY.ACTransmission}()
-    for component in PSY.get_available_components(selector, sys)
-        _push_if_branch!(branches, component)
-    end
-    return branches
-end
-
 # Terminal pairs of the selected two-terminal HVDC lines, which the zero-impedance merge keeps
-# apart. Components without an HVDC rule contribute nothing; a pair with an unavailable end
-# bus is skipped.
+# apart. A pair with an unavailable end bus is skipped.
 _add_hvdc_terminals!(::Set{Tuple{Int, Int}}, ::PSY.Component) = nothing
 
 _add_hvdc_terminals!(pairs::Set{Tuple{Int, Int}}, hvdc::PSY.TwoTerminalHVDC) =
     _add_kept_arc!(pairs, PSY.get_arc(hvdc))
 
 """
-    _kept_hvdc_terminals(sys::PSY.System, selector::IS.ComponentSelector) -> Set{Tuple{Int, Int}}
+    _selected_kept_components(sys, selector) -> Tuple{Set{PSY.ACTransmission}, Set{Tuple{Int, Int}}}
 
-Return the `(from, to)` bus numbers of the arc of each available `TwoTerminalHVDC` that
-`selector` selects.
+Return the available `ACTransmission` components that `selector` selects, whose arcs the Ybus
+build keeps when it stamps them, and the `(from, to)` bus numbers of each available
+`TwoTerminalHVDC` it selects.
 """
-function _kept_hvdc_terminals(sys::PSY.System, selector::IS.ComponentSelector)
-    pairs = Set{Tuple{Int, Int}}()
+function _selected_kept_components(sys::PSY.System, selector::IS.ComponentSelector)
+    branches = Set{PSY.ACTransmission}()
+    hvdc_terminals = Set{Tuple{Int, Int}}()
     for component in PSY.get_available_components(selector, sys)
-        _add_hvdc_terminals!(pairs, component)
+        _push_if_branch!(branches, component)
+        _add_hvdc_terminals!(hvdc_terminals, component)
     end
-    return pairs
+    return branches, hvdc_terminals
 end
 
 const _IrreducibleBusRuleComponent =

@@ -251,20 +251,7 @@ end
 @testset "An unavailable outaged branch keeps no arc, so a parallel jumper merges" begin
     sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     line = PSY.get_component(PSY.Line, sys, "Line3")
-    jumper = PSY.Line(;
-        input_basis = u"CU",
-        name = "jumper",
-        available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
-        arc = PSY.get_arc(line),
-        r = 0.0,
-        x = 1e-6,
-        b = (from = 0.0, to = 0.0),
-        rating = 1.0,
-        angle_limits = (min = -1.5, max = 1.5),
-    )
-    PSY.add_component!(sys, jumper)
+    _add_test_line!(sys, "jumper", PSY.get_arc(line), 0.0, 1e-6)
     PSY.set_available!(line, false)
     PSY.add_supplemental_attribute!(sys, line, PSY.FixedForcedOutage(; outage_status = 1.0))
 
@@ -281,19 +268,9 @@ end
 
 @testset "An outaged open switch protects its buses only when closed_switches closes it" begin
     sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
-    switch = PSY.DiscreteControlledACBranch(nothing)
-    switch.name = "open_switch"
-    switch.arc = PSY.get_arc(PSY.get_component(PSY.Line, sys, "Line13"))
-    switch.r = 0.01
-    switch.x = 0.05
-    switch.available = true
-    PSY.set_branch_status!(switch, PSY.DiscreteControlledBranchStatus.OPEN)
-    PSY.add_component!(sys, switch)
-    PSY.add_supplemental_attribute!(
-        sys,
-        switch,
-        PSY.FixedForcedOutage(; outage_status = 1.0),
-    )
+    arc = PSY.get_arc(PSY.get_component(PSY.Line, sys, "Line13"))
+    switch = _add_test_switch!(sys, "open_switch", arc)
+    PSY.add_supplemental_attribute!(sys, switch, _fixed_outage())
 
     open_rc = PNM.get_reductions(PNM.get_network_reduction_data(VirtualMODF(sys)))
     @test isempty(PNM.get_reduction_exempt_buses(open_rc))

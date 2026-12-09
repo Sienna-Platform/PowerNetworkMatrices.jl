@@ -198,15 +198,16 @@ function _zero_impedance_merges(
         get_closed_switches(reductions),
         get_user_kept_branches(reductions),
         reduction,
+        Tuple{Int, Int}[],
     )
     guard = _MergeGuard(
         zero_impedance_arcs,
         get_user_kept_arcs(reductions),
-        _hvdc_terminal_pairs(sys, get_user_kept_hvdc_terminals(reductions))...,
+        sys,
+        get_user_kept_hvdc_terminals(reductions),
     )
     for arc_key in zero_impedance_arcs
-        from_no = get(nr.reverse_bus_search_map, arc_key[1], arc_key[1])
-        to_no = get(nr.reverse_bus_search_map, arc_key[2], arc_key[2])
+        from_no, to_no = _remap_pair(nr, arc_key)
         if from_no == to_no
             # Both endpoints already resolve into the same merged group: the arc is a
             # self-loop, not a skipped merge, so it still has to be dropped.
@@ -292,35 +293,24 @@ struct _MergeGuard
     watch::Dict{Int, Vector{Int}}
 end
 
-# `(name, (from, to))` for every available two-terminal HVDC line in `sys`: first the lines
-# whose terminal pair is in `kept_terminals`, then the others. Lines match by terminal pair, so
-# an unselected line on the same terminals as a selected one counts as selected: a jumper that
-# would join them skips instead of throwing, and the terminals stay apart either way.
-function _hvdc_terminal_pairs(sys::PSY.System, kept_terminals::Set{Tuple{Int, Int}})
-    kept = Tuple{String, Tuple{Int, Int}}[]
-    other = Tuple{String, Tuple{Int, Int}}[]
-    for hvdc in PSY.get_available_components(PSY.TwoTerminalHVDC, sys)
-        arc = PSY.get_arc(hvdc)
-        pair = (PSY.get_number(PSY.get_from(arc)), PSY.get_number(PSY.get_to(arc)))
-        if pair ∈ kept_terminals
-            push!(kept, (PSY.get_name(hvdc), pair))
-        else
-            push!(other, (PSY.get_name(hvdc), pair))
-        end
-    end
-    return kept, other
-end
-
+# The HVDC pairs come from every available two-terminal HVDC line in `sys`, those whose
+# terminal pair is in `kept_terminals` first. Lines match by terminal pair, so an unselected
+# line on the same terminals as a selected one counts as selected: a jumper that would join
+# them skips instead of throwing, and the terminals stay apart either way.
 function _MergeGuard(
     zero_impedance_arcs::Vector{Tuple{Int, Int}},
     kept_arcs::Set{Tuple{Int, Int}},
-    kept_hvdc_pairs::Vector{Tuple{String, Tuple{Int, Int}}},
-    other_hvdc_pairs::Vector{Tuple{String, Tuple{Int, Int}}},
+    sys::PSY.System,
+    kept_terminals::Set{Tuple{Int, Int}},
 )
+    hvdc_pairs = [
+        (PSY.get_name(hvdc), get_arc_tuple(PSY.get_arc(hvdc))) for
+        hvdc in PSY.get_available_components(PSY.TwoTerminalHVDC, sys)
+    ]
     pairs = Tuple{Int, Int}[]
     hvdc_lines = String[]
     watch = Dict{Int, Vector{Int}}()
-    if isempty(kept_arcs) && isempty(kept_hvdc_pairs) && isempty(other_hvdc_pairs)
+    if isempty(kept_arcs) && isempty(hvdc_pairs)
         return _MergeGuard(pairs, 0, 0, hvdc_lines, watch)
     end
     parent = Dict{Int, Int}()
@@ -333,11 +323,13 @@ function _MergeGuard(
         _push_guarded_pair!(pairs, watch, parent, pair)
     end
     n_kept = length(pairs)
-    for (name, pair) in kept_hvdc_pairs
+    for (name, pair) in hvdc_pairs
+        pair ∈ kept_terminals || continue
         _push_guarded_pair!(pairs, watch, parent, pair) && push!(hvdc_lines, name)
     end
     n_kept_hvdc = length(pairs)
-    for (name, pair) in other_hvdc_pairs
+    for (name, pair) in hvdc_pairs
+        pair ∈ kept_terminals && continue
         _push_guarded_pair!(pairs, watch, parent, pair) && push!(hvdc_lines, name)
     end
     return _MergeGuard(pairs, n_kept, n_kept_hvdc, hvdc_lines, watch)
@@ -431,19 +423,6 @@ struct _KeptArcSkipLog
     warn_arcs::Vector{Tuple{Int, Int}}
 end
 
-_KeptArcSkipLog(
-    switch_arcs::Dict{Tuple{Int, Int}, PSY.ACTransmission},
-    closed_switches::Set{String},
-    kept_branches::Set{Int},
-    reduction::ZeroImpedanceBranchReduction,
-) = _KeptArcSkipLog(
-    switch_arcs,
-    closed_switches,
-    kept_branches,
-    reduction,
-    Tuple{Int, Int}[],
-)
-
 # A skip at a zero-impedance closed switch, on the skipped arc or on the kept arc that blocks
 # it, keeps that switch as an arc: after the merge, it warns that the ComplexF32 Ybus diagonal
 # at the switch's buses is approximate, once per switch per process. Any other skip logs at
@@ -482,10 +461,7 @@ end
 function _warn_kept_closed_switches(skip_log::_KeptArcSkipLog, nr::NetworkReductionData)
     min_x_eps = get_minimum_retained_impedance(skip_log.reduction)
     for arc in unique!(skip_log.warn_arcs)
-        merged_arc = (
-            get(nr.reverse_bus_search_map, arc[1], arc[1]),
-            get(nr.reverse_bus_search_map, arc[2], arc[2]),
-        )
+        merged_arc = _remap_pair(nr, arc)
         _foreach_closed_switch(
             skip_log.switch_arcs[arc],
             skip_log.closed_switches,
@@ -503,24 +479,17 @@ function _log_hvdc_skip(arc_key::Tuple{Int, Int}, terminals::Tuple{Int, Int}, na
 end
 
 # The branch-map entry on `arc_key`, which ZIBR found in the direct or the parallel map.
-function _arc_branch(nrd::NetworkReductionData, arc_key::Tuple{Int, Int})
-    direct = get_direct_branch_map(nrd)
-    if haskey(direct, arc_key)
-        return direct[arc_key]
-    end
-    return get_parallel_branch_map(nrd)[arc_key]
-end
+_arc_branch(nrd::NetworkReductionData, arc_key::Tuple{Int, Int}) =
+    get(() -> get_parallel_branch_map(nrd)[arc_key], get_direct_branch_map(nrd), arc_key)
 
-# True when a selected branch on the arc is itself zero-impedance, so the skip keeps that
-# branch rather than a jumper beside it.
+# True when a selected branch on the zero-impedance arc, which holds no transformer, is itself
+# zero-impedance, so the skip keeps that branch rather than a jumper beside it.
 function _holds_kept_zero_impedance_branch(
     br::PSY.ACTransmission,
     kept_branches::Set{Int},
     reduction::ZeroImpedanceBranchReduction,
 )
-    _is_transformer(br) && return false
-    IS.get_id(br) ∈ kept_branches || return false
-    return _is_zero_impedance_branch(
+    return IS.get_id(br) ∈ kept_branches && _is_zero_impedance_branch(
         br,
         get_susceptance_threshold(reduction),
         get_minimum_retained_impedance(reduction),
