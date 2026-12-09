@@ -253,13 +253,13 @@ function VirtualMODF(
     # auto-applied zero-impedance reduction never merges a monitored/outaged branch's
     # ends into one bus. Registering an outage with previously-unseen monitored
     # components after construction shifts these sets and requires rebuilding the MODF.
-    protected_buses, protected_branches = _collect_protected_set(sys)
+    protected_buses = _collect_protected_buses(sys)
     selected_branches, kept_hvdc_terminals =
         _selected_kept_components(sys, irreducible_components)
     Ymatrix = _build_ybus(
         sys,
         user_irreducible,
-        union(selected_branches, protected_branches),
+        union(selected_branches, _contingency_relevant_branches(sys)),
         kept_hvdc_terminals;
         network_reductions = NetworkReduction[zero_impedance_reduction],
         kwargs...,

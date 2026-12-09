@@ -60,7 +60,7 @@ _retained_buses(vmodf) =
         PSY.add_supplemental_attribute!(sys, line, _fixed_outage())
     end
 
-    protected = first(PNM._collect_protected_set(sys))
+    protected = PNM._collect_protected_buses(sys)
     for line in outaged
         fb, tb = _arc_buses(line)
         @test fb in protected
@@ -79,7 +79,7 @@ end
         _fixed_outage(; monitored = [monitored]),
     )
 
-    protected = first(PNM._collect_protected_set(sys))
+    protected = PNM._collect_protected_buses(sys)
     # Both the outaged branch and its monitored branch contribute their buses.
     for branch in (outaged, monitored)
         fb, tb = _arc_buses(branch)
@@ -99,7 +99,7 @@ end
     # Regression: Transformer3W <: ACTransmission but has no `get_arc`, so the
     # generic ACTransmission path would throw MethodError. It must route to the
     # 3WT-specific method and protect all of the transformer's buses.
-    protected = first(PNM._collect_protected_set(sys))
+    protected = PNM._collect_protected_buses(sys)
     @test !isempty(protected)
     for arc in PSY.get_arc.(PSY.get_circuits(t3w))
         @test PSY.get_number(PSY.get_from(arc)) in protected
@@ -128,13 +128,13 @@ end
     fb, tb = _arc_buses(line)
     planned = _planned_outage()
     PSY.add_supplemental_attribute!(sys, line, planned)
-    protected = first(PNM._collect_protected_set(sys))
+    protected = PNM._collect_protected_buses(sys)
     @test fb ∉ protected
     @test tb ∉ protected
     @test isempty(PNM._contingency_relevant_branches(sys))
 
     PSY.add_supplemental_attribute!(sys, line, _fixed_outage())
-    protected = first(PNM._collect_protected_set(sys))
+    protected = PNM._collect_protected_buses(sys)
     @test fb in protected
     @test tb in protected
     @test line in PNM._contingency_relevant_branches(sys)
