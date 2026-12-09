@@ -721,15 +721,10 @@ function _narrow_diagonal_once!(
     for k in eachindex(sb)
         diagonal[position[sb[k]]] += ysh[k]
     end
-    rows = SparseArrays.rowvals(ybus)
-    values = SparseArrays.nonzeros(ybus)
+    # `setindex!` also inserts the diagonal when the ComplexF32 sum cancelled to zero and
+    # `dropzeros!` removed its slot.
     for i in unique!([bus_lookup[get(merge_map, bus, bus)] for bus in switch_buses])
-        for p in SparseArrays.nzrange(ybus, i)
-            if rows[p] == i
-                values[p] = YBUS_ELTYPE(diagonal[i])
-                break
-            end
-        end
+        ybus[i, i] = YBUS_ELTYPE(diagonal[i])
     end
     return
 end

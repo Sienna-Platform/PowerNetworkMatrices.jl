@@ -193,6 +193,7 @@ The angle is a weighted average of its neighbors, so eliminating it and creating
 ## Zero-Impedance Branch Reduction
 
 Every `Ybus` build merges the two ends of each zero-impedance branch (series admittance at or above the threshold of `ZeroImpedanceBranchReduction`) into one bus.
+Transformer arcs are excluded: a zero-impedance transformer does not trigger a merge and keeps the substituted reactance.
 The merged bus is chosen by bus type only: REF over PV over PQ, and the from-bus on a tie.
 
 ### Selected Buses Can Merge

@@ -124,6 +124,58 @@ end
     @test get_dc_arc_susceptance(switch, nr) == 1e6
 end
 
+@testset "the narrowed diagonal of a switch bus is inserted when its slot is absent" begin
+    # Bus 1 has no stored diagonal: its ComplexF32 sum 1e6 + 0.03 - 1e6 cancels to zero.
+    ybus = PNM.SparseArrays.sparse(
+        [2, 1, 2],
+        [1, 2, 2],
+        PNM.YBUS_ELTYPE[-1.0im, -1.0im, 1.0im],
+        2,
+        2,
+    )
+    PNM._narrow_diagonal_once!(
+        ybus,
+        Dict(1 => 1, 2 => 2),
+        [1],
+        Dict{Int, Int}(),
+        [1, 2],
+        PNM.YBUS_ELTYPE[1e6im, 0.03im],
+        PNM.YBUS_ELTYPE[-1.0im, 0.0im],
+        PNM.YBUS_ELTYPE[-1.0im, 0.0im],
+        PNM.YBUS_ELTYPE[1.0im, 0.0im],
+        PNM.YBUS_ELTYPE[-1e6im],
+        [1, 1],
+        [2, 2],
+        [1],
+    )
+    @test ybus[1, 1] == PNM.YBUS_ELTYPE(0.03im)
+    @test ybus[2, 2] == PNM.YBUS_ELTYPE(1.0im)
+end
+
+@testset "zero-impedance closed switch restores a diagonal that cancelled in ComplexF32" begin
+    sys, switch, (bus1, _) =
+        _sys_with_open_switch(; x = 0.0, r = 0.0, name = "zero_tie_switch")
+    ybus = PNM.Ybus(sys; closed_switches = [switch])
+    i = PNM.get_bus_lookup(ybus)[bus1]
+    open_diagonal = ComplexF64(PNM.Ybus(sys).data[i, i])
+    # A shunt equal to minus the narrowed diagonal cancels the ComplexF32 assembly sum
+    # exactly, so `dropzeros!` removes the slot while the Float64 sum stays nonzero.
+    shunt = -ComplexF64(ybus.data[i, i])
+    PSY.add_component!(
+        sys,
+        PSY.FixedAdmittance(;
+            name = "cancelling_shunt",
+            available = true,
+            bus = PSY.get_bus(sys, bus1),
+            Y = shunt,
+        ),
+    )
+    ybus = PNM.Ybus(sys; closed_switches = [switch])
+    expected = open_diagonal + shunt + 1 / complex(0.0, 1e-6)
+    @test abs(expected) > 1e-3
+    @test abs(ybus.data[i, i] - expected) <= 4 * eps(Float32(abs(open_diagonal)))
+end
+
 @testset "two zero-impedance closed switches at one bus keep the AC row sums" begin
     sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     buses = sort!(collect(PSY.get_components(PSY.ACBus, sys)); by = PSY.get_number)
