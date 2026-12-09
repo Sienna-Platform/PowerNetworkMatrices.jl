@@ -686,7 +686,7 @@ end
 # `sparse` sums a bus's diagonal entries in `YBUS_ELTYPE`, rounding after every term, and the
 # zero-impedance merge sums its buses' diagonals again. Next to the ~1e6 pu term of a
 # zero-impedance arc the merge keeps, each rounding is as large as half a Float32 step there.
-# For the bus each end of such an arc in `kept_arcs` merged into, this sums the diagonal of the
+# For the bus each end of such an arc in `skipped_arcs` merged into, this sums the diagonal of the
 # merged `ybus` in ComplexF64 from the assembly entries and narrows it once, so the stored
 # diagonal is within `eps(Float32(abs(Y[i, i])))/2` of the sum of its entries. `bus_ax` and
 # the assembly entries index the buses before the merge, `merge_map` maps a merged bus to the
@@ -694,7 +694,7 @@ end
 function _narrow_diagonal_once!(
     ybus::SparseArrays.SparseMatrixCSC{YBUS_ELTYPE, Int},
     bus_lookup::Dict{Int, Int},
-    kept_arcs::Vector{Tuple{Int, Int}},
+    skipped_arcs::Vector{Tuple{Int, Int}},
     merge_map::Dict{Int, Int},
     bus_ax::Vector{Int},
     y11::Vector{YBUS_ELTYPE},
@@ -706,7 +706,7 @@ function _narrow_diagonal_once!(
     tb::Vector{Int},
     sb::Vector{Int},
 )
-    isempty(kept_arcs) && return
+    isempty(skipped_arcs) && return
     position = [bus_lookup[get(merge_map, bus, bus)] for bus in bus_ax]
     diagonal = zeros(ComplexF64, size(ybus, 1))
     for k in eachindex(fb)
@@ -723,7 +723,8 @@ function _narrow_diagonal_once!(
     end
     # `setindex!` also inserts the diagonal when the ComplexF32 sum cancelled to zero and
     # `dropzeros!` removed its slot.
-    narrowed = Set(bus_lookup[get(merge_map, bus, bus)] for arc in kept_arcs for bus in arc)
+    narrowed =
+        Set(bus_lookup[get(merge_map, bus, bus)] for arc in skipped_arcs for bus in arc)
     for i in narrowed
         ybus[i, i] = YBUS_ELTYPE(diagonal[i])
     end

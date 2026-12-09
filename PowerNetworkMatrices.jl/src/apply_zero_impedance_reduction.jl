@@ -127,16 +127,10 @@ function _zero_impedance_merges(
         if ix > 0
             pair = guard.pairs[ix]
             if _is_kept_pair(guard, ix)
-                @debug "Zero-impedance arc $arc_key is not merged: merging it would join the $(_describe_kept_pair(guard, pair))."
+                @debug "Zero-impedance arc $arc_key is not merged: merging it would join the $(_describe_kept_pair(guard, pair, get_user_kept_hvdc_terminals(reductions)))."
                 push!(skipped, arc_key)
             else
-                name = guard.hvdc_lines[pair]
-                terminal_a, terminal_b = pair
-                throw(
-                    IS.DataFormatError(
-                        "Zero-impedance branch $arc_key would join the terminals of two-terminal HVDC line $name (buses $terminal_a and $terminal_b) into one bus. Include $name in `irreducible_components` to keep its terminals apart, or fix the system data.",
-                    ),
-                )
+                _throw_hvdc_terminal_merge(guard, arc_key, pair)
             end
             continue
         end
@@ -228,13 +222,13 @@ end
 # include the terminals of each two-terminal HVDC line included in `irreducible_components`
 # (`pairs[1:n_kept]`), and the terminals of each other available two-terminal HVDC line
 # (`pairs[n_kept+1:end]`). Joining a pair of the first range skips the merge; joining one of
-# the second throws. `hvdc_lines` names the line on each available HVDC terminal pair.
+# the second throws. `hvdc_lines` names the lines on each available HVDC terminal pair.
 # `watch` maps each merge root to the indices of the pairs with an end under it; a join checks
 # the shorter of its two roots' lists, since a pair spanning both roots appears in both.
 struct _MergeGuard
     pairs::Vector{Tuple{Int, Int}}
     n_kept::Int
-    hvdc_lines::Dict{Tuple{Int, Int}, String}
+    hvdc_lines::Dict{Tuple{Int, Int}, Vector{String}}
     watch::Dict{Int, Vector{Int}}
 end
 
@@ -242,10 +236,12 @@ end
 # counts as included when a kept arc joins its terminals in the same orientation: a jumper
 # that would join them skips instead of throwing, and the terminals stay apart either way.
 function _MergeGuard(kept_arcs::Set{Tuple{Int, Int}}, sys::PSY.System)
-    hvdc_lines = Dict{Tuple{Int, Int}, String}(
-        get_arc_tuple(PSY.get_arc(hvdc)) => PSY.get_name(hvdc) for
-        hvdc in PSY.get_available_components(PSY.TwoTerminalHVDC, sys)
-    )
+    hvdc_lines = Dict{Tuple{Int, Int}, Vector{String}}()
+    for hvdc in PSY.get_available_components(PSY.TwoTerminalHVDC, sys)
+        names = get!(Vector{String}, hvdc_lines, get_arc_tuple(PSY.get_arc(hvdc)))
+        push!(names, PSY.get_name(hvdc))
+    end
+    foreach(sort!, values(hvdc_lines))
     pairs = Tuple{Int, Int}[]
     watch = Dict{Int, Vector{Int}}()
     for pair in kept_arcs
@@ -273,11 +269,45 @@ end
 
 _is_kept_pair(guard::_MergeGuard, ix::Int) = ix <= guard.n_kept
 
-function _describe_kept_pair(guard::_MergeGuard, pair::Tuple{Int, Int})
-    if haskey(guard.hvdc_lines, pair)
-        return "terminals of two-terminal HVDC line $(guard.hvdc_lines[pair]) (buses $(pair[1]) and $(pair[2]))"
+# A kept pair is named as an HVDC terminal pair only when an HVDC line included in
+# `irreducible_components` put it there; a kept AC arc on the terminals of a line that is not
+# included is named as a kept arc.
+function _describe_kept_pair(
+    guard::_MergeGuard,
+    pair::Tuple{Int, Int},
+    kept_hvdc_terminals::Set{Tuple{Int, Int}},
+)
+    if pair ∈ kept_hvdc_terminals && haskey(guard.hvdc_lines, pair)
+        return "terminals of $(_hvdc_line_names(guard, pair)) (buses $(pair[1]) and $(pair[2]))"
     end
     return "ends of kept arc $pair"
+end
+
+function _throw_hvdc_terminal_merge(
+    guard::_MergeGuard,
+    arc_key::Tuple{Int, Int},
+    pair::Tuple{Int, Int},
+)
+    names = guard.hvdc_lines[pair]
+    terminal_a, terminal_b = pair
+    if length(names) == 1
+        remedy = "Include $(only(names)) in `irreducible_components` to keep its terminals apart"
+    else
+        remedy = "Include $(join(names, ", ")) in `irreducible_components` to keep their terminals apart"
+    end
+    throw(
+        IS.DataFormatError(
+            "Zero-impedance branch $arc_key would join the terminals of $(_hvdc_line_names(guard, pair)) (buses $terminal_a and $terminal_b) into one bus. $remedy, or fix the system data.",
+        ),
+    )
+end
+
+function _hvdc_line_names(guard::_MergeGuard, pair::Tuple{Int, Int})
+    names = guard.hvdc_lines[pair]
+    if length(names) == 1
+        return "two-terminal HVDC line $(only(names))"
+    end
+    return "two-terminal HVDC lines $(join(names, ", "))"
 end
 
 const _NO_WATCH = Int[]

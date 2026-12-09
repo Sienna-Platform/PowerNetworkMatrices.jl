@@ -420,6 +420,34 @@ end
     @test isempty(PNM.get_user_kept_hvdc_terminals(PNM.get_reductions(nrd)))
 end
 
+@testset "ZeroImpedanceBranchReduction: the throw names every HVDC line on the joined terminals" begin
+    sys = _sys14_with_hvdc_4_2("Line4")
+    _add_test_hvdc!(sys, "HVDC_4_2_b", "Bus 4", "Bus 2")
+
+    result = @test_throws IS.DataFormatError Ybus(sys)
+    message = sprint(showerror, result.value)
+    @test occursin("two-terminal HVDC lines HVDC_4_2, HVDC_4_2_b (buses 4 and 2)", message)
+    @test occursin("Include HVDC_4_2, HVDC_4_2_b in `irreducible_components`", message)
+end
+
+@testset "ZeroImpedanceBranchReduction: a kept arc on the terminals of an HVDC line not in irreducible_components is logged as a kept arc" begin
+    # HVDC_2_4 shares the orientation of the included Line4 (2-4); the jumper chain Line3,
+    # Line6 is skipped because of Line4, not because of the HVDC line.
+    sys = _sys14_with_hvdc_4_2("Line3", "Line4", "Line6")
+    _add_test_hvdc!(sys, "HVDC_2_4", "Bus 2", "Bus 4")
+
+    logs, _ = Test.collect_test_logs(; min_level = Logging.Debug) do
+        Ybus(sys; irreducible_components = make_selector(Line, "Line4"))
+    end
+    skips = [
+        string(log.message) for
+        log in logs if occursin("is not merged", string(log.message))
+    ]
+    @test !isempty(skips)
+    @test all(m -> occursin("ends of kept arc (2, 4)", m), skips)
+    @test !any(m -> occursin("HVDC", m), skips)
+end
+
 @testset "ZeroImpedanceBranchReduction: VirtualMODF keeps the terminals of an HVDC line included in irreducible_components apart" begin
     sys = _sys14_with_hvdc_4_2("Line4")
 
@@ -871,8 +899,8 @@ end
     ybus = Ybus(sys; irreducible_components = selector)
     for bus in (1, 3)
         i = PNM.get_bus_lookup(ybus)[bus]
-        open_diagonal =
-            ComplexF64(open_ybus.data[PNM.get_bus_lookup(open_ybus)[bus], i])
+        j = PNM.get_bus_lookup(open_ybus)[bus]
+        open_diagonal = ComplexF64(open_ybus.data[j, j])
         # A shunt equal to minus the diagonal cancels the ComplexF32 assembly sum, so without
         # the Float64 narrowing `dropzeros!` leaves the diagonal empty.
         shunt = -ComplexF64(ybus.data[i, i])
