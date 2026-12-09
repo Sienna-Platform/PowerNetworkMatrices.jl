@@ -667,3 +667,63 @@ end
         @test issubset(pins, PNM.get_bus_axis(ybus))
     end
 end
+
+_core(ybus, sys) = PNM.VirtualFactorCore(ybus; system_uuid = PSY.get_system_uuid(sys))
+
+@testset "Ybus(sys, core) rebuilds the Ybus the core was built from" begin
+    sys, switch = _sys14_with_switch_and_jumper()
+    ybus = PNM.Ybus(
+        sys;
+        closed_switches = [switch],
+        irreducible_components = make_selector(PSY.Line, "Line1"),
+        network_reductions = NetworkReduction[RadialReduction()],
+    )
+    rebuilt = PNM.Ybus(sys, _core(ybus, sys))
+    nrd = PNM.get_network_reduction_data(ybus)
+    rebuilt_nrd = PNM.get_network_reduction_data(rebuilt)
+    @test PNM.has_radial_reduction(rebuilt_nrd)
+    @test PNM.get_reductions(rebuilt_nrd) == PNM.get_reductions(nrd)
+    @test PNM.get_bus_reduction_map(rebuilt_nrd) == PNM.get_bus_reduction_map(nrd)
+    @test rebuilt.data == ybus.data
+
+    # VirtualMODF adds the buses of its outaged branch to the exempt buses after the merge.
+    outaged = PSY.get_component(PSY.Line, sys, "jumper_23")
+    PSY.add_supplemental_attribute!(
+        sys,
+        outaged,
+        PSY.FixedForcedOutage(; outage_status = 1.0),
+    )
+    modf = VirtualMODF(sys)
+    modf_nrd = PNM.get_network_reduction_data(modf)
+    rebuilt_nrd = PNM.get_network_reduction_data(PNM.Ybus(sys, PNM.get_core(modf)))
+    @test PNM.get_reductions(rebuilt_nrd) == PNM.get_reductions(modf_nrd)
+    @test PNM.get_bus_reduction_map(rebuilt_nrd) == PNM.get_bus_reduction_map(modf_nrd)
+end
+
+@testset "Ybus(sys, core) rejects a core it cannot rebuild" begin
+    sys, switch = _sys14_with_switch_and_jumper()
+    ybus = PNM.Ybus(sys; closed_switches = [switch])
+
+    path = joinpath(mktempdir(), "core.h5")
+    to_hdf5(VirtualPTDF(ybus), path)
+    restored = PNM.get_core(from_hdf5(VirtualPTDF, path))
+    result = @test_throws IS.ConflictingInputsError PNM.Ybus(sys, restored)
+    @test occursin("restored from a factor file", sprint(showerror, result.value))
+
+    other = PSB.build_system(PSB.PSITestSystems, "c_sys5")
+    result = @test_throws IS.ConflictingInputsError PNM.Ybus(other, _core(ybus, sys))
+    @test occursin("UUID", sprint(showerror, result.value))
+
+    core = _core(ybus, sys)
+    PSY.remove_component!(sys, switch)
+    result = @test_throws IS.ConflictingInputsError PNM.Ybus(sys, core)
+    @test occursin("Closed switch zero_tie_13", sprint(showerror, result.value))
+
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    core = _core(PNM.Ybus(sys), sys)
+    line = PSY.get_component(PSY.Line, sys, "Line1")
+    PSY.set_r!(line, 0.0u"SU")
+    PSY.set_x!(line, 0.0u"SU")
+    result = @test_throws IS.ConflictingInputsError PNM.Ybus(sys, core)
+    @test occursin("another bus set", sprint(showerror, result.value))
+end

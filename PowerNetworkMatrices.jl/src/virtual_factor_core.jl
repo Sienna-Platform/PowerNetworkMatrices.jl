@@ -169,6 +169,76 @@ function VirtualFactorCore(
 end
 
 """
+    Ybus(sys::PSY.System, core::VirtualFactorCore; kwargs...) -> Ybus
+
+Rebuild on `sys` the `Ybus` that `core` was factorized from, with the build configuration and
+the reductions its network reduction data records: the exempt buses (see
+[`get_reduction_exempt_buses`](@ref)), the closed switches (see
+[`get_closed_switches`](@ref)), the kept arcs, and [`get_applied_reductions`](@ref).
+
+# Keyword arguments
+- `make_arc_admittance_matrices::Bool=false`, `include_constant_impedance_loads::Bool=true`:
+  as for [`Ybus`](@ref); `core` does not record them.
+
+Throws an `IS.ConflictingInputsError` when `core` was restored from a factor file, which
+records no build configuration (see `holds_components`), when `core` records another
+system's UUID, when a closed switch it records is not a switch of `sys`, or when the rebuilt
+`Ybus` keeps another bus set than `core`.
+"""
+function Ybus(sys::PSY.System, core::VirtualFactorCore; kwargs...)
+    holds_components(core) || throw(
+        IS.ConflictingInputsError(
+            "The factorization core was restored from a factor file and records no Ybus \
+            build configuration, so its Ybus cannot be rebuilt. Use the core built on the \
+            system.",
+        ),
+    )
+    core_uuid = get_system_uuid(core)
+    if !isnothing(core_uuid) && core_uuid != PSY.get_system_uuid(sys)
+        throw(
+            IS.ConflictingInputsError(
+                "The factorization core was built on the system with UUID $core_uuid, not \
+                on the given system with UUID $(PSY.get_system_uuid(sys)).",
+            ),
+        )
+    end
+    nrd = get_network_reduction_data(core)
+    recorded = get_reductions(nrd)
+    for name in sort!(collect(get_closed_switches(recorded)))
+        PSY.has_component(PSY.DiscreteControlledACBranch, sys, name) || throw(
+            IS.ConflictingInputsError(
+                "Closed switch $name of the factorization core is not a switch of the \
+                system. Pass the system the core was built on.",
+            ),
+        )
+    end
+    configuration = ReductionContainer(;
+        exempt_buses = copy(get_reduction_exempt_buses(recorded)),
+        closed_switches = copy(get_closed_switches(recorded)),
+        user_kept_arcs = copy(get_user_kept_arcs(recorded)),
+        user_kept_branches = copy(get_user_kept_branches(recorded)),
+    )
+    ybus = _assemble_ybus(
+        sys,
+        configuration;
+        network_reductions = get_applied_reductions(nrd),
+        kwargs...,
+    )
+    rebuilt_buses = get_bus_reduction_map(get_network_reduction_data(ybus))
+    if rebuilt_buses != get_bus_reduction_map(nrd)
+        throw(
+            IS.ConflictingInputsError(
+                "The Ybus rebuilt from the factorization core's recorded configuration keeps \
+                another bus set than the core ($(length(rebuilt_buses)) buses against \
+                $(length(get_bus_reduction_map(nrd)))). The core was not built on this \
+                system as it is now.",
+            ),
+        )
+    end
+    return ybus
+end
+
+"""
     VirtualFactorCore(ybus::Ybus; linear_solver, tol, system_uuid) -> VirtualFactorCore
 
 Build the shared factorization core from a `Ybus`: the incidence matrix, BA matrix, ABA matrix,

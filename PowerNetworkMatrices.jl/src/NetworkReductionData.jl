@@ -180,8 +180,9 @@ get_reductions(rb::NetworkReductionData) = rb.reductions
     get_applied_reductions(rb::NetworkReductionData)
 
 The reductions `rb` was built with, in the order `Ybus` must re-apply them to reproduce it:
-zero-impedance first, then radial, degree-two and Ward (Ward must be last). Rebuild with
-`Ybus(sys; network_reductions = get_applied_reductions(rb))`.
+zero-impedance first, then radial, degree-two and Ward (Ward must be last). To rebuild a
+factorization core's `Ybus` with its build configuration as well, use
+`Ybus(sys, core)` (see [`Ybus`](@ref)).
 """
 function get_applied_reductions(rb::NetworkReductionData)
     c = get_reductions(rb)

@@ -879,20 +879,17 @@ end
 
 # `irreducible_buses` holds bus numbers, `kept_branches` the AC branches whose arcs the merge
 # keeps and `kept_hvdc_terminals` the `(from, to)` terminals of the two-terminal HVDC lines
-# included in `irreducible_components`, which the merge keeps apart like the ends of a kept arc. Internal callers that derive them (VirtualMODF
-# outage protection) enter here; the public constructor takes a `ComponentSelector`.
+# included in `irreducible_components`, which the merge keeps apart like the ends of a kept
+# arc. Internal callers that derive them (VirtualMODF outage protection) enter here; the public
+# constructor takes a `ComponentSelector`.
 function _build_ybus(
     sys::PSY.System,
     irreducible_buses::Set{Int},
     kept_branches::Set{PSY.ACTransmission},
     kept_hvdc_terminals::Set{Tuple{Int, Int}};
-    make_arc_admittance_matrices::Bool = false,
-    network_reductions::Vector{NetworkReduction} = NetworkReduction[],
-    include_constant_impedance_loads = true,
     closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch} = PSY.DiscreteControlledACBranch[],
+    kwargs...,
 )
-    network_reductions, zero_impedance_reduction =
-        _split_zero_impedance_reduction(network_reductions)
     _validate_closed_switches(sys, closed_switches)
     # A closed switch is kept like a branch included in `irreducible_components`: the
     # zero-impedance merge keeps its arc, and its buses join the exempt buses, so the radial
@@ -910,21 +907,33 @@ function _build_ybus(
     for branch in Iterators.flatten((kept_branches, closed_switches))
         _add_kept_branch!(kept_arcs, kept_ids, branch, forced_closed)
     end
+    configuration = ReductionContainer(;
+        exempt_buses = exempt,
+        closed_switches = forced_closed,
+        user_kept_arcs = kept_arcs,
+        user_kept_branches = kept_ids,
+    )
+    return _assemble_ybus(sys, configuration; kwargs...)
+end
+
+# Builds the Ybus on the build configuration in `configuration`: its exempt buses, closed
+# switch names and kept arcs. `configuration` becomes the container of the result.
+function _assemble_ybus(
+    sys::PSY.System,
+    configuration::ReductionContainer;
+    make_arc_admittance_matrices::Bool = false,
+    network_reductions::Vector{NetworkReduction} = NetworkReduction[],
+    include_constant_impedance_loads = true,
+)
+    network_reductions, zero_impedance_reduction =
+        _split_zero_impedance_reduction(network_reductions)
+    configuration.zero_impedance_reduction = zero_impedance_reduction
+    forced_closed = get_closed_switches(configuration)
     ref_bus_numbers = Set{Int}()
     # Stored angles of the swing (REF) buses, used to pick the smallest-angle swing as the
     # representative when an island holds more than one (see `assign_reference_buses!`).
     ref_bus_angles = Dict{Int, Float64}()
-    # Seed the build configuration and ZIBR spec into the container so every reduction
-    # step and the assembly path can read them.
-    nr = NetworkReductionData(;
-        reductions = ReductionContainer(;
-            exempt_buses = exempt,
-            closed_switches = forced_closed,
-            user_kept_arcs = kept_arcs,
-            user_kept_branches = kept_ids,
-            zero_impedance_reduction = zero_impedance_reduction,
-        ),
-    )
+    nr = NetworkReductionData(; reductions = configuration)
     bus_reduction_map = get_bus_reduction_map(nr)
     reverse_bus_search_map = get_reverse_bus_search_map(nr)
 
