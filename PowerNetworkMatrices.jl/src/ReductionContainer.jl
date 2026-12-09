@@ -60,7 +60,11 @@ get_user_kept_arcs(rb::ReductionContainer) = rb.user_kept_arcs
 """
 $(TYPEDSIGNATURES)
 
-Return the ids of the branches behind [`get_user_kept_arcs`](@ref).
+Return the `IS.get_id` values of the kept AC branches and closed switches, whose arcs the
+zero-impedance merge never collapses into one bus. The kept branches are those selected
+through `Ybus(sys; irreducible_components)`, the switches passed as `Ybus(sys; closed_switches)`
+and, for `VirtualMODF(sys)`, the outaged and monitored AC branches; each counts only when the
+build stamps it. The internal `get_user_kept_arcs` returns their arcs.
 """
 get_user_kept_branches(rb::ReductionContainer) = rb.user_kept_branches
 
