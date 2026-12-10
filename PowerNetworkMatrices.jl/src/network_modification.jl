@@ -393,7 +393,7 @@ function _check_all_resolved(acc, source::String)
             $(join(sort(acc.unresolved), ", ")) that no network reduction map holds, \
             so the modification would silently omit them. Build with \
             VirtualMODF(sys; network_reductions = ...) or select them with \
-            irreducible_buses.",
+            irreducible_components.",
         ),
     )
 end

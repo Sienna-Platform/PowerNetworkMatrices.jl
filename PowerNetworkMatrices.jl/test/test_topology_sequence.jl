@@ -1197,7 +1197,7 @@ end
         err = _max_error_against_rebuild(
             a -> ts[a, t], arcs, buses, names;
             builder = closed,
-            irreducible_buses = bus_number_selector(collect(arc)),
+            irreducible_components = bus_number_selector(collect(arc)),
         )
         @test err < 1e-10
     end

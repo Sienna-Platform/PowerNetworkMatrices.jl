@@ -7,7 +7,7 @@ include(joinpath(DATA_DIR, "psy_data", "data_14bus_pu.jl"))
 
 RTS = PSB.build_system(PSB.PSITestSystems, "test_RTS_GMLC_sys");
 
-# Select the AC buses with the given numbers, for the `irreducible_buses` keyword.
+# Select the AC buses with the given numbers, for the `irreducible_components` keyword.
 bus_number_selector(numbers) = make_selector(b -> PSY.get_number(b) in numbers, ACBus)
 
 # mixed up ids for data_5bus_pu

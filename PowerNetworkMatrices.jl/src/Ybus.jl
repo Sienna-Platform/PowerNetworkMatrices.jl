@@ -169,7 +169,7 @@ removed to reduce computational complexity.
 
 # Examples
 ```julia
-ybus = Ybus(system; irreducible_buses=make_selector(ACBus, "bus101"))
+ybus = Ybus(system; irreducible_components=make_selector(ACBus, "bus101"))
 reduction = RadialReduction()
 reduction_data = get_reduction(ybus, system, reduction)
 ```
@@ -802,7 +802,7 @@ end
         sys::PSY.System;
         make_arc_admittance_matrices::Bool = false,
         network_reductions::Vector{NetworkReduction} = NetworkReduction[],
-        irreducible_buses::IS.ComponentSelector = IS.make_selector(),
+        irreducible_components::IS.ComponentSelector = IS.make_selector(),
         include_constant_impedance_loads::Bool = true,
         kwargs...
     ) -> Ybus
@@ -820,7 +820,7 @@ and network reductions while maintaining connectivity analysis.
 - `make_arc_admittance_matrices::Bool=false`: Whether to construct arc admittance matrices for power flow
 - `network_reductions::Vector{NetworkReduction}=[]`: Network reduction algorithms to apply
 - `include_constant_impedance_loads::Bool=true`: Whether to include constant impedance loads as shunt admittances
-- `irreducible_buses::IS.ComponentSelector=IS.make_selector()`: Components whose buses the network
+- `irreducible_components::IS.ComponentSelector=IS.make_selector()`: Components whose buses the network
   reductions must keep. See [`get_irreducible_bus_numbers`](@ref) for the buses that each selected
   component type keeps.
 - `closed_switches::AbstractVector{<:PSY.DiscreteControlledACBranch}`: switches included as
@@ -845,10 +845,14 @@ and network reductions while maintaining connectivity analysis.
 """
 function Ybus(
     sys::PSY.System;
-    irreducible_buses::IS.ComponentSelector = IS.make_selector(),
+    irreducible_components::IS.ComponentSelector = IS.make_selector(),
     kwargs...,
 )
-    return _build_ybus(sys, get_irreducible_bus_numbers(sys, irreducible_buses); kwargs...)
+    return _build_ybus(
+        sys,
+        get_irreducible_bus_numbers(sys, irreducible_components);
+        kwargs...,
+    )
 end
 
 # `irreducible_buses` holds bus numbers. Internal callers that derive buses (VirtualMODF
@@ -2526,7 +2530,7 @@ function _validate_exempt_buses_in_study_area(ybus::Ybus, study_buses::Vector{In
     throw(
         IS.DataFormatError(
             "WardReduction study_buses exclude the buses $(outside), which the reductions \
-            must keep for irreducible_buses or closed_switches. Add them to study_buses or \
+            must keep for irreducible_components or closed_switches. Add them to study_buses or \
             remove the components that keep them.",
         ),
     )

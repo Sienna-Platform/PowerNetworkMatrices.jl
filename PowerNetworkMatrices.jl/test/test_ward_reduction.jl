@@ -312,7 +312,7 @@ end
         Ybus(
             sys;
             network_reductions = reductions,
-            irreducible_buses = bus_number_selector([2, 9]),
+            irreducible_components = bus_number_selector([2, 9]),
         )
         nothing
     catch e
@@ -324,7 +324,7 @@ end
     ybus = Ybus(
         sys;
         network_reductions = reductions,
-        irreducible_buses = bus_number_selector([2]),
+        irreducible_components = bus_number_selector([2]),
     )
     @test Set(PNM.get_bus_axis(ybus)) == Set(study)
 end
@@ -356,7 +356,7 @@ end
     @test_throws IS.DataFormatError VirtualMODF(
         sys;
         network_reductions = reductions,
-        irreducible_buses = bus_number_selector([9]),
+        irreducible_components = bus_number_selector([9]),
     )
 end
 

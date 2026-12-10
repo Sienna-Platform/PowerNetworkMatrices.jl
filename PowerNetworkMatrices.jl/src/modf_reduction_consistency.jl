@@ -2,7 +2,7 @@
 # outaged/monitored component non-queryable in the reduced network.
 
 # Add the buses of an outaged or monitored component. The bus rules are the
-# `irreducible_buses` selector rules; a component type without a rule warns and is skipped.
+# `irreducible_components` selector rules; a component type without a rule warns and is skipped.
 _accumulate_protected_buses!(buses::Set{Int}, c::_IrreducibleBusRuleComponent) =
     _add_component_buses!(buses, c)
 
@@ -40,7 +40,7 @@ end
 
 Buses to protect so every `PSY.UnplannedOutage`'s outaged and monitored components
 remain queryable as arcs after reduction. Computed from `sys` alone (no `Ybus`
-needed) so the result can be folded into `irreducible_buses` *before* the base
+needed) so the result can be folded into the irreducible set *before* the base
 `Ybus` (and its auto-applied zero-impedance reduction) is built — otherwise a
 monitored/outaged branch endpoint could be merged away by ZIBR before it is
 known to need protecting. Planned outages are not contingencies and protect nothing.

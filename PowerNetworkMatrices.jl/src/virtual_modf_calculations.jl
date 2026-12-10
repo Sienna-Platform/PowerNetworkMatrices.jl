@@ -208,7 +208,7 @@ auto-applied during `Ybus` construction.
         `VirtualMODF` holds its own base-solve cache with this bound, so N workers can hold
         up to N times it.
 - `network_reductions::Vector{NetworkReduction}`: Network reductions to apply
-- `irreducible_buses::IS.ComponentSelector`: Components whose buses the network reductions must
+- `irreducible_components::IS.ComponentSelector`: Components whose buses the network reductions must
         keep (see [`get_irreducible_bus_numbers`](@ref)). Default: `IS.make_selector()`
 - `automatically_register_outages::Bool`: Register all system `PSY.UnplannedOutage` attributes (default: true)
 - `closed_switches`: passed to [`Ybus`](@ref), which includes the switches as closed and
@@ -221,11 +221,11 @@ function VirtualMODF(
     max_cache_size::Int = MAX_CACHE_SIZE_MiB,
     max_base_solve_cache_bytes::Int = MAX_BASE_SOLVE_CACHE_BYTES,
     network_reductions::Vector{NetworkReduction} = NetworkReduction[],
-    irreducible_buses::IS.ComponentSelector = IS.make_selector(),
+    irreducible_components::IS.ComponentSelector = IS.make_selector(),
     automatically_register_outages::Bool = true,
     kwargs...,
 )
-    user_irreducible = get_irreducible_bus_numbers(sys, irreducible_buses)
+    user_irreducible = get_irreducible_bus_numbers(sys, irreducible_components)
     resolve_linear_solver(linear_solver)
 
     # Split so the zero-impedance entry reaches `Ybus` (which applies it first) instead of
@@ -287,7 +287,7 @@ system's outages, sharing one factorization across multiple virtual matrices.
 The core arrives already reduced and factorized, so this path cannot protect the outaged
 and monitored buses the way `VirtualMODF(sys; ...)` does. Registration therefore validates
 each outage against the core's surviving arcs and errors when a reduction ate one. Reduce
-the core with those components in the `irreducible_buses` selector, or build from the system
+the core with those components in the `irreducible_components` selector, or build from the system
 instead.
 
 `max_cache_size` (MiB per contingency) and `max_base_solve_cache_bytes` are as for
@@ -373,7 +373,7 @@ function _validate_transmission_survived(
             $(join(names, ", ")) that a network reduction eliminated; every query would \
             return the base-case row. Build with \
             VirtualMODF(sys; network_reductions = ...) or select them with \
-            irreducible_buses.",
+            irreducible_components.",
         ),
     )
 end
