@@ -95,6 +95,8 @@ with [`read_branch_factors`](@ref).
 - `bus_columns`: the column of the matrix for each bus number, including reduced buses.
 - `dist_slack`: the distributed slack weights, normalized to the sum 1. Empty if the file holds none.
 - `shift_injection`: the DC phase shift injection `b·α` of each arc, in system base.
+- `registered`: the registered contingencies of the file, by outage id. It is empty if the file has no group `outages`.
+- `arc_by_name`: the arc of each branch name `(type, name)`. It is empty if the file has no group `names`.
 """
 struct BranchFactors{C <: FactorCore}
     core::C
@@ -107,6 +109,8 @@ struct BranchFactors{C <: FactorCore}
     bus_columns::Dict{Int, Int}
     dist_slack::Vector{Float64}
     shift_injection::Vector{Float64}
+    registered::Dict{Int, ContingencySpec}
+    arc_by_name::Dict{Tuple{String, String}, Int}
 end
 
 function _bus_columns(bus_axis::Vector{Int}, reverse_bus_map::Dict{Int, Int})
@@ -170,6 +174,10 @@ function read_branch_factors(
         _check_dist_slack_network(core)
         dist_slack = dist_slack ./ sum(dist_slack)
     end
+    registered = Dict{Int, ContingencySpec}()
+    if haskey(f, "outages")
+        _read_registered_outages!(f, registered, arrays.arc_susceptances, budget)
+    end
     return BranchFactors(
         core,
         branch_map,
@@ -181,6 +189,18 @@ function read_branch_factors(
         _bus_columns(get_bus_axis(core), arrays.reverse_bus_map),
         dist_slack,
         read_shift_injection(f, core, budget),
+        registered,
+        _arc_by_name(f, core, budget),
+    )
+end
+
+function _arc_by_name(f::FactorFile, core::FactorCore, budget::ReadBudget)
+    haskey(f, "names") || return Dict{Tuple{String, String}, Int}()
+    arc_axis = get_arc_axis(core)
+    arc_index = Dict{Tuple{Int, Int}, Int}(arc => i for (i, arc) in enumerate(arc_axis))
+    names = _read_branch_names(f, arc_axis, budget)
+    return Dict{Tuple{String, String}, Int}(
+        key => arc_index[arc] for (key, arc) in names
     )
 end
 
@@ -284,6 +304,31 @@ function _leaf_row(x::BranchFactors, id::Int, winding::Int)
     return x.leaf_rows[(id, winding)]
 end
 
+"""
+    get_leaf_arc(x::BranchFactors, id::Int) -> Int
+    get_leaf_arc(x::BranchFactors, id::Int, w::Winding) -> Int
+
+Return the index of the arc, in `get_arc_axis(x)`, that carries the branch `id`. The arc can
+carry other branches in parallel or in series. Use the second method for a circuit of a
+three-winding transformer. The function throws an error if the branch has no row in the
+branch map.
+"""
+get_leaf_arc(x::BranchFactors, id::Int) = x.row_arcs[_leaf_row(x, id)]
+get_leaf_arc(x::BranchFactors, id::Int, w::Winding) = x.row_arcs[_leaf_row(x, id, Int(w))]
+
+"""
+    get_arc_susceptance(x::BranchFactors, arc::Int) -> Float64
+
+Return the DC susceptance of the arc `arc`, as the file stores it, in system base. The sign
+is that of the arc against its branch frame. Multiply by a phase angle in radians for the
+shift injection of the arc.
+"""
+function get_arc_susceptance(x::BranchFactors, arc::Int)
+    n_arc = length(x.core.arc_susceptances)
+    1 <= arc <= n_arc || error("get_arc_susceptance: arc $arc is not in 1:$n_arc.")
+    return x.core.arc_susceptances[arc] * x.core.arc_susceptance_signs[arc]
+end
+
 function _finish_row(x::BranchFactors, row::Vector{Float64}, share::Float64)
     dense = Vector{Float64}(apply_cutoff(get_cutoff(x.core), row))
     dense .*= share
@@ -365,14 +410,21 @@ shift injection pair of each arc: `+b·α` at the from bus and `−b·α` at the
 balance of a PTDF model does. The PTDF rows include the distributed slack of the file, if
 any, and the cutoff of the core.
 
+`shift_injections` replaces the stored DC phase shift injection `b·α` of each arc. It is an
+`n_arc × n_time` matrix in system base per unit, with one column for each column of
+`injections`. The arc flow is then the PTDF product minus `shift_injections[arc, t]`. Use it
+for a phase shifter whose angle changes with time. `nothing` keeps the stored value.
+
 The function throws an error if `injections` does not have one row for each bus number, if a
-bus number repeats, or if `bus_numbers` is not the bus axis of `x` in some order.
+bus number repeats, if `bus_numbers` is not the bus axis of `x` in some order, or if
+`shift_injections` does not have the size `n_arc × n_time`.
 See also the method of [`branch_flows`](@ref) with a `BranchArcTable` and arc flows.
 """
 function branch_flows(
     x::BranchFactors,
     bus_numbers::AbstractVector{Int},
-    injections::AbstractMatrix{Float64},
+    injections::AbstractMatrix{Float64};
+    shift_injections::Union{Nothing, AbstractMatrix{Float64}} = nothing,
 )
     size(injections, 1) == length(bus_numbers) || error(
         "branch_flows: injections has $(size(injections, 1)) rows; expected " *
@@ -394,10 +446,18 @@ function branch_flows(
     end
     q = injections[[positions[b] for b in bus_ax], :]
     n_arc = length(x.shift_injection)
+    if !isnothing(shift_injections) && size(shift_injections) != (n_arc, size(q, 2))
+        error(
+            "branch_flows: shift_injections has size $(size(shift_injections)); " *
+            "expected $((n_arc, size(q, 2))), one row for each arc and one column for each " *
+            "column of injections.",
+        )
+    end
     arc_flows = Matrix{Float64}(undef, n_arc, size(q, 2))
     # ponytail: one PTDF row solve per arc per call; cache arc rows if a caller loops over calls.
     for a in 1:n_arc
-        arc_flows[a, :] = transpose(_arc_ptdf_row(x, a)) * q .- x.shift_injection[a]
+        shift = isnothing(shift_injections) ? x.shift_injection[a] : shift_injections[a, :]
+        arc_flows[a, :] = vec(transpose(_arc_ptdf_row(x, a)) * q) .- shift
     end
     leaves = _leaf_map_rows(x)
     flows = Matrix{Float64}(undef, length(leaves), size(q, 2))
@@ -495,4 +555,92 @@ function _branch_ptdf_row(x::BranchFactors, r::Int, c::BranchContingency)
         apply_dist_slack!(row, x.core, x.dist_slack)
     end
     return _finish_row(x, row, c.shares[r])
+end
+
+"""
+    RegisteredContingency
+
+The Woodbury factors of one registered contingency of a [`BranchFactors`](@ref). Build it with
+[`registered_contingency`](@ref).
+"""
+struct RegisteredContingency
+    id::Int
+    woodbury::WoodburyFactors
+    branch_map::BranchArcTable
+end
+
+"Return the ids of the registered contingencies of `x`, in increasing order."
+registered_outage_ids(x::BranchFactors) = sort!(collect(keys(x.registered)))
+
+"Return `true` if `id` is a registered contingency of the factor file of `x`."
+has_registered_outage(x::BranchFactors, id::Int) = haskey(x.registered, id)
+
+"""
+    registered_contingency(x::BranchFactors, outage_id::Int) -> RegisteredContingency
+
+Build the registered contingency `outage_id` of the factor file. The function throws an error
+if the file has no registered contingency with that id.
+"""
+function registered_contingency(x::BranchFactors, outage_id::Int)
+    spec = get(x.registered, outage_id, nothing)
+    spec === nothing && error(
+        "Outage $outage_id is not a registered contingency of the factor file.",
+    )
+    return RegisteredContingency(
+        outage_id,
+        compute_woodbury_factors(x.core, spec.modification),
+        x.branch_map,
+    )
+end
+
+"Return `true` if the outage `c` splits the network into islands."
+is_islanding(c::RegisteredContingency) = c.woodbury.is_islanding
+
+function _check_arc(x::BranchFactors, arc::Int)
+    n_arc = length(get_arc_axis(x.core))
+    1 <= arc <= n_arc || error("Arc $arc is not in 1:$n_arc.")
+    return
+end
+
+"""
+    get_branch_arc(x::BranchFactors, type::AbstractString, name::AbstractString) -> Int
+
+Return the arc of the branch of the given type and name. The name can be that of a merged
+group of parallel circuits. The function throws an error if the file has no such name.
+"""
+function get_branch_arc(x::BranchFactors, type::AbstractString, name::AbstractString)
+    arc = get(x.arc_by_name, (String(type), String(name)), 0)
+    arc == 0 && error("The factor file has no branch $type \"$name\".")
+    return arc
+end
+
+"""
+    arc_ptdf_row(x::BranchFactors, arc::Int) -> Vector{Float64}
+
+Return the sensitivity factors of the flow of the arc `arc`, in the order of
+`get_bus_axis(x)`. The row is the arc's total flow, so a group of parallel circuits has one row.
+"""
+function arc_ptdf_row(x::BranchFactors, arc::Int)
+    _check_arc(x, arc)
+    return _arc_ptdf_row(x, arc)
+end
+
+"""
+    post_contingency_arc_row(x::BranchFactors, arc::Int, c::RegisteredContingency) -> Vector{Float64}
+
+Return the sensitivity factors of the flow of the arc `arc` after the outage `c`, in the order of
+`get_bus_axis(x)`. The function throws an error if `c` belongs to another `BranchFactors`, or if
+`c` islands the network and the file holds a distributed slack.
+"""
+function post_contingency_arc_row(x::BranchFactors, arc::Int, c::RegisteredContingency)
+    c.branch_map === x.branch_map || error("The contingency belongs to another factor file.")
+    _check_arc(x, arc)
+    if has_dist_slack(x)
+        _check_dist_slack_islanding(c.woodbury)
+    end
+    row = apply_woodbury_correction(x.core, arc, c.woodbury)
+    if has_dist_slack(x)
+        apply_dist_slack!(row, x.core, x.dist_slack)
+    end
+    return Vector{Float64}(apply_cutoff(get_cutoff(x.core), row))
 end

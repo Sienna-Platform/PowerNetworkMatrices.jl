@@ -327,6 +327,9 @@ Write the group `branch_outages` of the factor file `f`. Row `i` of `types`, `na
 of `mods`, in order. `n_arc` is the number of arcs of the network. The function throws an
 error if an arc row breaks a rule of the group, if an id or a key `(type, name)` repeats, or
 if a row that does not open its arc has a member below 1.
+The `is_islanding` vector stores the flag of each modification. It is set only for a fully
+outaged three-winding transformer that isolates a real terminal bus, not for every outage that
+splits the network; use [`is_islanding`](@ref) on the contingency for that.
 """
 function write_branch_outages!(
     f::FactorFile,
@@ -372,6 +375,9 @@ end
 Write the group `outages` of the factor file `f`. Row `i` of `ids` and `mods` is one
 registered contingency. `n_arc` is the number of arcs of the network. The function throws an
 error if an arc row breaks a rule of the group or if an id repeats.
+The `is_islanding` vector stores the flag of each modification. It is set only for a fully
+outaged three-winding transformer that isolates a real terminal bus, not for every outage that
+splits the network; use [`is_islanding`](@ref) on the contingency for that.
 """
 function write_registered_outages!(
     f::FactorFile,
