@@ -29,7 +29,7 @@ a full `klu_factor` runs on the kept symbolic handle and the epoch advances.
 """
 mutable struct LUFactorsCache
     n::Int
-    common::Ref{KluCommon}
+    common::Base.RefValue{KluCommon}
     sym::SymbolicPtr32
     num::NumericPtr32
     epoch::Int
@@ -69,6 +69,28 @@ function _lu_factor_input(A::SparseMatrixCSC{Float64, <:Integer}, op::AbstractSt
     return n, n32, ap, ai, ax, common, sym
 end
 
+# One `klu_extract` of `num` into the given buffers. `F`, `R` and `Offp` are not
+# requested; with `btf = 0` they are empty.
+function _klu_extract!(
+    common::Ref{KluCommon},
+    num::NumericPtr32,
+    sym::SymbolicPtr32,
+    lp::Vector{Cint}, li::Vector{Cint}, lx::Vector{Float64},
+    up::Vector{Cint}, ui::Vector{Cint}, ux::Vector{Float64},
+    p::Vector{Cint}, q::Vector{Cint}, rs::Vector{Float64},
+)::Nothing
+    ok = GC.@preserve lp li lx up ui ux p q rs klu_extract(
+        num, sym,
+        pointer(lp), pointer(li), pointer(lx),
+        pointer(up), pointer(ui), pointer(ux),
+        Ptr{Cint}(C_NULL), Ptr{Cint}(C_NULL), Ptr{Cdouble}(C_NULL),
+        pointer(p), pointer(q), pointer(rs), Ptr{Cint}(C_NULL),
+        common,
+    )
+    ok == 1 || klu_throw(common[], "klu_extract")
+    return nothing
+end
+
 # Layout check, buffer allocation, and one `klu_extract` of the current numeric
 # factorization. Returns the raw buffers: L colptr, L row indices, L values,
 # U colptr, U row indices, U values, row permutation p, column permutation q,
@@ -78,11 +100,10 @@ function _lu_extract_raw(
     num::NumericPtr32,
     sym::SymbolicPtr32,
     n::Int,
-    n32::Cint,
 )
     shead = unsafe_load(Ptr{KluSymbolicHead{Cint}}(sym))
     nhead = unsafe_load(Ptr{KluNumericHead{Cint}}(num))
-    (shead.n == n32 && nhead.n == n32) || error(
+    (shead.n == n && nhead.n == n) || error(
         "LU factor extract: klu_symbolic/klu_numeric layout mismatch with klu.h.",
     )
     (shead.nblocks == 1 && iszero(shead.nzoff)) || error(
@@ -97,26 +118,20 @@ function _lu_extract_raw(
     p = Vector{Cint}(undef, n)
     q = Vector{Cint}(undef, n)
     rs = Vector{Float64}(undef, n)
-    ok = GC.@preserve lp li lx up ui ux p q rs klu_extract(
-        num, sym,
-        pointer(lp), pointer(li), pointer(lx),
-        pointer(up), pointer(ui), pointer(ux),
-        Ptr{Cint}(C_NULL), Ptr{Cint}(C_NULL), Ptr{Cdouble}(C_NULL),
-        pointer(p), pointer(q), pointer(rs), Ptr{Cint}(C_NULL),
-        common,
-    )
-    ok == 1 || klu_throw(common[], "klu_extract")
+    _klu_extract!(common, num, sym, lp, li, lx, up, ui, ux, p, q, rs)
     return lp, li, lx, up, ui, ux, p, q, rs
 end
 
-# The sort permutation of one raw extract buffer: sort a copy whose values are
-# `1.0:nnz` and read the permutation from the sorted values. `perm[k]` is the
-# index in the raw buffer of the entry that lands at sorted position `k`.
-function _sort_permutation(n::Int, colptr::Vector{Cint}, rowidx::Vector{Cint})
-    nnz = length(rowidx)
-    vals = collect(1.0:nnz)
-    sorted = _sorted_lu_matrix(n, colptr, rowidx, vals)
-    return round.(Int, sorted.nzval)
+# Sort one raw factor once: sort a copy whose values are `1.0:nnz`, read the sort
+# permutation from the sorted values, then put the real values in place.
+# `perm[k]` is the raw index of the entry at sorted position `k`.
+function _sorted_factor(
+    n::Int, colptr::Vector{Cint}, rowidx::Vector{Cint}, vals::Vector{Float64},
+)
+    M = _sorted_lu_matrix(n, colptr, rowidx, collect(1.0:length(rowidx)))
+    perm = round.(Int, M.nzval)
+    _write_sorted_values!(M, vals, perm)
+    return M, perm
 end
 
 # Write the values of a raw extract buffer into the sorted `nzval` of an
@@ -133,10 +148,40 @@ function _write_sorted_values!(
     return nothing
 end
 
-# Free the KLU handles held by `cache`, leaving the Julia-side fields intact so
-# the cache stays structurally valid. Idempotent: a second call hits the C_NULL
-# guards. Mirrors `_finalize_klu_handles!` for `KLULinSolveCache`.
-function _free_lu_factors_handles!(c::LUFactorsCache)
+# Install the new numeric factorization `num` in `c`: build the raw buffers, the
+# sorted factors and the sort permutations first, then swap them in with `num`
+# and free the old handle. If a build step throws, `num` is freed and `c` keeps
+# its old handle and buffers, which still match each other.
+function _install_factorization!(c::LUFactorsCache, num::NumericPtr32)::SparseLUFactors
+    n = c.n
+    local lp, li, lx, up, ui, ux, p, q, rs, L, permL, U, permU
+    try
+        lp, li, lx, up, ui, ux, p, q, rs = _lu_extract_raw(c.common, num, c.sym, n)
+        L, permL = _sorted_factor(n, lp, li, lx)
+        U, permU = _sorted_factor(n, up, ui, ux)
+        klu_rcond(c.sym, num, c.common)
+    catch
+        klu_free_numeric!(Ref(num), c.common)
+        rethrow()
+    end
+    old = c.num
+    c.num = num
+    c.lp, c.li, c.lx = lp, li, lx
+    c.up, c.ui, c.ux = up, ui, ux
+    c.p, c.q, c.rs = p, q, rs
+    c.permL, c.permU = permL, permU
+    c.rcond0 = c.common[].rcond
+    c.factors = SparseLUFactors(L, U, p .+ 1, q .+ 1, copy(rs))
+    if old != C_NULL
+        klu_free_numeric!(Ref(old), c.common)
+    end
+    return c.factors
+end
+
+# Mirrors `_finalize_klu_handles!` for `KLULinSolveCache`. Idempotent: a second
+# call hits the C_NULL guards.
+function _finalize_lu_factors_cache!(c::LUFactorsCache)
+    _PROCESS_EXITING[] && return nothing
     if c.num != C_NULL
         num_ref = Ref(c.num)
         klu_free_numeric!(num_ref, c.common)
@@ -147,12 +192,6 @@ function _free_lu_factors_handles!(c::LUFactorsCache)
         klu_free_symbolic!(sym_ref, c.common)
         c.sym = sym_ref[]
     end
-    return nothing
-end
-
-function _finalize_lu_factors_cache!(c::LUFactorsCache)
-    _PROCESS_EXITING[] && return nothing
-    _free_lu_factors_handles!(c)
     return nothing
 end
 
@@ -185,27 +224,10 @@ matrices. Errors: `DimensionMismatch` for a non-square `A`;
 `LinearAlgebra.SingularException` for a singular `A`.
 """
 function extract_lu_factors(A::SparseMatrixCSC{Float64, <:Integer})::SparseLUFactors
-    n, n32, ap, ai, ax, common, sym = _lu_factor_input(A, "extract_lu_factors")
-    num = NumericPtr32(C_NULL)
-    try
-        num = GC.@preserve ap ai ax klu_factor(
-            pointer(ap), pointer(ai), pointer(ax), sym, common,
-        )
-        num == C_NULL && klu_throw(common[], "klu_factor (extract_lu_factors)")
-        lp, li, lx, up, ui, ux, p, q, rs = _lu_extract_raw(common, num, sym, n, n32)
-        return SparseLUFactors(
-            _sorted_lu_matrix(n, lp, li, lx),
-            _sorted_lu_matrix(n, up, ui, ux),
-            p .+ 1,
-            q .+ 1,
-            rs,
-        )
-    finally
-        if num != C_NULL
-            klu_free_numeric!(Ref(num), common)
-        end
-        klu_free_symbolic!(Ref(sym), common)
-    end
+    c = LUFactorsCache(A)
+    f = lu_factors(c)
+    finalize(c)
+    return f
 end
 
 """
@@ -218,38 +240,24 @@ the sort permutations, and the factors. The epoch starts at 1. Errors:
 a singular `A`.
 """
 function LUFactorsCache(A::SparseMatrixCSC{Float64, <:Integer})
-    n, n32, ap, ai, ax, common, sym = _lu_factor_input(A, "LUFactorsCache")
-    num = NumericPtr32(C_NULL)
-    try
-        num = GC.@preserve ap ai ax klu_factor(
-            pointer(ap), pointer(ai), pointer(ax), sym, common,
-        )
-        num == C_NULL && klu_throw(common[], "klu_factor (LUFactorsCache)")
-        lp, li, lx, up, ui, ux, p, q, rs = _lu_extract_raw(common, num, sym, n, n32)
-        permL = _sort_permutation(n, lp, li)
-        permU = _sort_permutation(n, up, ui)
-        klu_rcond(sym, num, common)
-        rcond0 = common[].rcond
-        factors = SparseLUFactors(
-            _sorted_lu_matrix(n, lp, li, lx),
-            _sorted_lu_matrix(n, up, ui, ux),
-            p .+ 1,
-            q .+ 1,
-            copy(rs),
-        )
-        c = LUFactorsCache(
-            n, common, sym, num, 1, rcond0, ap, ai, ax,
-            lp, li, lx, up, ui, ux, p, q, rs, permL, permU, factors,
-        )
-        finalizer(_finalize_lu_factors_cache!, c)
-        return c
-    catch
-        if num != C_NULL
-            klu_free_numeric!(Ref(num), common)
-        end
-        klu_free_symbolic!(Ref(sym), common)
-        rethrow()
-    end
+    n, _, ap, ai, ax, common, sym = _lu_factor_input(A, "LUFactorsCache")
+    empty_factors = SparseLUFactors(
+        SparseMatrixCSC(0, 0, [1], Int[], Float64[]),
+        SparseMatrixCSC(0, 0, [1], Int[], Float64[]),
+        Int[], Int[], Float64[],
+    )
+    c = LUFactorsCache(
+        n, common, sym, NumericPtr32(C_NULL), 1, 0.0, ap, ai, ax,
+        Cint[], Cint[], Float64[], Cint[], Cint[], Float64[], Cint[], Cint[], Float64[],
+        Int[], Int[], empty_factors,
+    )
+    finalizer(_finalize_lu_factors_cache!, c)
+    num = GC.@preserve ap ai ax klu_factor(
+        pointer(ap), pointer(ai), pointer(ax), sym, common,
+    )
+    num == C_NULL && klu_throw(common[], "klu_factor (LUFactorsCache)")
+    _install_factorization!(c, num)
+    return c
 end
 
 """
@@ -259,26 +267,10 @@ end
 pattern cached in `c`.
 """
 function same_pattern(c::LUFactorsCache, A::SparseMatrixCSC)::Bool
-    n = c.n
-    if size(A, 1) != n || size(A, 2) != n
-        return false
-    end
-    cp = getcolptr(A)
-    rv = rowvals(A)
-    if length(cp) != n + 1 || length(rv) != length(c.ai)
-        return false
-    end
-    for j in 1:(n + 1)
-        if cp[j] != c.ap[j] + 1
-            return false
-        end
-    end
-    for j in eachindex(rv)
-        if rv[j] != c.ai[j] + 1
-            return false
-        end
-    end
-    return true
+    size(A) == (c.n, c.n) || return false
+    length(rowvals(A)) == length(c.ai) || return false
+    return _offset_pattern_equal(c.ap, getcolptr(A)) &&
+           _offset_pattern_equal(c.ai, rowvals(A))
 end
 
 """
@@ -324,54 +316,24 @@ end
 # Accepted refactor: extract into the kept buffers, write the values into the
 # existing factors through the stored sort permutations, and copy the row scales.
 function _accept_refactor!(c::LUFactorsCache)::SparseLUFactors
-    lp, li, lx, up, ui, ux, p, q, rs =
-        c.lp, c.li, c.lx, c.up, c.ui, c.ux, c.p, c.q, c.rs
-    ok = GC.@preserve lp li lx up ui ux p q rs klu_extract(
-        c.num, c.sym,
-        pointer(lp), pointer(li), pointer(lx),
-        pointer(up), pointer(ui), pointer(ux),
-        Ptr{Cint}(C_NULL), Ptr{Cint}(C_NULL), Ptr{Cdouble}(C_NULL),
-        pointer(p), pointer(q), pointer(rs), Ptr{Cint}(C_NULL),
-        c.common,
+    _klu_extract!(
+        c.common, c.num, c.sym, c.lp, c.li, c.lx, c.up, c.ui, c.ux, c.p, c.q, c.rs,
     )
-    ok == 1 || klu_throw(c.common[], "klu_extract (refactor_lu_factors!)")
-    _write_sorted_values!(c.factors.L, lx, c.permL)
-    _write_sorted_values!(c.factors.U, ux, c.permU)
-    copyto!(c.factors.Rs, rs)
+    _write_sorted_values!(c.factors.L, c.lx, c.permL)
+    _write_sorted_values!(c.factors.U, c.ux, c.permU)
+    copyto!(c.factors.Rs, c.rs)
     return c.factors
 end
 
-# Rejected refactor: a full `klu_factor` on the kept symbolic handle; new buffers,
-# sort permutations, and factors; `rcond0` updated; epoch advanced.
+# Rejected refactor: a full `klu_factor` on the kept symbolic handle, installed
+# with new buffers, sort permutations and factors; the epoch advances.
 function _reject_refactor!(c::LUFactorsCache)::SparseLUFactors
-    n = c.n
     ap, ai, ax = c.ap, c.ai, c.ax
     num = GC.@preserve ap ai ax klu_factor(
         pointer(ap), pointer(ai), pointer(ax), c.sym, c.common,
     )
     num == C_NULL && klu_throw(c.common[], "klu_factor (refactor_lu_factors!)")
-    old = c.num
-    c.num = num
-    if old != C_NULL
-        klu_free_numeric!(Ref(old), c.common)
-    end
-    lp, li, lx, up, ui, ux, p, q, rs = _lu_extract_raw(c.common, num, c.sym, n, Int32(n))
-    permL = _sort_permutation(n, lp, li)
-    permU = _sort_permutation(n, up, ui)
-    klu_rcond(c.sym, num, c.common)
-    factors = SparseLUFactors(
-        _sorted_lu_matrix(n, lp, li, lx),
-        _sorted_lu_matrix(n, up, ui, ux),
-        p .+ 1,
-        q .+ 1,
-        copy(rs),
-    )
-    c.lp, c.li, c.lx = lp, li, lx
-    c.up, c.ui, c.ux = up, ui, ux
-    c.p, c.q, c.rs = p, q, rs
-    c.permL, c.permU = permL, permU
-    c.rcond0 = c.common[].rcond
-    c.factors = factors
+    factors = _install_factorization!(c, num)
     c.epoch += 1
     return factors
 end
