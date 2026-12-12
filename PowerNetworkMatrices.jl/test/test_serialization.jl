@@ -1415,6 +1415,128 @@ const RTS_NR = PNM.get_network_reduction_data(RTS_VMODF)
         end
         @test_throws "unknown branch type" from_hdf5(VirtualPTDF, path)
     end
+
+    @testset "branch_flows from bus injections" begin
+        sys = build_branch_map_system()
+        function shifted_injections(inj, shift, arc_ax, bix)
+            q = copy(inj)
+            for (k, a) in enumerate(arc_ax)
+                q[bix[a[1]], :] .+= shift[k]
+                q[bix[a[2]], :] .-= shift[k]
+            end
+            return q
+        end
+        for reds in (
+            PNM.NetworkReduction[],
+            PNM.NetworkReduction[RadialReduction(), DegreeTwoReduction()],
+        )
+            vptdf = VirtualPTDF(sys; network_reductions = reds, tol = 0.0)
+            path = joinpath(mktempdir(), "ptdf.h5")
+            to_hdf5(vptdf, path)
+            x = PMC.read_branch_factors(path)
+            table = from_hdf5(BranchArcTable, path)
+            shift = HDF5.h5open(f -> read(f["shift_injection"]), path, "r")
+            @test any(!iszero, shift)
+            @test any(==(9), PNM.get_branch_kind(table))
+            bus_ax = PNM.get_bus_axis(vptdf)
+            arc_ax = PNM.get_arc_axis(vptdf)
+            bix = Dict(b => i for (i, b) in enumerate(bus_ax))
+            inj = randn(MersenneTwister(3), length(bus_ax), 3)
+            inj .-= sum(inj; dims = 1) ./ length(bus_ax)
+            q = shifted_injections(inj, shift, arc_ax, bix)
+            flows = PMC.branch_flows(x, bus_ax, q)
+            ids = PMC.get_branch_ids(x)
+            windings = PMC.get_branch_windings(x)
+            leaves = findall(<=(8), PNM.get_branch_kind(table))
+            @test ids == PNM.get_branch_id(table)[leaves]
+            for t in 1:3
+                p = Dict{Int, Float64}(b => inj[i, t] for (b, i) in bix)
+                by_key = _flows_by_leaf_key(leaf_dc_flows(sys, p))
+                for i in eachindex(ids)
+                    @test flows[i, t] ≈ by_key[(ids[i], windings[i])] atol = 1e-10
+                end
+            end
+            if isempty(reds)
+                dense = PTDF(sys)
+                @test Set(PNM.get_arc_axis(dense)) == Set(arc_ax)
+                for t in 1:3
+                    arc_flows = [
+                        sum(dense[a, b] * q[bix[b], t] for b in bus_ax) - shift[k] for
+                        (k, a) in enumerate(arc_ax)
+                    ]
+                    @test isapprox(
+                        flows[:, t],
+                        branch_flows(table, arc_flows)[leaves];
+                        atol = 1e-10,
+                    )
+                end
+            end
+            @test_throws "Not on the bus axis: [999]" PMC.branch_flows(
+                x, [bus_ax[1:(end - 1)]; 999], q)
+        end
+    end
+
+    @testset "factor data in a group" begin
+        function nested_group(h)
+            return HDF5.create_group(
+                HDF5.create_group(HDF5.create_group(h, "m"), "attachments"),
+                "network_factors",
+            )
+        end
+        sys = build_branch_map_system()
+        reds = PNM.NetworkReduction[RadialReduction(), DegreeTwoReduction()]
+        vptdf = VirtualPTDF(sys; network_reductions = reds, tol = 0.0)
+        path = joinpath(mktempdir(), "ptdf.h5")
+        to_hdf5(vptdf, path, sys)
+        gpath = joinpath(mktempdir(), "outputs.h5")
+        HDF5.h5open(gpath, "w") do h
+            g = nested_group(h)
+            @test to_hdf5(vptdf, g, sys) === g
+            @test_throws "already holds factor data" to_hdf5(vptdf, g, sys)
+        end
+        HDF5.h5open(gpath, "r") do h
+            g = h["m/attachments/network_factors"]
+            @test !haskey(HDF5.attributes(h), "format_version")
+            file_ptdf = from_hdf5(VirtualPTDF, path)
+            group_ptdf = from_hdf5(VirtualPTDF, g)
+            _test_same_core(file_ptdf, group_ptdf)
+            _test_ptdf_rows_equal(file_ptdf, group_ptdf, PNM.get_arc_axis(vptdf))
+            @test from_hdf5(BranchReductionTable, g).rows ==
+                  from_hdf5(BranchReductionTable, path).rows
+            gt = from_hdf5(BranchArcTable, g)
+            ft = from_hdf5(BranchArcTable, path)
+            for get in (
+                PNM.get_branch_kind, PNM.get_branch_id, PNM.get_branch_parent,
+                PNM.get_branch_sign, PNM.get_branch_susceptance, PNM.get_branch_alpha,
+            )
+                @test get(gt) == get(ft)
+            end
+            go = from_hdf5(BranchOutageTable, g)
+            fo = from_hdf5(BranchOutageTable, path)
+            @test PNM.get_outage_rows(go) == PNM.get_outage_rows(fo)
+            @test PNM.get_outage_ids(go) == PNM.get_outage_ids(fo)
+            @test PMC.read_branch_names(g) == PMC.read_branch_names(path)
+            xg = PMC.read_branch_factors(g)
+            xf = PMC.read_branch_factors(path)
+            @test PMC.get_branch_ids(xg) == PMC.get_branch_ids(xf)
+            for (id, w) in zip(PMC.get_branch_ids(xf), PMC.get_branch_windings(xf))
+                @test _by_winding(PMC.branch_ptdf_row, w, xg, id) ==
+                      _by_winding(PMC.branch_ptdf_row, w, xf, id)
+            end
+        end
+
+        mpath = joinpath(mktempdir(), "modf.h5")
+        to_hdf5(RTS_VMODF, mpath)
+        mgpath = joinpath(mktempdir(), "outputs.h5")
+        HDF5.h5open(h -> to_hdf5(RTS_VMODF, nested_group(h)), mgpath, "w")
+        HDF5.h5open(mgpath, "r") do h
+            g = h["m/attachments/network_factors"]
+            _test_same_core(from_hdf5(VirtualMODF, mpath), from_hdf5(VirtualMODF, g))
+            @test keys(PMC.read_registered_outages(g)) ==
+                  keys(PMC.read_registered_outages(mpath))
+            @test_throws "has no group branch_reduction" from_hdf5(BranchReductionTable, g)
+        end
+    end
 end
 
 # Every monitored row of `mod` from the core functions equals the row of `expected` on `vmodf`.

@@ -128,7 +128,7 @@ function _check_branch_reduction(
     return
 end
 
-function _write_branch_reduction!(f::HDF5.File, t::BranchReductionTable)
+function _write_branch_reduction!(f::FactorFile, t::BranchReductionTable)
     rows = sort!(collect(t.rows); by = first)
     id = [first(first(r)) for r in rows]
     winding = [last(first(r)) for r in rows]
@@ -145,28 +145,31 @@ end
 
 """
     read_branch_reductions(path::AbstractString) -> BranchReductionTable
+    read_branch_reductions(f::FactorFile) -> BranchReductionTable
 
 Read the `branch_reduction` group of a factor file. The function throws an error if the file has
 no such group, because the writer of the file did not add the branch reduction table. It also
 throws an error if the format version is not 1 or a column breaks a rule of the table.
 """
 function read_branch_reductions(path::AbstractString)
-    return HDF5.h5open(path, "r") do f
-        budget = ReadBudget(path)
-        _check_hard_links(f)
-        _check_format_version(HDF5.attributes(f), budget)
-        haskey(f, "branch_reduction") || error(
-            "Factor file $path has no group branch_reduction. " *
-            "The writer of the file did not add the branch reduction table.",
-        )
-        g = _group(f, "branch_reduction")
-        id = _read(g, "id", Vector{Int}, budget)
-        winding = _read(g, "winding", Vector{Int}, budget)
-        code = _read(g, "code", Vector{Int}, budget)
-        surviving_bus = _read(g, "surviving_bus", Vector{Int}, budget)
-        _check_branch_reduction(id, winding, code, surviving_bus)
-        return BranchReductionTable(
-            Dict(zip(zip(id, winding), zip(code, surviving_bus))),
-        )
-    end
+    return open_factor_file(read_branch_reductions, path)
+end
+
+function read_branch_reductions(f::FactorFile)
+    budget = ReadBudget(f)
+    _check_hard_links(f)
+    _check_format_version(HDF5.attributes(f), budget)
+    haskey(f, "branch_reduction") || error(
+        "Factor file $(_location(f)) has no group branch_reduction. " *
+        "The writer of the file did not add the branch reduction table.",
+    )
+    g = _group(f, "branch_reduction")
+    id = _read(g, "id", Vector{Int}, budget)
+    winding = _read(g, "winding", Vector{Int}, budget)
+    code = _read(g, "code", Vector{Int}, budget)
+    surviving_bus = _read(g, "surviving_bus", Vector{Int}, budget)
+    _check_branch_reduction(id, winding, code, surviving_bus)
+    return BranchReductionTable(
+        Dict(zip(zip(id, winding), zip(code, surviving_bus))),
+    )
 end

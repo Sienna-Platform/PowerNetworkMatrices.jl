@@ -553,3 +553,198 @@ end
         )
     end
 end
+
+@testset "Queries by id: branch flows from bus injections" begin
+    mktempdir() do dir
+        path = joinpath(dir, "q.h5")
+        core = _write_query_file(path)
+        shift = [0.0, 0.3, 0.0, -0.2, 0.0, 0.1]
+        HDF5.h5open(path, "r+") do f
+            HDF5.delete_object(f, "shift_injection")
+            f["shift_injection"] = shift
+        end
+        x = PMC.read_branch_factors(path; linear_solver = "KLU")
+        table = _six_arc_table()
+        leaves = findall(<=(8), PMC.get_branch_kind(table))
+        @test PMC.get_branch_ids(x) == collect(101:108)
+        @test PMC.get_branch_windings(x) == zeros(Int, 8)
+        q = randn(Random.MersenneTwister(5), 5, 3)
+        expected = zeros(8, 3)
+        for t in 1:3
+            arc_flows = [sum(_slack_row(core, a) .* q[:, t]) - shift[a] for a in 1:6]
+            expected[:, t] = PMC.branch_flows(table, arc_flows)[leaves]
+        end
+        flows = PMC.branch_flows(x, [1, 2, 3, 4, 5], q)
+        @test size(flows) == (8, 3)
+        @test isapprox(flows, expected; atol = 1e-12)
+        @test isapprox(
+            PMC.branch_flows(x, [5, 4, 3, 2, 1], q[5:-1:1, :]),
+            flows;
+            atol = 1e-12,
+        )
+        @test size(PMC.branch_flows(x, [1, 2, 3, 4, 5], zeros(5, 0))) == (8, 0)
+        @test_throws "Not on the bus axis: [9]" PMC.branch_flows(x, [1, 2, 3, 4, 9], q)
+        @test_throws "Missing from the input: [5]" PMC.branch_flows(x, [1, 2, 3, 4, 9], q)
+        @test_throws "bus 4 repeats" PMC.branch_flows(x, [1, 2, 3, 4, 4], q)
+        @test_throws "injections has 5 rows; expected 4" PMC.branch_flows(
+            x,
+            [1, 2, 3, 4],
+            q,
+        )
+    end
+end
+
+@testset "Queries by id: shift_injections override" begin
+    mktempdir() do dir
+        path = joinpath(dir, "q.h5")
+        _write_query_file(path)
+        shift = [0.0, 0.3, 0.0, -0.2, 0.0, 0.1]
+        HDF5.h5open(path, "r+") do f
+            HDF5.delete_object(f, "shift_injection")
+            f["shift_injection"] = shift
+        end
+        x = PMC.read_branch_factors(path; linear_solver = "KLU")
+        buses = [1, 2, 3, 4, 5]
+        q = randn(Random.MersenneTwister(7), 5, 3)
+        base = PMC.branch_flows(x, buses, q)
+        stored = repeat(x.shift_injection, 1, 3)
+        @test PMC.branch_flows(x, buses, q; shift_injections = stored) == base
+        @test PMC.branch_flows(x, buses, q; shift_injections = nothing) == base
+
+        changed = copy(stored)
+        changed[2, 2] += 0.25
+        flows = PMC.branch_flows(x, buses, q; shift_injections = changed)
+        diff = flows .- base
+        arc_of_row = PMC.get_leaf_arc.(Ref(x), PMC.get_branch_ids(x))
+        for (i, arc) in enumerate(arc_of_row)
+            for t in 1:3
+                if arc == 2 && t == 2
+                    @test abs(diff[i, t]) > 0.0
+                else
+                    @test diff[i, t] == 0.0
+                end
+            end
+        end
+        @test isapprox(sum(abs, diff), 0.25 * count(==(2), arc_of_row); rtol = 1e-12)
+
+        @test_throws "shift_injections has size (6, 2); expected (6, 3)" PMC.branch_flows(
+            x, buses, q; shift_injections = zeros(6, 2),
+        )
+        @test_throws "shift_injections has size (5, 3); expected (6, 3)" PMC.branch_flows(
+            x, buses, q; shift_injections = zeros(5, 3),
+        )
+    end
+end
+
+@testset "Queries by id: leaf arcs and arc susceptances" begin
+    mktempdir() do dir
+        path = joinpath(dir, "q.h5")
+        kind = [9, 6, 7, 1, 8, 1, 1, 10, 1, 1]
+        id = [0, 101, 101, 103, 101, 105, 106, 0, 107, 108]
+        table = PMC.BranchArcTable(
+            kind, id, [-1, 1, 1, -2, -3, -4, -5, -6, 8, 8],
+            [1, 1, -1, 1, 1, 1, 1, 1, 1, -1],
+            [0.0, 4.0, 6.0, 5.0, 8.0, 4.0, 6.0, 0.0, 14.0, 14.0],
+            zeros(10), 6,
+        )
+        _write_query_file(path; with_outages = false, table = table)
+        x = PMC.read_branch_factors(path; linear_solver = "KLU")
+        @test PMC.get_leaf_arc(x, 103) == x.row_arcs[4]
+        @test PMC.get_leaf_arc(x, 105) == x.row_arcs[6]
+        @test PMC.get_leaf_arc(x, 101, PMC.PRIMARY) == x.row_arcs[2]
+        @test PMC.get_leaf_arc(x, 101, PMC.SECONDARY) == x.row_arcs[3]
+        @test PMC.get_leaf_arc(x, 101, PMC.TERTIARY) == x.row_arcs[5]
+        @test PMC.get_leaf_arc(x, 101, PMC.TERTIARY) != PMC.get_leaf_arc(x, 101, PMC.PRIMARY)
+        @test_throws "Branch with id 999 has no row" PMC.get_leaf_arc(x, 999)
+        @test_throws "Pass a Winding" PMC.get_leaf_arc(x, 101)
+        @test_throws "winding 2 has no row" PMC.get_leaf_arc(x, 103, PMC.SECONDARY)
+
+        stored = HDF5.h5open(f -> read(f["arc_susceptances"]), path)
+        for arc in eachindex(stored)
+            @test PMC.get_arc_susceptance(x, arc) == stored[arc]
+        end
+        @test_throws "arc 7" PMC.get_arc_susceptance(x, 7)
+        @test_throws "arc 0" PMC.get_arc_susceptance(x, 0)
+    end
+end
+
+@testset "Queries by id: registered contingencies" begin
+    mktempdir() do dir
+        path = joinpath(dir, "q.h5")
+        core = _write_query_file(path)
+        mods = _outage_mods(core)
+        # The same outage as mods[5] with the stored flag false, as the writer of a model
+        # sets it for any outage that is not a fully outaged three-winding transformer.
+        mods[5] = PMC.NetworkModification(
+            "d",
+            collect(mods[5].arc_modifications),
+            PMC.ShuntModification[],
+            false,
+        )
+        n_arc = length(PMC.get_arc_axis(core))
+        arcs = PMC.get_arc_axis(core)
+        HDF5.h5open(path, "r+") do f
+            PMC.write_registered_outages!(f, [21, 22], mods[[4, 5]], n_arc)
+            PMC.write_branch_names!(
+                f,
+                ["Line", "TwoWindingTransformer"],
+                ["x", "y"],
+                [arcs[1][1], arcs[2][1]],
+                [arcs[1][2], arcs[2][2]],
+            )
+        end
+        x = PMC.read_branch_factors(path; linear_solver = "KLU")
+        @test PMC.registered_outage_ids(x) == [21, 22]
+        @test PMC.has_registered_outage(x, 21)
+        @test !PMC.has_registered_outage(x, 23)
+        @test PMC.get_branch_arc(x, "Line", "x") == 1
+        @test PMC.get_branch_arc(x, "TwoWindingTransformer", "y") == 2
+        @test_throws "has no branch Line \"y\"" PMC.get_branch_arc(x, "Line", "y")
+        @test PMC.find_branch_arcs(x, "x") == ["Line" => 1]
+        @test PMC.find_branch_arcs(x, "y") == ["TwoWindingTransformer" => 2]
+        @test isempty(PMC.find_branch_arcs(x, "absent"))
+        @test PMC.arc_ptdf_row(x, 2) ≈ _slack_row(core, 2)
+        @test_throws "Arc 7 is not in 1:6" PMC.arc_ptdf_row(x, 7)
+
+        c = PMC.registered_contingency(x, 21)
+        @test !PMC.is_islanding(c)
+        wf = PMC.compute_woodbury_factors(core, mods[4])
+        for arc in (1, 2, 3)
+            expected = PMC.apply_dist_slack!(
+                PMC.apply_woodbury_correction(core, arc, wf),
+                core,
+                _QUERY_SLACK,
+                wf,
+            )
+            @test PMC.post_contingency_arc_row(x, arc, c) ≈ expected
+        end
+        @test iszero(PMC.post_contingency_arc_row(x, 4, c))
+        @test PMC.is_islanding(PMC.registered_contingency(x, 22))
+        # Outage 22 cuts buses off the network. The Woodbury flag says so; the stored flag of
+        # the modification is set only for a fully outaged three-winding transformer.
+        @test !x.registered[22].modification.is_islanding
+        @test_throws "Distributed slack is not supported for a modification that islands" PMC.post_contingency_arc_row(
+            x,
+            1,
+            PMC.registered_contingency(x, 22),
+        )
+        @test_throws "Outage 23 is not a registered contingency" PMC.registered_contingency(
+            x,
+            23,
+        )
+        other = PMC.read_branch_factors(path; linear_solver = "KLU")
+        @test_throws "belongs to another factor file" PMC.post_contingency_arc_row(
+            other,
+            1,
+            c,
+        )
+    end
+    mktempdir() do dir
+        path = joinpath(dir, "q.h5")
+        _write_query_file(path)
+        x = PMC.read_branch_factors(path; linear_solver = "KLU")
+        @test isempty(x.registered)
+        @test isempty(x.arc_by_name)
+        @test isempty(PMC.registered_outage_ids(x))
+    end
+end

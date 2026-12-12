@@ -327,6 +327,9 @@ Write the group `branch_outages` of the factor file `f`. Row `i` of `types`, `na
 of `mods`, in order. `n_arc` is the number of arcs of the network. The function throws an
 error if an arc row breaks a rule of the group, if an id or a key `(type, name)` repeats, or
 if a row that does not open its arc has a member below 1.
+The `is_islanding` vector stores the flag of each modification. It is set only for a fully
+outaged three-winding transformer that isolates a real terminal bus, not for every outage that
+splits the network; use [`is_islanding`](@ref) on the contingency for that.
 """
 function write_branch_outages!(
     f::FactorFile,
@@ -372,6 +375,9 @@ end
 Write the group `outages` of the factor file `f`. Row `i` of `ids` and `mods` is one
 registered contingency. `n_arc` is the number of arcs of the network. The function throws an
 error if an arc row breaks a rule of the group or if an id repeats.
+The `is_islanding` vector stores the flag of each modification. It is set only for a fully
+outaged three-winding transformer that isolates a real terminal bus, not for every outage that
+splits the network; use [`is_islanding`](@ref) on the contingency for that.
 """
 function write_registered_outages!(
     f::FactorFile,
@@ -446,7 +452,7 @@ function _read_row_arrays(
 end
 
 # The outage readers do not build a `FactorCore`, so they read the arc susceptances.
-function _read_arc_susceptances(f::HDF5.File, budget::ReadBudget)
+function _read_arc_susceptances(f::FactorFile, budget::ReadBudget)
     arc_susceptances = _read(f, "arc_susceptances", Vector{Float64}, budget)
     n_arc = length(_read(f, "arc_from", Vector{Int}, budget))
     length(arc_susceptances) == n_arc || error(
@@ -457,21 +463,24 @@ end
 
 """
     read_branch_outages(path::AbstractString) -> BranchOutageTable
-    read_branch_outages(f::HDF5.File, budget::ReadBudget, arc_susceptances::Vector{Float64}) -> BranchOutageTable
+    read_branch_outages(f::FactorFile) -> BranchOutageTable
+    read_branch_outages(f::FactorFile, budget::ReadBudget, arc_susceptances::Vector{Float64}) -> BranchOutageTable
 
 Read the group `branch_outages` of a factor file. The function does not factorize the
 network. It throws an error if the file has no such group. The `type` of a key is a `String`
-that the function does not interpret. The second method reads from an open file and does
+that the function does not interpret. The method with `budget` reads from an open handle and does
 not read the arcs. `arc_susceptances` holds the susceptance of each arc of the network of the
 file.
 """
 function read_branch_outages(path::AbstractString)
-    return HDF5.h5open(path, "r") do f
-        budget = ReadBudget(path)
-        _check_hard_links(f)
-        _check_format_version(HDF5.attributes(f), budget)
-        return read_branch_outages(f, budget, _read_arc_susceptances(f, budget))
-    end
+    return open_factor_file(read_branch_outages, path)
+end
+
+function read_branch_outages(f::FactorFile)
+    budget = ReadBudget(f)
+    _check_hard_links(f)
+    _check_format_version(HDF5.attributes(f), budget)
+    return read_branch_outages(f, budget, _read_arc_susceptances(f, budget))
 end
 
 # A row that does not open its arc removes one group member, and the reader keys it by that
@@ -487,16 +496,16 @@ function _check_partial_members(opens_arc::Vector{Bool}, member::Vector{Int})
     return
 end
 
-function _check_has_outage_table(f::HDF5.File)
+function _check_has_outage_table(f::FactorFile)
     haskey(f, "branch_outages") || error(
-        "File $(HDF5.filename(f)) has no branch outage table. " *
+        "File $(_location(f)) has no branch outage table. " *
         "The writer of the file did not add it.",
     )
     return
 end
 
 function read_branch_outages(
-    f::HDF5.File,
+    f::FactorFile,
     budget::ReadBudget,
     arc_susceptances::Vector{Float64},
 )
@@ -544,7 +553,7 @@ function read_branch_outages(
 end
 
 function _read_registered_outages!(
-    f::HDF5.File,
+    f::FactorFile,
     cache::Dict{Int, ContingencySpec},
     arc_susceptances::Vector{Float64},
     budget::ReadBudget,
@@ -581,6 +590,7 @@ end
 
 """
     read_registered_outages(path::AbstractString) -> Dict{Int, ContingencySpec}
+    read_registered_outages(f::FactorFile) -> Dict{Int, ContingencySpec}
 
 Read the group `outages` of a factor file: the registered contingencies, each under its id.
 The result is empty if the file has no such group. The function does not factorize the
@@ -588,14 +598,16 @@ network. The modifications have no Ybus deltas and no shunt modifications. They 
 row kernels only.
 """
 function read_registered_outages(path::AbstractString)
-    return HDF5.h5open(path, "r") do f
-        budget = ReadBudget(path)
-        _check_hard_links(f)
-        _check_format_version(HDF5.attributes(f), budget)
-        cache = Dict{Int, ContingencySpec}()
-        if haskey(f, "outages")
-            _read_registered_outages!(f, cache, _read_arc_susceptances(f, budget), budget)
-        end
-        return cache
+    return open_factor_file(read_registered_outages, path)
+end
+
+function read_registered_outages(f::FactorFile)
+    budget = ReadBudget(f)
+    _check_hard_links(f)
+    _check_format_version(HDF5.attributes(f), budget)
+    cache = Dict{Int, ContingencySpec}()
+    if haskey(f, "outages")
+        _read_registered_outages!(f, cache, _read_arc_susceptances(f, budget), budget)
     end
+    return cache
 end

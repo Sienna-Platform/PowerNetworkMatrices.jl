@@ -120,6 +120,32 @@ end
 _dist_slack(mat::VirtualPTDF) = get_dist_slack(mat)
 _dist_slack(::VirtualMODF) = Float64[]
 
+function _write_factor_data!(f::FactorFile, mat::Union{VirtualPTDF, VirtualMODF})
+    _write_factor_core(f, get_core(mat), _dist_slack(mat))
+    _write_registered_outages(f, mat)
+    return
+end
+
+# Callable for `HDF5.h5open`, which accepts a `Function` as its first argument.
+struct _FactorDataWriter{M <: Union{VirtualPTDF, VirtualMODF}, S} <: Function
+    mat::M
+    sys::S
+    outages::Bool
+end
+
+_FactorDataWriter(mat::Union{VirtualPTDF, VirtualMODF}) =
+    _FactorDataWriter(mat, (), true)
+
+function (w::_FactorDataWriter{M, Tuple{}})(f::FactorFile) where {M}
+    _write_factor_data!(f, w.mat)
+    return
+end
+
+function (w::_FactorDataWriter{M, PSY.System})(f::FactorFile) where {M}
+    _write_factor_data!(f, w.mat, w.sys; outages = w.outages)
+    return
+end
+
 """
     to_hdf5(mat::Union{VirtualPTDF, VirtualMODF}, filename; force = false)
 
@@ -137,10 +163,7 @@ function to_hdf5(
     filename::AbstractString;
     force::Bool = false,
 )
-    return _write_factor_file_atomically(filename, force) do f
-        _write_factor_core(f, get_core(mat), _dist_slack(mat))
-        _write_registered_outages(f, mat)
-    end
+    return _write_factor_file_atomically(_FactorDataWriter(mat), filename, force)
 end
 
 _outage_key(branch::PSY.ACTransmission) =
@@ -393,40 +416,108 @@ function to_hdf5(
     force::Bool = false,
     outages::Bool = true,
 )
-    return _write_factor_file_atomically(filename, force) do f
-        _write_factor_core(f, get_core(mat), _dist_slack(mat))
-        _write_branch_reduction!(f, BranchReductionTable(mat, sys))
-        if outages
-            _write_branch_outages(f, mat, sys)
-        end
-        _write_registered_outages(f, mat)
+    return _write_factor_file_atomically(
+        _FactorDataWriter(mat, sys, outages),
+        filename,
+        force,
+    )
+end
+
+function _write_factor_data!(
+    f::FactorFile,
+    mat::Union{VirtualPTDF, VirtualMODF},
+    sys::PSY.System;
+    outages::Bool,
+)
+    _write_factor_core(f, get_core(mat), _dist_slack(mat))
+    _write_branch_reduction!(f, BranchReductionTable(mat, sys))
+    if outages
+        _write_branch_outages(f, mat, sys)
     end
+    _write_registered_outages(f, mat)
+    return
+end
+
+function _check_group_has_no_factor_data(g::HDF5.Group)
+    if haskey(HDF5.attributes(g), "format_version")
+        error(
+            "Group $(HDF5.name(g)) in $(HDF5.filename(g)) already holds factor data. " *
+            "Write the factor data into an empty group.",
+        )
+    end
+    return
+end
+
+"""
+    to_hdf5(mat::Union{VirtualPTDF, VirtualMODF}, g::HDF5.Group) -> HDF5.Group
+    to_hdf5(mat::Union{VirtualPTDF, VirtualMODF}, g::HDF5.Group, sys::PSY.System; outages = true) -> HDF5.Group
+
+Write the factor data of `mat` into the empty group `g` of an open HDF5 file, as the path
+method writes a file. The format version and the other root attributes sit on `g`. The
+function does not write a temporary file, so the caller must remove a group after a failed
+write. The function throws an error if `g` already holds factor data. The function returns `g`.
+"""
+function to_hdf5(mat::Union{VirtualPTDF, VirtualMODF}, g::HDF5.Group)
+    _check_group_has_no_factor_data(g)
+    _FactorDataWriter(mat)(g)
+    return g
+end
+
+function to_hdf5(
+    mat::Union{VirtualPTDF, VirtualMODF},
+    g::HDF5.Group,
+    sys::PSY.System;
+    outages::Bool = true,
+)
+    _check_group_has_no_factor_data(g)
+    _FactorDataWriter(mat, sys, outages)(g)
+    return g
 end
 
 """
     from_hdf5(::Type{BranchOutageTable}, filename) -> BranchOutageTable
+    from_hdf5(::Type{BranchOutageTable}, f::PMC.FactorFile) -> BranchOutageTable
 
 Read the branch outage table from a file that `to_hdf5(mat, filename, sys)` wrote. The
 function throws an error if the file has no such table.
 """
 function from_hdf5(::Type{BranchOutageTable}, filename::AbstractString)
-    table = read_branch_outages(filename)
+    return open_factor_file(_read_outage_table, filename)
+end
+
+function from_hdf5(::Type{BranchOutageTable}, f::FactorFile)
+    table = read_branch_outages(f)
     for (type, _) in keys(get_outage_rows(table))
         _branch_type(type, "branch_outages/type")
     end
     return table
 end
 
+_read_outage_table(f::FactorFile) = from_hdf5(BranchOutageTable, f)
+
+# Callable for `open_factor_file` that passes keywords to a handle reader.
+struct _FromHDF5Reader{T, K <: NamedTuple} <: Function
+    type::Type{T}
+    kwargs::K
+end
+
+(r::_FromHDF5Reader)(f::FactorFile) = from_hdf5(r.type, f; r.kwargs...)
+
 """
     from_hdf5(::Type{BranchArcTable}, filename) -> BranchArcTable
+    from_hdf5(::Type{BranchArcTable}, f::PMC.FactorFile) -> BranchArcTable
 
 Read the `branch_map` group from a file that [`to_hdf5`](@ref) wrote. The function throws an
 error if the format version is not 1, the group is missing, or a column breaks a rule of
 the table.
 """
 function from_hdf5(::Type{BranchArcTable}, filename::AbstractString)
-    return read_branch_map(filename)
+    return open_factor_file(_read_arc_table, filename)
 end
+
+from_hdf5(::Type{BranchArcTable}, f::FactorFile) = read_branch_map(f)
+
+_read_arc_table(f::FactorFile) = from_hdf5(BranchArcTable, f)
 
 function _read_factor_core(f::FactorFile, budget::ReadBudget; linear_solver::String)
     arrays = read_factor_arrays(f, budget)
@@ -456,6 +547,7 @@ end
 
 """
     from_hdf5(::Type{VirtualPTDF}, filename; linear_solver, max_cache_size, persistent_arcs) -> VirtualPTDF
+    from_hdf5(::Type{VirtualPTDF}, f::PMC.FactorFile; linear_solver, max_cache_size, persistent_arcs) -> VirtualPTDF
 
 Read a `VirtualPTDF` from a file that [`to_hdf5`](@ref) wrote. The function does not need a
 `System`. It factorizes the ABA matrix again with `linear_solver` and resolves the stored
@@ -474,26 +566,37 @@ function from_hdf5(
     max_cache_size::Int = MAX_CACHE_SIZE_MiB,
     persistent_arcs::Vector{Tuple{Int, Int}} = Vector{Tuple{Int, Int}}(),
 )
-    return open_factor_file(filename) do f
-        budget = ReadBudget(filename)
-        core = _read_factor_core(f, budget; linear_solver = linear_solver)
-        bus_ax = core.axes[2]
-        weights = read_dist_slack(f, core, budget)
-        dist_slack =
-            Dict{Int, Float64}(
-                bus_ax[i] => w for (i, w) in enumerate(weights) if !iszero(w)
-            )
-        return VirtualPTDF(
-            core;
-            dist_slack = dist_slack,
-            max_cache_size = max_cache_size,
-            persistent_arcs = persistent_arcs,
-        )
-    end
+    reader = _FromHDF5Reader(
+        VirtualPTDF,
+        (; linear_solver, max_cache_size, persistent_arcs),
+    )
+    return open_factor_file(reader, filename)
+end
+
+function from_hdf5(
+    ::Type{VirtualPTDF},
+    f::FactorFile;
+    linear_solver::String = _default_linear_solver(),
+    max_cache_size::Int = MAX_CACHE_SIZE_MiB,
+    persistent_arcs::Vector{Tuple{Int, Int}} = Vector{Tuple{Int, Int}}(),
+)
+    budget = ReadBudget(f)
+    core = _read_factor_core(f, budget; linear_solver = linear_solver)
+    bus_ax = core.axes[2]
+    weights = read_dist_slack(f, core, budget)
+    dist_slack =
+        Dict{Int, Float64}(bus_ax[i] => w for (i, w) in enumerate(weights) if !iszero(w))
+    return VirtualPTDF(
+        core;
+        dist_slack = dist_slack,
+        max_cache_size = max_cache_size,
+        persistent_arcs = persistent_arcs,
+    )
 end
 
 """
     from_hdf5(::Type{VirtualMODF}, filename; linear_solver, max_cache_size, max_base_solve_cache_bytes) -> VirtualMODF
+    from_hdf5(::Type{VirtualMODF}, f::PMC.FactorFile; linear_solver, max_cache_size, max_base_solve_cache_bytes) -> VirtualMODF
 
 Read a `VirtualMODF` from a file that [`to_hdf5`](@ref) wrote. If the file has the group
 `outages`, the restored matrix has those registered contingencies. Their modifications serve
@@ -509,24 +612,37 @@ function from_hdf5(
     max_cache_size::Int = MAX_CACHE_SIZE_MiB,
     max_base_solve_cache_bytes::Int = MAX_BASE_SOLVE_CACHE_BYTES,
 )
-    return open_factor_file(filename) do f
-        budget = ReadBudget(filename)
-        core = _read_factor_core(f, budget; linear_solver = linear_solver)
-        vmodf = VirtualMODF(core; max_cache_size, max_base_solve_cache_bytes)
-        if haskey(f, "outages")
-            _read_registered_outages!(
-                f,
-                get_registered_contingencies(vmodf),
-                core.arc_susceptances,
-                budget,
-            )
-        end
-        return vmodf
+    reader = _FromHDF5Reader(
+        VirtualMODF,
+        (; linear_solver, max_cache_size, max_base_solve_cache_bytes),
+    )
+    return open_factor_file(reader, filename)
+end
+
+function from_hdf5(
+    ::Type{VirtualMODF},
+    f::FactorFile;
+    linear_solver::String = _default_linear_solver(),
+    max_cache_size::Int = MAX_CACHE_SIZE_MiB,
+    max_base_solve_cache_bytes::Int = MAX_BASE_SOLVE_CACHE_BYTES,
+)
+    budget = ReadBudget(f)
+    core = _read_factor_core(f, budget; linear_solver = linear_solver)
+    vmodf = VirtualMODF(core; max_cache_size, max_base_solve_cache_bytes)
+    if haskey(f, "outages")
+        _read_registered_outages!(
+            f,
+            get_registered_contingencies(vmodf),
+            core.arc_susceptances,
+            budget,
+        )
     end
+    return vmodf
 end
 
 """
     from_hdf5(::Type{BranchReductionTable}, filename) -> BranchReductionTable
+    from_hdf5(::Type{BranchReductionTable}, f::PMC.FactorFile) -> BranchReductionTable
 
 Read the `branch_reduction` group that `to_hdf5(mat, filename, sys)` wrote. The function throws an
 error if the file has no such group, because a file written without a `System` cannot name
@@ -534,5 +650,9 @@ its branches. It also throws an error if the format version is not 1 or a column
 rule of the table.
 """
 function from_hdf5(::Type{BranchReductionTable}, filename::AbstractString)
-    return read_branch_reductions(filename)
+    return open_factor_file(_read_reduction_table, filename)
 end
+
+from_hdf5(::Type{BranchReductionTable}, f::FactorFile) = read_branch_reductions(f)
+
+_read_reduction_table(f::FactorFile) = from_hdf5(BranchReductionTable, f)
