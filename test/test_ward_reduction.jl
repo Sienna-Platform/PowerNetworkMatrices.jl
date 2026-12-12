@@ -217,3 +217,26 @@ end
     # Building PTDF tests handling of subnetwork_axes when an entire subnetwork is eliminated during reduction:
     @test isa(PTDF(ybus_with_isolated), PTDF)
 end
+
+@testset "Ward reduction maps external buses to the electrically closest boundary bus" begin
+    sys = PSB.build_system(PSSEParsingTestSystems, "psse_14_network_reduction_test_system")
+    study_buses = [101, 114, 110, 111]
+    ybus_full = Ybus(sys)
+    wr = get_network_reduction_data(
+        Ybus(sys; network_reductions = NetworkReduction[WardReduction(study_buses)]),
+    )
+    bus_axis = PNM.get_bus_axis(ybus_full)
+    lookup = Dict(b => i for (i, b) in enumerate(bus_axis))
+    Z = inv(Matrix(ybus_full.data))
+    boundary_buses = collect(keys(wr.boundary_bus_to_removed_arcs))
+    external_buses = setdiff(bus_axis, study_buses)
+    for b in external_buses
+        distances = [
+            imag(
+                Z[lookup[b], lookup[b]] + Z[lookup[j], lookup[j]] -
+                2 * Z[lookup[b], lookup[j]],
+            ) for j in boundary_buses
+        ]
+        @test wr.reverse_bus_search_map[b] == boundary_buses[argmin(distances)]
+    end
+end
