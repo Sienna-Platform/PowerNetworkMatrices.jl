@@ -700,6 +700,9 @@ end
         @test PMC.get_branch_arc(x, "Line", "x") == 1
         @test PMC.get_branch_arc(x, "TwoWindingTransformer", "y") == 2
         @test_throws "has no branch Line \"y\"" PMC.get_branch_arc(x, "Line", "y")
+        @test PMC.find_branch_arcs(x, "x") == ["Line" => 1]
+        @test PMC.find_branch_arcs(x, "y") == ["TwoWindingTransformer" => 2]
+        @test isempty(PMC.find_branch_arcs(x, "absent"))
         @test PMC.arc_ptdf_row(x, 2) ≈ _slack_row(core, 2)
         @test_throws "Arc 7 is not in 1:6" PMC.arc_ptdf_row(x, 7)
 

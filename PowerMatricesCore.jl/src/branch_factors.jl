@@ -615,6 +615,20 @@ function get_branch_arc(x::BranchFactors, type::AbstractString, name::AbstractSt
 end
 
 """
+    find_branch_arcs(x::BranchFactors, name::AbstractString) -> Vector{Pair{String, Int}}
+
+Return the branch type and the arc of every branch named `name`, sorted by type. The name can
+be that of a merged group of parallel circuits. The result is empty if no branch has the name,
+and has more than one entry if two branch types share it.
+"""
+function find_branch_arcs(x::BranchFactors, name::AbstractString)
+    found = Pair{String, Int}[
+        type => arc for ((type, n), arc) in x.arc_by_name if n == name
+    ]
+    return sort!(found; by = first)
+end
+
+"""
     arc_ptdf_row(x::BranchFactors, arc::Int) -> Vector{Float64}
 
 Return the sensitivity factors of the flow of the arc `arc`, in the order of
