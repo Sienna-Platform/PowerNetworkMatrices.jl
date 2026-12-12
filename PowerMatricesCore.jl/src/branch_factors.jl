@@ -319,9 +319,9 @@ get_leaf_arc(x::BranchFactors, id::Int, w::Winding) = x.row_arcs[_leaf_row(x, id
 """
     get_arc_susceptance(x::BranchFactors, arc::Int) -> Float64
 
-Return the DC susceptance of the arc `arc`, as the file stores it, in system base. The sign
-is that of the arc against its branch frame. Multiply by a phase angle in radians for the
-shift injection of the arc.
+Return the DC susceptance of the arc `arc`, as the file stores it, in system base. It is
+negative for an arc of negative reactance. Multiply by a phase angle in radians for the shift
+injection of the arc.
 """
 function get_arc_susceptance(x::BranchFactors, arc::Int)
     n_arc = length(x.core.arc_susceptances)
@@ -619,7 +619,8 @@ end
 
 Return the branch type and the arc of every branch named `name`, sorted by type. The name can
 be that of a merged group of parallel circuits. The result is empty if no branch has the name,
-and has more than one entry if two branch types share it.
+and has more than one entry if two branch types share it. A merged group of parallel branches
+of two types is listed under each type with the same arc.
 """
 function find_branch_arcs(x::BranchFactors, name::AbstractString)
     found = Pair{String, Int}[
