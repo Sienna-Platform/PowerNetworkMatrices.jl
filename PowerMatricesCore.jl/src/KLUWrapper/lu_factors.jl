@@ -140,14 +140,32 @@ function _write_sorted_values!(
     return nothing
 end
 
-# Sort one raw KLU factor by column via double transpose of index positions
-# `1:nnz`, then copy `vals` into the sorted matrix using the resulting `perm`.
-function _sorted_factor(
+# Return the first index `k` with `rowidx[k] > rowidx[k + 1]` inside a 0-based
+# CSC column, or `0` when every column is already sorted.
+function _first_inversion(
+    colptr::Vector{Ti},
+    rowidx::Vector{Ti},
+)::Int where {Ti <: Union{Int32, Int64}}
+    ncols = length(colptr) - 1
+    for j in 1:ncols
+        first_k = Int(colptr[j]) + 1
+        last_k = Int(colptr[j + 1]) - 1
+        for k in first_k:last_k
+            if rowidx[k] > rowidx[k + 1]
+                return k
+            end
+        end
+    end
+    return 0
+end
+
+# Sort one 0-based raw KLU CSC pattern by column via double transpose of entry
+# positions `1:nnz`. Its `nzval` maps each sorted position to its raw index.
+function _sorted_index_matrix(
     n::Int,
     colptr::Vector{Ti},
     rowidx::Vector{Ti},
-    vals::Vector{Float64},
-)::Tuple{SparseMatrixCSC{Float64, Int}, Vector{Int}} where {Ti <: Union{Int32, Int64}}
+)::SparseMatrixCSC{Int, Int} where {Ti <: Union{Int32, Int64}}
     idx = SparseMatrixCSC(
         n,
         n,
@@ -155,7 +173,26 @@ function _sorted_factor(
         Int.(rowidx) .+ 1,
         collect(1:length(rowidx)),
     )
-    sorted_idx = copy(transpose(copy(transpose(idx))))
+    return copy(transpose(copy(transpose(idx))))
+end
+
+# Return the sorted -> raw entry permutation for one 0-based KLU CSC pattern.
+function _sort_perm(
+    n::Int,
+    colptr::Vector{Ti},
+    rowidx::Vector{Ti},
+)::Vector{Int} where {Ti <: Union{Int32, Int64}}
+    return _sorted_index_matrix(n, colptr, rowidx).nzval
+end
+
+# Sort one raw KLU factor by column and copy `vals` using the resulting `perm`.
+function _sorted_factor(
+    n::Int,
+    colptr::Vector{Ti},
+    rowidx::Vector{Ti},
+    vals::Vector{Float64},
+)::Tuple{SparseMatrixCSC{Float64, Int}, Vector{Int}} where {Ti <: Union{Int32, Int64}}
+    sorted_idx = _sorted_index_matrix(n, colptr, rowidx)
     perm = sorted_idx.nzval
     M = SparseMatrixCSC(
         n,
@@ -166,6 +203,17 @@ function _sorted_factor(
     )
     _write_sorted_values!(M, vals, perm)
     return M, perm
+end
+
+function _validate_extract_input(
+    A::SparseMatrixCSC{Float64, Ti},
+)::Nothing where {Ti <: Union{Int32, Int64}}
+    size(A, 1) == size(A, 2) ||
+        throw(DimensionMismatch("matrix must be square; got $(size(A))"))
+    iszero(size(A, 1)) && throw(
+        ArgumentError("extract_lu_factors: matrix must be non-empty; got (0, 0)."),
+    )
+    return nothing
 end
 
 function _extract_lu_factors_once(
@@ -194,16 +242,16 @@ Downcasts an `Int64` matrix to `Int32` when both its dimension and number of
 stored entries are strictly below `typemax(Int32)`. For repeated extraction from
 one cache, reuse a [`LUFactorExtractor`](@ref) with [`extract_lu_factors!`](@ref).
 
-Throws `DimensionMismatch` for a non-square `A` and
-`LinearAlgebra.SingularException` for a singular `A`.
+Throws `DimensionMismatch` for a non-square `A`, `ArgumentError` for an empty
+`0 × 0` `A`, and `LinearAlgebra.SingularException` for a singular `A`.
 """
 function extract_lu_factors(A::SparseMatrixCSC{Float64, Int32})::SparseLUFactors
+    _validate_extract_input(A)
     return _extract_lu_factors_once(A)
 end
 
 function extract_lu_factors(A::SparseMatrixCSC{Float64, Int64})::SparseLUFactors
-    size(A, 1) == size(A, 2) ||
-        throw(DimensionMismatch("matrix must be square; got $(size(A))"))
+    _validate_extract_input(A)
     if size(A, 1) < typemax(Int32) && SparseArrays.nnz(A) < typemax(Int32)
         return _extract_lu_factors_once(SparseMatrixCSC{Float64, Int32}(A))
     end
@@ -232,6 +280,8 @@ mutable struct LUFactorExtractor{Ti <: Union{Int32, Int64}}
     ux::Vector{Float64}
     permL::Vector{Int}
     permU::Vector{Int}
+    invL::Int
+    invU::Int
     factors::SparseLUFactors
 end
 
@@ -253,6 +303,8 @@ function LUFactorExtractor{Ti}() where {Ti <: Union{Int32, Int64}}
         Vector{Float64}(),
         Int[],
         Int[],
+        0,
+        0,
         SparseLUFactors(
             SparseMatrixCSC(0, 0, [1], Int[], Float64[]),
             SparseMatrixCSC(0, 0, [1], Int[], Float64[]),
@@ -261,6 +313,47 @@ function LUFactorExtractor{Ti}() where {Ti <: Union{Int32, Int64}}
             Float64[],
         ),
     )
+end
+
+@noinline function _throw_buffer_mismatch(
+    name::String,
+    actual::Int,
+    expected::Int,
+)::Union{}
+    throw(
+        DimensionMismatch(
+            "extract_lu_factors!: $name has length $actual; expected $expected.",
+        ),
+    )
+end
+
+@inline function _check_buffer_len(
+    name::String,
+    actual::Int,
+    expected::Int,
+)::Nothing
+    actual == expected || _throw_buffer_mismatch(name, actual, expected)
+    return nothing
+end
+
+function _check_warm_buffers(
+    ex::LUFactorExtractor,
+    n::Int,
+    lnz::Int,
+    unz::Int,
+)::Nothing
+    _check_buffer_len("ex.lp", length(ex.lp), n + 1)
+    _check_buffer_len("ex.up", length(ex.up), n + 1)
+    _check_buffer_len("ex.li", length(ex.li), lnz)
+    _check_buffer_len("ex.lx", length(ex.lx), lnz)
+    _check_buffer_len("ex.permL", length(ex.permL), lnz)
+    _check_buffer_len("ex.factors.L.nzval", length(nonzeros(ex.factors.L)), lnz)
+    _check_buffer_len("ex.ui", length(ex.ui), unz)
+    _check_buffer_len("ex.ux", length(ex.ux), unz)
+    _check_buffer_len("ex.permU", length(ex.permU), unz)
+    _check_buffer_len("ex.factors.U.nzval", length(nonzeros(ex.factors.U)), unz)
+    _check_buffer_len("ex.factors.Rs", length(ex.factors.Rs), n)
+    return nothing
 end
 
 """
@@ -277,7 +370,9 @@ buffers and replaces `ex.factors`. Not thread-safe.
 
 Requires `btf = false` on `cache` (a single diagonal block). Throws
 `ArgumentError` if `cache` has no numeric factorization or uses multiple BTF
-blocks, and `ErrorException` if the current factorization is a lean LU.
+blocks, `DimensionMismatch` if warm extractor buffers do not match the
+factorization sizes, and `ErrorException` if the current factorization is a
+lean LU.
 """
 function extract_lu_factors!(
     ex::LUFactorExtractor{Ti},
@@ -291,8 +386,24 @@ function extract_lu_factors!(
             ),
         )
         common = _common(cache)
+        n = size(cache, 1)
+        shead, nhead = GC.@preserve cache (
+            unsafe_load(Ptr{KluSymbolicHead{Ti}}(cache.symbolic)),
+            unsafe_load(Ptr{KluNumericHead{Ti}}(cache.numeric)),
+        )
+        (shead.n == n && nhead.n == n) || error(
+            "LU factor extract: klu_symbolic/klu_numeric layout mismatch with klu.h.",
+        )
+        (isone(shead.nblocks) && iszero(shead.nzoff)) || throw(
+            ArgumentError(
+                "extract_lu_factors!: the factorization has $(shead.nblocks) blocks; build the cache with btf = false.",
+            ),
+        )
+        lnz = Int(nhead.lnz)
+        unz = Int(nhead.unz)
         if ex.cache_ref.value === cache && ex.epoch == factor_epoch(cache)
-            _klu_extract!(
+            _check_warm_buffers(ex, n, lnz, unz)
+            GC.@preserve cache _klu_extract!(
                 common,
                 cache.numeric,
                 cache.symbolic,
@@ -306,31 +417,29 @@ function extract_lu_factors!(
                 Ptr{Ti}(C_NULL),
                 ex.factors.Rs,
             )
+            # An in-place klu_sort/klu_l_sort flips every stored inversion witness.
+            if !iszero(ex.invL) && !(ex.li[ex.invL] > ex.li[ex.invL + 1])
+                ex.permL = _sort_perm(n, ex.lp, ex.li)
+                ex.invL = _first_inversion(ex.lp, ex.li)
+            end
+            if !iszero(ex.invU) && !(ex.ui[ex.invU] > ex.ui[ex.invU + 1])
+                ex.permU = _sort_perm(n, ex.up, ex.ui)
+                ex.invU = _first_inversion(ex.up, ex.ui)
+            end
             _write_sorted_values!(ex.factors.L, ex.lx, ex.permL)
             _write_sorted_values!(ex.factors.U, ex.ux, ex.permU)
             return ex.factors
         end
-        n = size(cache, 1)
-        shead = unsafe_load(Ptr{KluSymbolicHead{Ti}}(cache.symbolic))
-        nhead = unsafe_load(Ptr{KluNumericHead{Ti}}(cache.numeric))
-        (shead.n == n && nhead.n == n) || error(
-            "LU factor extract: klu_symbolic/klu_numeric layout mismatch with klu.h.",
-        )
-        (isone(shead.nblocks) && iszero(shead.nzoff)) || throw(
-            ArgumentError(
-                "extract_lu_factors!: the factorization has $(shead.nblocks) blocks; build the cache with btf = false.",
-            ),
-        )
         lp = Vector{Ti}(undef, n + 1)
-        li = Vector{Ti}(undef, nhead.lnz)
-        lx = Vector{Float64}(undef, nhead.lnz)
+        li = Vector{Ti}(undef, lnz)
+        lx = Vector{Float64}(undef, lnz)
         up = Vector{Ti}(undef, n + 1)
-        ui = Vector{Ti}(undef, nhead.unz)
-        ux = Vector{Float64}(undef, nhead.unz)
+        ui = Vector{Ti}(undef, unz)
+        ux = Vector{Float64}(undef, unz)
         p = Vector{Ti}(undef, n)
         q = Vector{Ti}(undef, n)
         rs = Vector{Float64}(undef, n)
-        _klu_extract!(
+        GC.@preserve cache _klu_extract!(
             common,
             cache.numeric,
             cache.symbolic,
@@ -355,6 +464,8 @@ function extract_lu_factors!(
         ex.ux = ux
         ex.permL = permL
         ex.permU = permU
+        ex.invL = _first_inversion(lp, li)
+        ex.invU = _first_inversion(up, ui)
         ex.factors = factors
         ex.cache_ref = WeakRef(cache)
         ex.epoch = factor_epoch(cache)

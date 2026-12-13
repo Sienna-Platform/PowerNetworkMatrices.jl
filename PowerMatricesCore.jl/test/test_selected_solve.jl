@@ -71,6 +71,27 @@ function _ss_full_sparse_3x3(M::Matrix{Float64}, ::Type{Ti}) where {Ti <: Intege
     return SparseArrays.sparse(I3, J3, vec(M), 3, 3)
 end
 
+function _ss_small_solve()
+    A = SparseArrays.sparse([4.0 1.0; 1.0 3.0])
+    B = SparseArrays.sparse([1.0; 2.0;;])
+    f = PMC.KLUWrapper.extract_lu_factors(A)
+    s = PMC.KLUWrapper.SelectedRowsSolve(f, [1, 2])
+    ws = PMC.KLUWrapper.SelectedRowsWorkspace(s)
+    X = zeros(Float64, 2, 1)
+    return (; f, s, ws, B, X)
+end
+
+function _ss_assert_alias_rejected(X_alias, sm, rs_orig, l_orig, u_orig)
+    @test_throws ArgumentError PMC.KLUWrapper.selected_tsolve!(
+        X_alias, sm.s, sm.B, sm.ws,
+    )
+    @test all(iszero, sm.ws.w) && all(iszero, sm.ws.v)
+    @test sm.f.Rs == rs_orig
+    @test SparseArrays.nonzeros(sm.f.L) == l_orig
+    @test SparseArrays.nonzeros(sm.f.U) == u_orig
+    return nothing
+end
+
 @testset "SelectedRowsSolve: docstring metadata" begin
     md = Base.Docs.meta(PMC.KLUWrapper)[Base.Docs.Binding(
         PMC.KLUWrapper, :SelectedRowsSolve,
@@ -114,6 +135,11 @@ end
     @test_throws ArgumentError PMC.KLUWrapper.SelectedRowsSolve(fx.f, [3, 3])
     @test_throws ArgumentError PMC.KLUWrapper.SelectedRowsSolve(fx.f, Bool[true])
     @test_throws ArgumentError PMC.KLUWrapper.SelectedRowsSolve(fx.f, Integer[true])
+    @test_throws ArgumentError PMC.KLUWrapper.SelectedRowsSolve(
+        fx.f,
+        UInt128[typemax(UInt128)],
+    )
+    @test_throws ArgumentError PMC.KLUWrapper.SelectedRowsSolve(fx.f, Int128[-1])
     s32 = PMC.KLUWrapper.SelectedRowsSolve(fx.f, Int32[1, 5])
     @test s32.rows == [1, 5]
 end
@@ -242,6 +268,18 @@ end
     @test PMC.KLUWrapper.selected_tsolve!(X_zero, s, B_zero, ws) === X_zero
     @test all(iszero, X_zero)
     @test all(iszero, ws.w) && all(iszero, ws.v)
+
+    A2 = SparseArrays.sparse([1.0 0.0; 0.0 1.0])
+    B2 = SparseArrays.sparse([1.0 3.0; 2.0 4.0])
+    s2 = PMC.KLUWrapper.SelectedRowsSolve(PMC.KLUWrapper.extract_lu_factors(A2), [1, 2])
+    ws2 = PMC.KLUWrapper.SelectedRowsWorkspace(s2)
+    @test_throws MethodError PMC.KLUWrapper.selected_tsolve!(
+        LinearAlgebra.Diagonal([0.0, 0.0]), s2, B2, ws2,
+    )
+    @test_throws MethodError PMC.KLUWrapper.selected_tsolve!(transpose(B2), s2, B2, ws2)
+    X_alias = reshape(SparseArrays.nonzeros(B2), 2, 2)
+    @test_throws ArgumentError PMC.KLUWrapper.selected_tsolve!(X_alias, s2, B2, ws2)
+    @test all(iszero, ws2.w) && all(iszero, ws2.v)
 end
 
 @testset "selected_tsolve!: workspace reuse across patterns and stamp wraparound" begin
@@ -339,6 +377,26 @@ end
     @test_throws ArgumentError PMC.KLUWrapper.SelectedRowsSolve(
         build(L3, U_zero_diag, p3, q3, Rs3), [1, 2],
     )
+    for bad_val in (NaN, Inf, -Inf)
+        U_bad_diag = SparseArrays.SparseMatrixCSC(
+            3, 3, [1, 2, 3, 5], [1, 2, 1, 3], [2.0, bad_val, 0.5, 4.0],
+        )
+        @test_throws ArgumentError PMC.KLUWrapper.SelectedRowsSolve(
+            build(L3, U_bad_diag, p3, q3, Rs3), [1, 2],
+        )
+        U_bad_offdiag = SparseArrays.SparseMatrixCSC(
+            3, 3, [1, 2, 3, 5], [1, 2, 1, 3], [2.0, 3.0, bad_val, 4.0],
+        )
+        @test_throws ArgumentError PMC.KLUWrapper.SelectedRowsSolve(
+            build(L3, U_bad_offdiag, p3, q3, Rs3), [1, 2],
+        )
+        L_bad_offdiag = SparseArrays.SparseMatrixCSC(
+            3, 3, [1, 2, 4, 5], [1, 2, 3, 3], [1.0, 1.0, bad_val, 1.0],
+        )
+        @test_throws ArgumentError PMC.KLUWrapper.SelectedRowsSolve(
+            build(L_bad_offdiag, U3, p3, q3, Rs3), [1, 2],
+        )
+    end
     @test_throws ArgumentError PMC.KLUWrapper.SelectedRowsSolve(
         build(L3, U3, p3, q3, [1.0, 0.0, 1.0]), [1, 2],
     )
@@ -415,6 +473,74 @@ end
     X = zeros(Float64, length(fx.rows), size(fx.B, 2))
     ws.v = zeros(3)
     @test_throws DimensionMismatch PMC.KLUWrapper.selected_tsolve!(X, s, fx.B, ws)
+end
+
+@testset "selected_tsolve!: mutated factor buffers throw DimensionMismatch" begin
+    sm = _ss_small_solve()
+    sizehint!(empty!(sm.f.Rs), 0)
+    @test_throws DimensionMismatch PMC.KLUWrapper.selected_tsolve!(
+        sm.X, sm.s, sm.B, sm.ws,
+    )
+
+    sm = _ss_small_solve()
+    pop!(SparseArrays.nonzeros(sm.f.L))
+    @test_throws DimensionMismatch PMC.KLUWrapper.selected_tsolve!(
+        sm.X, sm.s, sm.B, sm.ws,
+    )
+
+    sm = _ss_small_solve()
+    pop!(SparseArrays.nonzeros(sm.f.U))
+    @test_throws DimensionMismatch PMC.KLUWrapper.selected_tsolve!(
+        sm.X, sm.s, sm.B, sm.ws,
+    )
+
+    sm = _ss_small_solve()
+    pop!(SparseArrays.rowvals(sm.f.L))
+    @test_throws DimensionMismatch PMC.KLUWrapper.selected_tsolve!(
+        sm.X, sm.s, sm.B, sm.ws,
+    )
+
+    sm = _ss_small_solve()
+    pop!(SparseArrays.rowvals(sm.f.U))
+    @test_throws DimensionMismatch PMC.KLUWrapper.selected_tsolve!(
+        sm.X, sm.s, sm.B, sm.ws,
+    )
+
+    sm = _ss_small_solve()
+    pop!(SparseArrays.getcolptr(sm.f.L))
+    @test_throws DimensionMismatch PMC.KLUWrapper.selected_tsolve!(
+        sm.X, sm.s, sm.B, sm.ws,
+    )
+
+    sm = _ss_small_solve()
+    pop!(SparseArrays.getcolptr(sm.f.U))
+    @test_throws DimensionMismatch PMC.KLUWrapper.selected_tsolve!(
+        sm.X, sm.s, sm.B, sm.ws,
+    )
+end
+
+@testset "selected_tsolve!: aliasing ws or s.f throws ArgumentError" begin
+    sm = _ss_small_solve()
+    rs_orig = copy(sm.f.Rs)
+    l_orig = copy(SparseArrays.nonzeros(sm.f.L))
+    u_orig = copy(SparseArrays.nonzeros(sm.f.U))
+    _ss_assert_alias_rejected(reshape(sm.ws.w, 2, 1), sm, rs_orig, l_orig, u_orig)
+    _ss_assert_alias_rejected(reshape(sm.ws.v, 2, 1), sm, rs_orig, l_orig, u_orig)
+    _ss_assert_alias_rejected(reshape(sm.f.Rs, 2, 1), sm, rs_orig, l_orig, u_orig)
+    _ss_assert_alias_rejected(
+        view(reshape(SparseArrays.nonzeros(sm.f.L), :, 1), 1:2, 1:1),
+        sm,
+        rs_orig,
+        l_orig,
+        u_orig,
+    )
+    _ss_assert_alias_rejected(
+        view(reshape(SparseArrays.nonzeros(sm.f.U), :, 1), 1:2, 1:1),
+        sm,
+        rs_orig,
+        l_orig,
+        u_orig,
+    )
 end
 
 @testset "selected_tsolve!: unsorted rows, one row, n = 1" begin

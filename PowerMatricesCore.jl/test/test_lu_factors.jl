@@ -53,6 +53,35 @@ function _lu_measure_extract_alloc(ex, c)
     return @allocated PMC.KLUWrapper.extract_lu_factors!(ex, c)
 end
 
+function _lu_sort_cache!(c::PMC.KLUWrapper.KLULinSolveCache{Float64, Int32})
+    return GC.@preserve c PMC.KLUWrapper.klu_sort(
+        reinterpret(PMC.KLUWrapper.SymbolicPtr32, c.symbolic),
+        reinterpret(PMC.KLUWrapper.NumericPtr32, c.numeric),
+        PMC.KLUWrapper._common(c),
+    )
+end
+
+function _lu_sort_cache!(c::PMC.KLUWrapper.KLULinSolveCache{Float64, Int64})
+    return GC.@preserve c PMC.KLUWrapper.klu_l_sort(
+        reinterpret(PMC.KLUWrapper.SymbolicPtr, c.symbolic),
+        reinterpret(PMC.KLUWrapper.NumericPtr, c.numeric),
+        PMC.KLUWrapper._common(c),
+    )
+end
+
+function _lu_check_shortened_buffer(
+    A::SparseArrays.SparseMatrixCSC{Float64, Ti},
+    mutate!,
+) where {Ti}
+    c = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
+    PMC.KLUWrapper.full_factor!(c, A)
+    ex = PMC.KLUWrapper.LUFactorExtractor{Ti}()
+    f = PMC.KLUWrapper.extract_lu_factors!(ex, c)
+    mutate!(ex, f)
+    @test_throws DimensionMismatch PMC.KLUWrapper.extract_lu_factors!(ex, c)
+    return nothing
+end
+
 @testset "extract_lu_factors: identity, triangularity, sorted rows" begin
     n = 200
     A = _lu_test_matrix(n, Int64, 7)
@@ -106,6 +135,14 @@ end
     @test_throws DimensionMismatch PMC.KLUWrapper.extract_lu_factors(R64)
     R32 = SparseArrays.SparseMatrixCSC{Float64, Int32}(R64)
     @test_throws DimensionMismatch PMC.KLUWrapper.extract_lu_factors(R32)
+    E64 = SparseArrays.spzeros(Float64, 0, 3)
+    @test_throws DimensionMismatch PMC.KLUWrapper.extract_lu_factors(E64)
+    E32 = SparseArrays.SparseMatrixCSC{Float64, Int32}(E64)
+    @test_throws DimensionMismatch PMC.KLUWrapper.extract_lu_factors(E32)
+    Z64 = SparseArrays.spzeros(Float64, 0, 0)
+    @test_throws ArgumentError PMC.KLUWrapper.extract_lu_factors(Z64)
+    Z32 = SparseArrays.SparseMatrixCSC{Float64, Int32}(Z64)
+    @test_throws ArgumentError PMC.KLUWrapper.extract_lu_factors(Z32)
 end
 
 @testset "klu_l_extract: one-block Int64 factorization" begin
@@ -308,6 +345,14 @@ end
         @test PMC.KLUWrapper.lean_active(c_lean)
         @test_throws ErrorException PMC.KLUWrapper.extract_lu_factors!(ex_drop, c_lean)
 
+        # A shortened caller-visible Rs vector fails before calling klu_extract.
+        c_rs = PMC.KLUWrapper.KLULinSolveCache(A3_ok; btf = false)
+        PMC.KLUWrapper.full_factor!(c_rs, A3_ok)
+        ex_rs = PMC.KLUWrapper.LUFactorExtractor{Ti}()
+        f_rs = PMC.KLUWrapper.extract_lu_factors!(ex_rs, c_rs)
+        pop!(f_rs.Rs)
+        @test_throws DimensionMismatch PMC.KLUWrapper.extract_lu_factors!(ex_rs, c_rs)
+
         c1 = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
         PMC.KLUWrapper.full_factor!(c1, A)
         A_c2 = _lu_test_matrix(200, Ti, 9)
@@ -318,5 +363,79 @@ end
         _lu_extract_then_drop!(ex, A)
         GC.gc()
         @test isnothing(ex.cache_ref.value)
+    end
+
+    @testset "warm buffer length checks" begin
+        A = _lu_pivoting_scaled_matrix(Ti)
+        for mutate! in (
+            (ex, _) -> pop!(ex.lp),
+            (ex, _) -> pop!(ex.up),
+            (ex, _) -> pop!(ex.li),
+            (ex, _) -> pop!(ex.lx),
+            (ex, _) -> pop!(ex.ui),
+            (ex, _) -> pop!(ex.ux),
+            (ex, _) -> pop!(ex.permL),
+            (ex, _) -> pop!(ex.permU),
+            (_, f) -> pop!(SparseArrays.nonzeros(f.L)),
+            (_, f) -> pop!(SparseArrays.nonzeros(f.U)),
+            (_, f) -> pop!(f.Rs),
+        )
+            _lu_check_shortened_buffer(A, mutate!)
+        end
+
+        # Shortening f.L.nzval throws before klu_extract runs, leaving f.Rs unchanged.
+        c = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
+        PMC.KLUWrapper.full_factor!(c, A)
+        ex = PMC.KLUWrapper.LUFactorExtractor{Ti}()
+        f = PMC.KLUWrapper.extract_lu_factors!(ex, c)
+        rs_before = copy(f.Rs)
+        epoch0 = PMC.KLUWrapper.factor_epoch(c)
+        A10 = 10.0 * A
+        @test PMC.KLUWrapper.checked_refactor!(c, A10)
+        @test PMC.KLUWrapper.factor_epoch(c) == epoch0
+        pop!(SparseArrays.nonzeros(f.L))
+        @test_throws DimensionMismatch PMC.KLUWrapper.extract_lu_factors!(ex, c)
+        @test f.Rs == rs_before
+
+        # Confirm refactoring onto 10.0 * A actually changes Rs on an intact extractor.
+        ex_ok = PMC.KLUWrapper.LUFactorExtractor{Ti}()
+        f_ok = PMC.KLUWrapper.extract_lu_factors!(ex_ok, c)
+        @test f_ok.Rs != rs_before
+        @test _lu_err(f_ok, A10) < 1e-12
+    end
+
+    @testset "refresh after in-place klu_sort" begin
+        n = 200
+        A = _lu_test_matrix(n, Ti, 7)
+        c = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
+        PMC.KLUWrapper.full_factor!(c, A)
+        ex = PMC.KLUWrapper.LUFactorExtractor{Ti}()
+        f = PMC.KLUWrapper.extract_lu_factors!(ex, c)
+        @test f.p != collect(1:n)
+        @test f.q != collect(1:n)
+        @test !iszero(ex.invL)
+        @test !iszero(ex.invU)
+        @test ex.permL != collect(1:length(ex.permL))
+        @test ex.permU != collect(1:length(ex.permU))
+        @test isone(_lu_sort_cache!(c))
+        f2 = Test.@inferred PMC.KLUWrapper.extract_lu_factors!(ex, c)
+        @test f2 === f
+        @test iszero(ex.invL)
+        @test iszero(ex.invU)
+        @test ex.permL == collect(1:length(ex.permL))
+        @test ex.permU == collect(1:length(ex.permU))
+        @test _lu_err(f2, A) < 1e-12
+        _lu_check_structure(f2, n)
+        @test iszero(_lu_measure_extract_alloc(ex, c))
+
+        # Subsequent accepted refactor keeps the sorted order and 0 B warm path.
+        A2 = copy(A)
+        SparseArrays.nonzeros(A2) .*=
+            1 .+ 1e-3 .* randn(Random.MersenneTwister(19), SparseArrays.nnz(A2))
+        @test PMC.KLUWrapper.checked_refactor!(c, A2)
+        f3 = Test.@inferred PMC.KLUWrapper.extract_lu_factors!(ex, c)
+        @test f3 === f
+        @test _lu_err(f3, A2) < 1e-12
+        @test iszero(_lu_measure_extract_alloc(ex, c))
     end
 end

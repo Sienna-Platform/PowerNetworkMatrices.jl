@@ -1,16 +1,22 @@
-_row_index(::Bool) = throw(
-    ArgumentError("SelectedRowsSolve: rows must be integer indices, not Bool."),
-)
-_row_index(r::Integer)::Int = Int(r)
-
-_to_row_indices(::AbstractVector{Bool}) = throw(
+_row_index(::Bool, ::Int) = throw(
     ArgumentError("SelectedRowsSolve: rows must be integer indices, not Bool."),
 )
 
-function _to_row_indices(rows::AbstractVector{<:Integer})::Vector{Int}
+function _row_index(r::Integer, n::Int)::Int
+    (1 <= r && r <= n) || throw(
+        ArgumentError("SelectedRowsSolve: row $r is outside 1:$n."),
+    )
+    return Int(r)
+end
+
+_to_row_indices(::AbstractVector{Bool}, ::Int) = throw(
+    ArgumentError("SelectedRowsSolve: rows must be integer indices, not Bool."),
+)
+
+function _to_row_indices(rows::AbstractVector{<:Integer}, n::Int)::Vector{Int}
     out = Vector{Int}(undef, length(rows))
     for (i, r) in enumerate(rows)
-        out[i] = _row_index(r)
+        out[i] = _row_index(r, n)
     end
     return out
 end
@@ -63,9 +69,9 @@ function _validate_factors(f::SparseLUFactors)::Tuple{Int, Vector{Int}, Vector{I
                 ),
             )
         end
-        !iszero(Uvals[last(ru)]) || throw(
+        (isfinite(Uvals[last(ru)]) && !iszero(Uvals[last(ru)])) || throw(
             ArgumentError(
-                "SelectedRowsSolve: U[$k, $k] must be nonzero.",
+                "SelectedRowsSolve: U[$k, $k] must be finite and nonzero; got $(Uvals[last(ru)]).",
             ),
         )
         prev_u = 0
@@ -74,6 +80,11 @@ function _validate_factors(f::SparseLUFactors)::Tuple{Int, Vector{Int}, Vector{I
             (prev_u < r && r < k) || throw(
                 ArgumentError(
                     "SelectedRowsSolve: U column $k must have strictly increasing rows in 1:$(k - 1).",
+                ),
+            )
+            isfinite(Uvals[idx]) || throw(
+                ArgumentError(
+                    "SelectedRowsSolve: U[$r, $k] must be finite; got $(Uvals[idx]).",
                 ),
             )
             prev_u = r
@@ -97,6 +108,11 @@ function _validate_factors(f::SparseLUFactors)::Tuple{Int, Vector{Int}, Vector{I
             (prev_l < r && r <= n) || throw(
                 ArgumentError(
                     "SelectedRowsSolve: L column $k must have strictly increasing rows in $(k + 1):$n.",
+                ),
+            )
+            isfinite(Lvals[idx]) || throw(
+                ArgumentError(
+                    "SelectedRowsSolve: L[$r, $k] must be finite; got $(Lvals[idx]).",
                 ),
             )
             prev_l = r
@@ -159,8 +175,9 @@ Errors:
 - `ArgumentError` when `rows` contains `Bool` values, an index outside `1:n`,
   or duplicate indices; when `f.p` or `f.q` is not a permutation of `1:n`;
   when `f.Rs` has non-positive or non-finite entries; when `f.L` is not unit
-  lower triangular with sorted row indices; or when `f.U` is not upper
-  triangular with nonzero diagonal entries and sorted row indices.
+  lower triangular with finite entries and sorted row indices; or when `f.U` is
+  not upper triangular with finite entries, nonzero diagonal entries, and sorted
+  row indices.
 """
 struct SelectedRowsSolve
     f::SparseLUFactors
@@ -173,12 +190,9 @@ struct SelectedRowsSolve
 
     function SelectedRowsSolve(f::SparseLUFactors, rows::AbstractVector{<:Integer})
         n, pinv, qinv = _validate_factors(f)
-        rows_vec = _to_row_indices(rows)
+        rows_vec = _to_row_indices(rows, n)
         seen_row = falses(n)
         for r in rows_vec
-            (1 <= r && r <= n) || throw(
-                ArgumentError("SelectedRowsSolve: row $r is outside 1:$n."),
-            )
             seen_row[r] && throw(ArgumentError("SelectedRowsSolve: row $r appears twice."))
             seen_row[r] = true
         end
@@ -315,22 +329,25 @@ end
 Solve `Aᵀ X[:, j] = B[:, j]` for every column `j` of the sparse right-hand side
 `B`, where `A` is the `n × n` matrix factored by `s`. Writes
 `X[i, j] = (A⁻ᵀ B)[s.rows[i], j]` for `i in eachindex(s.rows)` and returns `X`.
-Work per column of `B` scales with the structural reach of that column through
-`transpose(U)`. The solver reads factor values from `s.f` at call time, so an in-place
-value refresh of `s.f` needs no rebuild. Not thread-safe.
+The `Uᵀ` phase scales with the structural reach of column `j` of `B` through
+`transpose(U)`. For each nonempty column of `B`, the `Lᵀ` phase visits every
+node in `s.norder` and scans its `L` dependencies, so a full row selection scans
+all of `L`. The solver reads factor values from `s.f` at call time, so an
+in-place value refresh of `s.f` needs no rebuild. Not thread-safe.
 
 Errors: `DimensionMismatch` when `size(X)` is not `(length(s.rows), size(B, 2))`,
-when `size(B, 1)` differs from `n`, or when any vector of `ws` does not have
-length `n`.
+when `size(B, 1)` differs from `n`, when any vector of `ws` does not have
+length `n`, or when a mutated `s.f` no longer matches the `n × n` factor buffer
+lengths; `ArgumentError` when `X` aliases `B`, `ws`, or `s.f`.
 """
 function selected_tsolve!(
-    X::AbstractMatrix{Float64},
+    X::StridedMatrix{Float64},
     s::SelectedRowsSolve,
     B::SparseMatrixCSC{Float64, <:Integer},
     ws::SelectedRowsWorkspace,
 )
     f = s.f
-    n = size(f.L, 1)
+    n = length(s.qinv)
     size(X) == (length(s.rows), size(B, 2)) || throw(
         DimensionMismatch(
             "X has size $(size(X)); expected $((length(s.rows), size(B, 2))).",
@@ -351,7 +368,32 @@ function selected_tsolve!(
             "the workspace vectors must all have length $n; the factorization is $n-by-$n.",
         ),
     )
+    (
+        size(f.L) == (n, n) &&
+        size(f.U) == (n, n) &&
+        length(f.Rs) == n &&
+        length(getcolptr(f.L)) == n + 1 &&
+        length(getcolptr(f.U)) == n + 1 &&
+        length(rowvals(f.L)) >= SparseArrays.nnz(f.L) &&
+        length(nonzeros(f.L)) >= SparseArrays.nnz(f.L) &&
+        length(rowvals(f.U)) >= SparseArrays.nnz(f.U) &&
+        length(nonzeros(f.U)) >= SparseArrays.nnz(f.U)
+    ) || throw(
+        DimensionMismatch(
+            "selected_tsolve!: factor buffers in s.f do not match the $n-by-$n factorization.",
+        ),
+    )
     Base.require_one_based_indexing(X)
+    (
+        Base.mightalias(X, nonzeros(B)) ||
+        Base.mightalias(X, ws.w) ||
+        Base.mightalias(X, ws.v) ||
+        Base.mightalias(X, f.Rs) ||
+        Base.mightalias(X, nonzeros(f.L)) ||
+        Base.mightalias(X, nonzeros(f.U))
+    ) && throw(
+        ArgumentError("selected_tsolve!: X must not alias B, ws, or s.f."),
+    )
     sel = s.sel
     isempty(sel) && return X
     Urow = rowvals(f.U)

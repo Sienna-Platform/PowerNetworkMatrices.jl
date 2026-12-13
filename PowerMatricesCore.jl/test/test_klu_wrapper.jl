@@ -532,9 +532,9 @@ end
     cache = PMC.KLUWrapper.KLULinSolveCache(A1)
     @test iszero(PMC.KLUWrapper.factor_epoch(cache))
     PMC.KLUWrapper.full_factor!(cache, A1)
-    @test PMC.KLUWrapper.factor_epoch(cache) == 1
+    @test isone(PMC.KLUWrapper.factor_epoch(cache))
     PMC.KLUWrapper.numeric_refactor!(cache, A1)
-    @test PMC.KLUWrapper.factor_epoch(cache) == 1
+    @test isone(PMC.KLUWrapper.factor_epoch(cache))
     PMC.KLUWrapper.pivoted_factor!(cache, A1)
     @test PMC.KLUWrapper.factor_epoch(cache) == 2
     PMC.KLUWrapper.drop_numeric!(cache)
@@ -560,9 +560,9 @@ end
         b3 = A3 * x
         cache = PMC.KLUWrapper.KLULinSolveCache(A1)
         PMC.KLUWrapper.full_factor!(cache, A1)
-        @test PMC.KLUWrapper.factor_epoch(cache) == 1
+        @test isone(PMC.KLUWrapper.factor_epoch(cache))
         @test PMC.KLUWrapper.checked_refactor!(cache, A1 * 1.01)
-        @test PMC.KLUWrapper.factor_epoch(cache) == 1
+        @test isone(PMC.KLUWrapper.factor_epoch(cache))
         @test !PMC.KLUWrapper.checked_refactor!(cache, A3)
         @test PMC.KLUWrapper.factor_epoch(cache) == 2
         y = copy(b3)
@@ -611,7 +611,7 @@ end
         c = PMC.KLUWrapper.KLULinSolveCache(A1)
         PMC.KLUWrapper.symbolic_factor!(c, A1)
         @test !PMC.KLUWrapper.checked_refactor!(c, A1)
-        @test PMC.KLUWrapper.factor_epoch(c) == 1
+        @test isone(PMC.KLUWrapper.factor_epoch(c))
         b = A1 * x
         y = copy(b)
         PMC.solve!(c, y)
@@ -668,14 +668,45 @@ end
 end
 
 @testset "checked_refactor!: failed baseline drops numeric ($Ti)" for Ti in (Int32, Int64)
-    A = SparseArrays.SparseMatrixCSC{Float64, Ti}(SparseArrays.sparse(fill(1.0, 1, 1)))
-    AN = SparseArrays.SparseMatrixCSC{Float64, Ti}(SparseArrays.sparse(fill(NaN, 1, 1)))
-    c = PMC.KLUWrapper.KLULinSolveCache(A)
-    PMC.KLUWrapper.symbolic_factor!(c, A)
-    @test_throws ErrorException PMC.KLUWrapper.checked_refactor!(c, AN)
+    A_good = SparseArrays.SparseMatrixCSC{Float64, Ti}(
+        SparseArrays.spdiagm(0 => [2.0, 3.0]),
+    )
+    A_ill = SparseArrays.SparseMatrixCSC{Float64, Ti}(
+        SparseArrays.spdiagm(0 => [1e-200, 1e200]),
+    )
+    b_good = [4.0, 9.0]
+
+    # Symbolic-only cache: failed baseline drops numeric and leaves nzval empty.
+    c_sym = PMC.KLUWrapper.KLULinSolveCache(A_good)
+    c_sym.common[].scale = Cint(0)
+    PMC.KLUWrapper.symbolic_factor!(c_sym, A_good)
+    @test_throws ErrorException PMC.KLUWrapper.checked_refactor!(c_sym, A_ill)
+    @test !PMC.KLUWrapper.is_factored(c_sym)
+    @test !c_sym.numeric_fresh
+    @test isempty(c_sym.nzval)
+    @test !PMC.KLUWrapper.checked_refactor!(c_sym, A_good)
+    @test PMC.KLUWrapper.is_factored(c_sym)
+    @test c_sym.numeric_fresh
+    y_sym = copy(b_good)
+    PMC.solve!(c_sym, y_sym)
+    @test isapprox(y_sym, [2.0, 3.0]; atol = 1e-12)
+
+    # Factored cache: failed baseline preserves nzval and resets numeric_fresh.
+    c = PMC.KLUWrapper.KLULinSolveCache(A_good)
+    c.common[].scale = Cint(0)
+    PMC.KLUWrapper.full_factor!(c, A_good)
+    nz0 = copy(c.nzval)
+    @test c.numeric_fresh
+    @test_throws ErrorException PMC.KLUWrapper.checked_refactor!(c, A_ill)
     @test !PMC.KLUWrapper.is_factored(c)
-    @test !PMC.KLUWrapper.checked_refactor!(c, A)
+    @test !c.numeric_fresh
+    @test c.nzval == nz0
+    @test !PMC.KLUWrapper.checked_refactor!(c, A_good)
     @test PMC.KLUWrapper.is_factored(c)
+    @test c.numeric_fresh
+    y = copy(b_good)
+    PMC.solve!(c, y)
+    @test isapprox(y, [2.0, 3.0]; atol = 1e-12)
 end
 
 @testset "checked_refactor!: Task 1 regression and hardening ($Ti)" for Ti in (Int32, Int64)
@@ -826,8 +857,8 @@ end
 
         c_snap = Test.@inferred PMC.KLUWrapper.KLULinSolveCache(A1; btf = false)
         PMC.KLUWrapper.full_factor!(c_snap, A1)
-        @test Test.@inferred PMC.KLUWrapper.factor_epoch(c_snap) == 1
-        @test Test.@inferred PMC.KLUWrapper._rcond!(c_snap) > 0.0
+        @test isone(Test.@inferred(PMC.KLUWrapper.factor_epoch(c_snap)))
+        @test Test.@inferred(PMC.KLUWrapper._rcond!(c_snap)) > 0.0
         @test Test.@inferred PMC.KLUWrapper.checked_refactor!(c_snap, A1_scaled)
         @test iszero(_measure_checked_refactor_alloc(c_snap, A1_scaled))
 
@@ -836,5 +867,75 @@ end
         PMC.KLUWrapper.numeric_refactor!(c_snap, A1)
         @test PMC.KLUWrapper.lean_active(c_snap)
         @test_throws ErrorException PMC.KLUWrapper.checked_refactor!(c_snap, A1_scaled)
+    end
+
+    @testset "snapshot invalidation on symbolic_factor! and short nzval guard" begin
+        A_mid = SparseArrays.SparseMatrixCSC{Float64, Ti}(
+            SparseArrays.spdiagm(
+                0 => [4.0, 4.0, 4.0],
+                1 => [1.0, 1.0],
+                -1 => [1.0, 1.0],
+            ),
+        )
+        A_large = _klu_full_sparse_3x3([4.0 1.0 1.0; 1.0 4.0 1.0; 1.0 1.0 4.0], Ti)
+        A_small = SparseArrays.SparseMatrixCSC{Float64, Ti}(
+            SparseArrays.spdiagm(0 => [2.0, 3.0, 4.0]),
+        )
+
+        # Larger nnz after symbolic_factor! must not read past nzval.
+        c_large = PMC.klu_factorize(A_mid)
+        PMC.KLUWrapper.symbolic_factor!(c_large, A_large)
+        @test isempty(c_large.nzval)
+        @test_throws ErrorException PMC.KLUWrapper._recover_factorization!(c_large)
+        @test !PMC.KLUWrapper.is_factored(c_large)
+
+        # Smaller nnz after symbolic_factor! must not build a hybrid factorization.
+        c_small = PMC.klu_factorize(A_mid)
+        PMC.KLUWrapper.symbolic_factor!(c_small, A_small)
+        @test isempty(c_small.nzval)
+        @test_throws ErrorException PMC.KLUWrapper._recover_factorization!(c_small)
+        @test !PMC.KLUWrapper.is_factored(c_small)
+
+        # Non-empty but shortened nzval fails _check_value_snapshot before ccall.
+        c_short = PMC.klu_factorize(A_large)
+        resize!(c_short.nzval, 3)
+        @test_throws ErrorException PMC.KLUWrapper._recover_factorization!(c_short)
+        @test_throws ErrorException PMC.KLUWrapper.condest!(c_short)
+    end
+
+    @testset "_rcond! rejects unfactored and dropped-numeric caches" begin
+        c = PMC.KLUWrapper.KLULinSolveCache(A1)
+        @test_throws ErrorException PMC.KLUWrapper._rcond!(c)
+
+        PMC.KLUWrapper.symbolic_factor!(c, A1)
+        @test_throws ErrorException PMC.KLUWrapper._rcond!(c)
+
+        PMC.KLUWrapper.numeric_refactor!(c, A1)
+        @test PMC.KLUWrapper._rcond!(c) > 0.0
+
+        PMC.KLUWrapper.drop_numeric!(c)
+        @test !c.numeric_fresh
+        @test_throws ErrorException PMC.KLUWrapper._rcond!(c)
+
+        PMC.KLUWrapper.numeric_refactor!(c, A1)
+        finalize(c)
+        @test !c.numeric_fresh
+        @test_throws ErrorException PMC.KLUWrapper._rcond!(c)
+    end
+
+    @testset "unanalyzed checked_refactor! names checked_refactor!" begin
+        c_unana = PMC.KLUWrapper.KLULinSolveCache(A1)
+        @test_throws ErrorException(
+            "KLULinSolveCache: call symbolic_factor! before checked_refactor!.",
+        ) PMC.KLUWrapper.checked_refactor!(c_unana, A1)
+        @test_throws ErrorException(
+            "KLULinSolveCache: call symbolic_factor! before pivoted_factor!.",
+        ) PMC.KLUWrapper.pivoted_factor!(c_unana, A1)
+
+        c_fin = PMC.klu_factorize(A1)
+        finalize(c_fin)
+        @test_throws ErrorException(
+            "KLULinSolveCache: call symbolic_factor! before checked_refactor!.",
+        ) PMC.KLUWrapper.checked_refactor!(c_fin, A1)
     end
 end
