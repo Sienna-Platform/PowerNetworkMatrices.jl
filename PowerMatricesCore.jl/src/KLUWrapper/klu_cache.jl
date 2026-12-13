@@ -813,6 +813,7 @@ function numeric_refactor!(
         end
         cache.lean_active || _require_symbolic!(cache, "numeric_refactor!")
         if !cache.lean_active && cache.numeric == C_NULL
+            cache.check_pattern && _check_pattern_match(cache, A, "numeric_refactor")
             num = _factor_call(
                 Tv, Ti,
                 pointer(cache.colptr), pointer(cache.rowval),
@@ -829,7 +830,11 @@ function numeric_refactor!(
                 pointer(cache.colptr), pointer(cache.rowval),
                 pointer(Anz), cache.symbolic, cache.numeric, cache.common,
             )
-            ok != 1 && klu_throw(cache.common[], "klu_refactor")
+            if ok != 1
+                common = cache.common[]
+                _drop_numeric!(cache)
+                klu_throw(common, "klu_refactor")
+            end
             cache.numeric_fresh = false
         end
         if cache.snapshot_values
@@ -1274,7 +1279,7 @@ function checked_refactor!(
         if ok == 1
             cache.numeric_fresh = false
             r = _rcond!(cache)
-            if isfinite(r) && r >= reject_ratio * cache.rcond0
+            if isfinite(r) && r > 0.0 && r >= reject_ratio * cache.rcond0
                 return true
             end
         end
@@ -1284,13 +1289,22 @@ function checked_refactor!(
     end
 end
 
-function _set_baseline!(cache::KLULinSolveCache{Float64})::Nothing
+function _set_baseline!(cache::KLULinSolveCache{Float64, Ti})::Nothing where {Ti}
     n = length(cache.colptr) - 1
-    r = _rcond!(cache)
-    (isfinite(r) && r > 0.0) || error(
-        "checked_refactor!: the new KLU factorization has rcond = $(r) for n = $n; " *
-        "the matrix is singular or holds a non-finite value.",
-    )
+    ok = _rcond_call(Ti, cache.symbolic, cache.numeric, cache.common)
+    if ok != 1
+        common = cache.common[]
+        _drop_numeric!(cache)
+        klu_throw(common, "klu_rcond")
+    end
+    r = cache.common[].rcond
+    if !(isfinite(r) && r > 0.0)
+        _drop_numeric!(cache)
+        error(
+            "checked_refactor!: the new KLU factorization has rcond = $(r) for n = $n; " *
+            "the matrix is singular or holds a non-finite value.",
+        )
+    end
     cache.rcond0 = r
     cache.rcond0_epoch = cache.factor_epoch
     return nothing

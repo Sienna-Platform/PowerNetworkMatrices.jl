@@ -80,16 +80,17 @@ end
     )
     c = PMC.KLUWrapper.KLULinSolveCache(T; btf = false)
     PMC.KLUWrapper.full_factor!(c, T)
+    stats = PMC.KLUWrapper._factor_stats(c)
     lp = zeros(Int64, 4)
     up = zeros(Int64, 4)
-    li = zeros(Int64, 3)
-    ui = zeros(Int64, 5)
-    lx = zeros(Float64, 3)
-    ux = zeros(Float64, 5)
+    li = zeros(Int64, stats.lnz)
+    ui = zeros(Int64, stats.unz)
+    lx = zeros(Float64, stats.lnz)
+    ux = zeros(Float64, stats.unz)
     p = zeros(Int64, 3)
     q = zeros(Int64, 3)
     rs = zeros(Float64, 3)
-    ret = GC.@preserve lp li lx up ui ux p q rs PMC.KLUWrapper.klu_l_extract(
+    ret = GC.@preserve c lp li lx up ui ux p q rs PMC.KLUWrapper.klu_l_extract(
         reinterpret(PMC.KLUWrapper.NumericPtr, c.numeric),
         reinterpret(PMC.KLUWrapper.SymbolicPtr, c.symbolic),
         pointer(lp), pointer(li), pointer(lx),
@@ -99,8 +100,8 @@ end
         c.common,
     )
     @test ret == 1
-    @test lp[end] == 3
-    @test up[end] == 5
+    @test lp[end] == stats.lnz
+    @test up[end] == stats.unz
     @test sort(p) == 0:2
     @test all(rs .> 0)
 end

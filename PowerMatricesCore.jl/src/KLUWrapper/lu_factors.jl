@@ -109,7 +109,7 @@ function extract_lu_factors(A::SparseMatrixCSC{Float64, Int32})::SparseLUFactors
 end
 
 function extract_lu_factors(A::SparseMatrixCSC{Float64, Int64})::SparseLUFactors
-    if size(A, 1) <= typemax(Int32) && SparseArrays.nnz(A) <= typemax(Int32)
+    if size(A, 1) <= typemax(Int32) && SparseArrays.nnz(A) < typemax(Int32)
         return extract_lu_factors(SparseMatrixCSC{Float64, Int32}(A))
     end
     c = KLULinSolveCache(A; btf = false)

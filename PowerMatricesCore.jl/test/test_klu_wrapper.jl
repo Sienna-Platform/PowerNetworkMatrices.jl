@@ -633,3 +633,47 @@ end
     @test_throws ErrorException deepcopy(c)
     @test_throws ErrorException deepcopy([c])
 end
+
+@testset "numeric_refactor!: a failed refactor drops the numeric factorization" begin
+    A = SparseArrays.sparse([2.0 1.0; 1.0 2.0])
+    c = PMC.KLUWrapper.KLULinSolveCache(A)
+    PMC.KLUWrapper.full_factor!(c, A)
+    e0 = PMC.KLUWrapper.factor_epoch(c)
+    @test_throws LinearAlgebra.SingularException PMC.KLUWrapper.numeric_refactor!(
+        c,
+        SparseArrays.sparse([1.0 1.0; 1.0 1.0]),
+    )
+    @test !PMC.KLUWrapper.is_factored(c)
+    PMC.KLUWrapper.numeric_refactor!(c, A)
+    @test PMC.KLUWrapper.factor_epoch(c) == e0 + 1
+    y = [3.0, 3.0]
+    PMC.solve!(c, y)
+    @test isapprox(y, [1.0, 1.0]; atol = 1e-12)
+end
+
+@testset "numeric_refactor!: the pattern check also runs after a dropped factorization" begin
+    A = SparseArrays.sparse([2.0 1.0; 1.0 2.0])
+    c = PMC.KLUWrapper.KLULinSolveCache(A)
+    PMC.KLUWrapper.full_factor!(c, A)
+    @test_throws LinearAlgebra.SingularException PMC.KLUWrapper.numeric_refactor!(
+        c,
+        SparseArrays.sparse([1.0 1.0; 1.0 1.0]),
+    )
+    @test_throws ArgumentError PMC.KLUWrapper.numeric_refactor!(
+        c,
+        SparseArrays.sparse([2.0 0.0; 1.0 2.0]),
+    )
+end
+
+@testset "checked_refactor!: a failed baseline drops the numeric factorization" begin
+    A = SparseArrays.sparse(fill(1.0, 1, 1))
+    c = PMC.KLUWrapper.KLULinSolveCache(A)
+    PMC.KLUWrapper.symbolic_factor!(c, A)
+    @test_throws Exception PMC.KLUWrapper.checked_refactor!(
+        c,
+        SparseArrays.sparse(fill(NaN, 1, 1)),
+    )
+    @test !PMC.KLUWrapper.is_factored(c)
+    @test PMC.KLUWrapper.checked_refactor!(c, A) == false
+    @test PMC.KLUWrapper.is_factored(c)
+end
