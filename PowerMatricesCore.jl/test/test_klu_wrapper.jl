@@ -625,3 +625,11 @@ end
         @test LinearAlgebra.norm(A1i * y - b) / LinearAlgebra.norm(b) < 1e-12
     end
 end
+
+@testset "KLULinSolveCache: deepcopy is an error" begin
+    A = SparseArrays.sparse([4.0 1.0; 1.0 3.0])
+    c = PMC.KLUWrapper.KLULinSolveCache(A)
+    PMC.KLUWrapper.full_factor!(c, A)
+    @test_throws ErrorException deepcopy(c)
+    @test_throws ErrorException deepcopy([c])
+end

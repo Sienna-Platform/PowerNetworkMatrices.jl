@@ -569,6 +569,31 @@ function klu_extract(
     )
 end
 
+# Int64 (SuiteSparse_long) mirror of `klu_extract`.
+function klu_l_extract(
+    numeric::NumericPtr,
+    symbolic::SymbolicPtr,
+    lp::Ptr{Int64}, li::Ptr{Int64}, lx::Ptr{Cdouble},
+    up::Ptr{Int64}, ui::Ptr{Int64}, ux::Ptr{Cdouble},
+    fp::Ptr{Int64}, fi::Ptr{Int64}, fx::Ptr{Cdouble},
+    p::Ptr{Int64}, q::Ptr{Int64}, rs::Ptr{Cdouble}, r::Ptr{Int64},
+    common::Ref{KluLCommon},
+)
+    return @klu_lock ccall(
+        (:klu_l_extract, libklu),
+        Cint,
+        (
+            NumericPtr, SymbolicPtr,
+            Ptr{Int64}, Ptr{Int64}, Ptr{Cdouble},
+            Ptr{Int64}, Ptr{Int64}, Ptr{Cdouble},
+            Ptr{Int64}, Ptr{Int64}, Ptr{Cdouble},
+            Ptr{Int64}, Ptr{Int64}, Ptr{Cdouble}, Ptr{Int64},
+            Ptr{KluLCommon},
+        ),
+        numeric, symbolic, lp, li, lx, up, ui, ux, fp, fi, fx, p, q, rs, r, common,
+    )
+end
+
 # Complex / Int32
 function klu_z_factor(
     ap::Ptr{Cint},
