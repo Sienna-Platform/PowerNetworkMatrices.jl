@@ -482,3 +482,146 @@ end
     PMC.full_factor!(cache, A)
     @test PMC.factorization_ok(cache, A)
 end
+
+@testset "KLULinSolveCache: btf keyword" begin
+    Random.seed!(7)
+    A = SparseArrays.blockdiag(
+        SparseArrays.sprand(Random.MersenneTwister(5), 40, 40, 0.1) + 10 * LinearAlgebra.I,
+        SparseArrays.sprand(Random.MersenneTwister(6), 40, 40, 0.1) + 10 * LinearAlgebra.I,
+    )
+    x_true = randn(80)
+    b = A * x_true
+
+    cache = PMC.KLUWrapper.KLULinSolveCache(A)
+    PMC.KLUWrapper.full_factor!(cache, A)
+    @test PMC.KLUWrapper._factor_stats(cache).nblocks >= 2
+    y = copy(b)
+    PMC.solve!(cache, y)
+    @test LinearAlgebra.norm(A * y - b) < 1e-10
+
+    cache = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
+    PMC.KLUWrapper.full_factor!(cache, A)
+    @test PMC.KLUWrapper._factor_stats(cache).nblocks == 1
+    y = copy(b)
+    PMC.solve!(cache, y)
+    @test LinearAlgebra.norm(A * y - b) < 1e-10
+
+    cache = PMC.klu_factorize(A; btf = false)
+    @test PMC.KLUWrapper._factor_stats(cache).nblocks == 1
+end
+
+@testset "KLULinSolveCache: factor_epoch" begin
+    I3 = [1, 2, 3, 1, 2, 3, 1, 2, 3]
+    J3 = [1, 1, 1, 2, 2, 2, 3, 3, 3]
+    A1 = SparseArrays.SparseMatrixCSC{Float64, Int32}(
+        SparseArrays.sparse(I3, J3, vec([1.0 2 1; 8 1 1; 1 1 4]), 3, 3),
+    )
+    cache = PMC.KLUWrapper.KLULinSolveCache(A1)
+    @test PMC.KLUWrapper.factor_epoch(cache) == 0
+    PMC.KLUWrapper.full_factor!(cache, A1)
+    @test PMC.KLUWrapper.factor_epoch(cache) == 1
+    PMC.KLUWrapper.numeric_refactor!(cache, A1)
+    @test PMC.KLUWrapper.factor_epoch(cache) == 1
+    PMC.KLUWrapper.pivoted_factor!(cache, A1)
+    @test PMC.KLUWrapper.factor_epoch(cache) == 2
+    PMC.KLUWrapper.drop_numeric!(cache)
+    PMC.KLUWrapper.numeric_refactor!(cache, A1)
+    @test PMC.KLUWrapper.factor_epoch(cache) == 3
+    x = [1.0, 2.0, 3.0]
+    b = A1 * x
+    e = PMC.KLUWrapper.factor_epoch(cache)
+    PMC.KLUWrapper._recover_factorization!(cache)
+    @test PMC.KLUWrapper.factor_epoch(cache) == e + 1
+    y = copy(b)
+    PMC.solve!(cache, y)
+    @test LinearAlgebra.norm(A1 * y - b) < 1e-10
+end
+
+@testset "KLULinSolveCache: checked_refactor!" begin
+    Random.seed!(7)
+    I3 = [1, 2, 3, 1, 2, 3, 1, 2, 3]
+    J3 = [1, 1, 1, 2, 2, 2, 3, 3, 3]
+    A1 = SparseArrays.sparse(I3, J3, vec([1.0 2 1; 8 1 1; 1 1 4]), 3, 3)
+    A3 = SparseArrays.sparse(I3, J3, vec([1e-12 2 1; 8 1 1; 1 1 4]), 3, 3)
+    x = randn(3)
+    b3 = A3 * x
+    for idx_type in (Int32, Int64)
+        A1i = SparseArrays.SparseMatrixCSC{Float64, idx_type}(A1)
+        A3i = SparseArrays.SparseMatrixCSC{Float64, idx_type}(A3)
+        cache = PMC.KLUWrapper.KLULinSolveCache(A1i)
+        PMC.KLUWrapper.full_factor!(cache, A1i)
+        @test PMC.KLUWrapper.factor_epoch(cache) == 1
+        @test PMC.KLUWrapper.checked_refactor!(cache, A1i * 1.01)
+        @test PMC.KLUWrapper.factor_epoch(cache) == 1
+        @test !PMC.KLUWrapper.checked_refactor!(cache, A3i)
+        @test PMC.KLUWrapper.factor_epoch(cache) == 2
+        y = copy(b3)
+        PMC.solve!(cache, y)
+        @test LinearAlgebra.norm(A3i * y - b3) / LinearAlgebra.norm(b3) < 1e-10
+    end
+    cache = PMC.KLUWrapper.KLULinSolveCache(A1)
+    PMC.KLUWrapper.symbolic_factor!(cache, A1)
+    @test !PMC.KLUWrapper.checked_refactor!(cache, A1)
+    @test PMC.KLUWrapper.factor_epoch(cache) == 1
+    # The baseline belongs to the factorization `factor_epoch` names: a fresh
+    # factorization replaces it, so the next call re-reads it.
+    G = SparseArrays.SparseMatrixCSC{Float64, Int32}(
+        SparseArrays.sparse(I3, J3, vec([4.0 1 0; 1 4 1; 0 1 4]), 3, 3),
+    )
+    C = SparseArrays.SparseMatrixCSC{Float64, Int32}(
+        SparseArrays.sparse(I3, J3, vec([1.0 1 0; 1 1+1e-6 0; 0 0 1]), 3, 3),
+    )
+    # Broadcast over a sparse matrix drops stored zeros; build the scaled
+    # matrices from the dense ones so their pattern matches G and C.
+    G1 = SparseArrays.SparseMatrixCSC{Float64, Int32}(
+        SparseArrays.sparse(I3, J3, vec(1.01 .* [4.0 1 0; 1 4 1; 0 1 4]), 3, 3),
+    )
+    C1 = SparseArrays.SparseMatrixCSC{Float64, Int32}(
+        SparseArrays.sparse(I3, J3, vec(1.01 .* [1.0 1 0; 1 1+1e-6 0; 0 0 1]), 3, 3),
+    )
+    c = PMC.KLUWrapper.KLULinSolveCache(G)
+    PMC.KLUWrapper.full_factor!(c, G)
+    @test PMC.KLUWrapper.checked_refactor!(c, G1)
+    PMC.KLUWrapper.full_factor!(c, C)
+    epoch = PMC.KLUWrapper.factor_epoch(c)
+    @test PMC.KLUWrapper.checked_refactor!(c, C1)
+    @test PMC.KLUWrapper.factor_epoch(c) == epoch
+    # The pattern check runs before any refactor attempt, so a mismatched
+    # pattern throws instead of factoring through the cached structure.
+    D = SparseArrays.SparseMatrixCSC{Float64, Int32}(
+        SparseArrays.sparse([1, 2, 3], [1, 2, 3], [2.0, 2, 2], 3, 3),
+    )
+    c = PMC.KLUWrapper.KLULinSolveCache(G)
+    PMC.KLUWrapper.symbolic_factor!(c, G)
+    @test_throws ArgumentError PMC.KLUWrapper.checked_refactor!(c, D)
+    # A refactor before the first checked call leaves the baseline stale, so the
+    # first checked call re-pivots instead of accepting A against its own factors.
+    for Ti in (Int32, Int64)
+        A1i = SparseArrays.SparseMatrixCSC{Float64, Ti}(A1)
+        G2 = SparseArrays.SparseMatrixCSC{Float64, Ti}(SparseArrays.sparse([2.0 1; 1 2]))
+        C2 = SparseArrays.SparseMatrixCSC{Float64, Ti}(
+            SparseArrays.sparse([1.0 1; 1 1+1e-6]),
+        )
+        c = PMC.KLUWrapper.KLULinSolveCache(G2)
+        PMC.KLUWrapper.full_factor!(c, G2)
+        PMC.KLUWrapper.numeric_refactor!(c, C2)
+        @test PMC.KLUWrapper.checked_refactor!(c, C2; reject_ratio = 0.5) == false
+        @test PMC.KLUWrapper.factor_epoch(c) == 2
+        # A NaN value gives the fresh factorization an rcond of 0, which errors.
+        AN = SparseArrays.SparseMatrixCSC{Float64, Ti}(
+            SparseArrays.sparse(I3, J3, vec([NaN 2 1; 8 1 1; 1 1 4]), 3, 3),
+        )
+        c = PMC.KLUWrapper.KLULinSolveCache(A1i)
+        PMC.KLUWrapper.full_factor!(c, A1i)
+        @test_throws ErrorException PMC.KLUWrapper.checked_refactor!(c, AN)
+        # A symbolic-only cache gets a real factorization on the first checked call.
+        c = PMC.KLUWrapper.KLULinSolveCache(A1i)
+        PMC.KLUWrapper.symbolic_factor!(c, A1i)
+        @test PMC.KLUWrapper.checked_refactor!(c, A1i) == false
+        @test PMC.KLUWrapper.factor_epoch(c) == 1
+        b = A1i * x
+        y = copy(b)
+        PMC.solve!(c, y)
+        @test LinearAlgebra.norm(A1i * y - b) / LinearAlgebra.norm(b) < 1e-12
+    end
+end

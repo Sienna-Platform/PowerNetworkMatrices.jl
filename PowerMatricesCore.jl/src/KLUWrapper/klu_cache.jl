@@ -73,6 +73,16 @@ mutable struct KLULinSolveCache{
     # `swap_lean_columns!` compares against them to skip a swap that changes nothing.
     lean_base_q::Vector{Int32}
     lean_pairs::Vector{Tuple{Int, Int}}
+    # Counts the `klu_factor` calls that made a new numeric factorization.
+    # A `klu_refactor` and a lean refactor do not change it.
+    factor_epoch::Int
+    # Baseline rcond for `checked_refactor!`; valid only while `rcond0_epoch`
+    # equals `factor_epoch`.
+    rcond0::Float64
+    rcond0_epoch::Int
+    # `true` right after a fresh `klu_factor`, `false` after a `klu_refactor`;
+    # `checked_refactor!` reads its baseline from a fresh factorization only.
+    numeric_fresh::Bool
 end
 
 # Returns true when this call took ownership and must release it, false on
@@ -454,7 +464,7 @@ end
 # ---------------------------------------------------------------------------
 
 """
-    KLULinSolveCache(A; reuse_symbolic=true, check_pattern=true, snapshot_values=true)
+    KLULinSolveCache(A; reuse_symbolic=true, check_pattern=true, snapshot_values=true, btf=true)
 
 Build a cache for the sparse matrix `A`. The cache's index type is taken
 from `A`: `SparseMatrixCSC{Tv, Int32}` ⇒ `KLULinSolveCache{Tv, Int32}`,
@@ -472,12 +482,17 @@ or `full_factor!`.
 `snapshot_values = false` skips copying `A`'s values on every
 `numeric_refactor!`; `condest!(cache)` and the `solve_sparse!` corruption
 recovery then error, and `condest!(cache, A)` must be used instead.
+
+`btf = false` sets the KLU `btf` control to 0 before any symbolic analysis,
+so the factorization is one block. The default `btf = true` lets libklu
+split the matrix into as many BTF blocks as it finds.
 """
 function KLULinSolveCache(
     A::SparseMatrixCSC{Tv, Ti};
     reuse_symbolic::Bool = true,
     check_pattern::Bool = true,
     snapshot_values::Bool = true,
+    btf::Bool = true,
 ) where {Tv <: Union{Float64, ComplexF64}, Ti <: Union{Int32, Int64}}
     n = size(A, 1)
     n == size(A, 2) ||
@@ -485,6 +500,7 @@ function KLULinSolveCache(
 
     common = Ref(_common_type(Ti)())
     _defaults!(Ti, common)
+    common[].btf = Cint(btf)
 
     colptr = Vector{Ti}(undef, length(getcolptr(A)))
     copyto!(colptr, getcolptr(A))
@@ -501,7 +517,7 @@ function KLULinSolveCache(
         Ti[],
         Threads.Atomic{UInt}(0),
         _NO_LEAN_PLAN, _NO_LEAN_VALUES, false, false, false, false, 0, 0, 0, 0, 0,
-        Int32[], Tuple{Int, Int}[],
+        Int32[], Tuple{Int, Int}[], 0, 0.0, -1, false,
     )
     finalizer(_finalize_klu_handles!, cache)
     return cache
@@ -609,6 +625,8 @@ function _recover_factorization!(
         )
         num == C_NULL && klu_throw(cache.common[], "klu_factor (recovery)")
         cache.numeric = num
+        cache.factor_epoch += 1
+        cache.numeric_fresh = true
         return cache
     end
 end
@@ -802,6 +820,8 @@ function numeric_refactor!(
             )
             num == C_NULL && klu_throw(cache.common[], "klu_factor")
             cache.numeric = num
+            cache.factor_epoch += 1
+            cache.numeric_fresh = true
         elseif !cache.lean_active
             cache.check_pattern && _check_pattern_match(cache, A, "numeric_refactor")
             ok = _refactor_call(
@@ -810,6 +830,7 @@ function numeric_refactor!(
                 pointer(Anz), cache.symbolic, cache.numeric, cache.common,
             )
             ok != 1 && klu_throw(cache.common[], "klu_refactor")
+            cache.numeric_fresh = false
         end
         if cache.snapshot_values
             resize!(cache.nzval, length(Anz))
@@ -860,7 +881,7 @@ function full_refactor!(
 end
 
 """
-    klu_factorize(A; reuse_symbolic=true, check_pattern=true, snapshot_values=true) -> KLULinSolveCache
+    klu_factorize(A; reuse_symbolic=true, check_pattern=true, snapshot_values=true, btf=true) -> KLULinSolveCache
 
 Build a cache for `A` and immediately compute the full factorization.
 """
@@ -869,12 +890,14 @@ function klu_factorize(
     reuse_symbolic::Bool = true,
     check_pattern::Bool = true,
     snapshot_values::Bool = true,
+    btf::Bool = true,
 ) where {Tv <: Union{Float64, ComplexF64}, Ti <: Union{Int32, Int64}}
     cache = KLULinSolveCache(
         A;
         reuse_symbolic = reuse_symbolic,
         check_pattern = check_pattern,
         snapshot_values = snapshot_values,
+        btf = btf,
     )
     return full_factor!(cache, A)
 end
@@ -995,6 +1018,10 @@ has_lean_plan(cache::KLULinSolveCache) = cache.has_lean_plan
 """Whether the current factorization is a lean LU (the last `numeric_refactor!` took the
 lean path and was not rejected)."""
 lean_active(cache::KLULinSolveCache) = cache.lean_active
+
+"""The count of `klu_factor` calls that made a new numeric factorization for `cache`.
+A `klu_refactor` and a lean refactor do not change it."""
+factor_epoch(cache::KLULinSolveCache) = cache.factor_epoch
 
 """
     pause_lean!(cache, paused::Bool) -> cache
@@ -1180,6 +1207,8 @@ function pivoted_factor!(
         )
         num == C_NULL && klu_throw(cache.common[], "klu_factor")
         cache.numeric = num
+        cache.factor_epoch += 1
+        cache.numeric_fresh = true
         if cache.snapshot_values
             resize!(cache.nzval, length(Anz))
             copyto!(cache.nzval, Anz)
@@ -1202,6 +1231,69 @@ function repivot!(cache::KLULinSolveCache, A::SparseMatrixCSC)
         cache.lean_paused = true
         return cache
     end
+end
+
+"""
+    checked_refactor!(cache, A; reject_ratio = LEAN_REJECT_RATIO) -> Bool
+
+Refactor the cache's numeric factorization onto the values of `A`, keeping the
+symbolic analysis. The baseline is the rcond of a fresh KLU factorization. When
+the factors were refactored before the first checked call, the call re-pivots.
+Accept the refactor only when its rcond `r` is finite and
+`r >= reject_ratio * baseline`; otherwise `pivoted_factor!` re-pivots and the
+new factorization's rcond becomes the baseline. A zero or non-finite rcond errors.
+Without a KLU numeric factorization, the call runs `pivoted_factor!(cache, A)`,
+sets the baseline, and returns `false`.
+"""
+function checked_refactor!(
+    cache::KLULinSolveCache{Float64, Ti},
+    A::SparseMatrixCSC{Float64, Ti};
+    reject_ratio::Float64 = LEAN_REJECT_RATIO,
+)::Bool where {Ti}
+    return _with_owner(cache) do
+        _require_klu_numeric(cache, "checked_refactor!")
+        cache.check_pattern && _check_pattern_match(cache, A, "checked_refactor")
+        Anz = nonzeros(A)
+        if cache.numeric == C_NULL ||
+           (cache.rcond0_epoch != cache.factor_epoch && !cache.numeric_fresh)
+            pivoted_factor!(cache, A)
+            _set_baseline!(cache)
+            return false
+        elseif cache.rcond0_epoch != cache.factor_epoch
+            _set_baseline!(cache)
+        end
+        ok = _refactor_call(
+            Float64, Ti,
+            pointer(cache.colptr), pointer(cache.rowval),
+            pointer(Anz), cache.symbolic, cache.numeric, cache.common,
+        )
+        if cache.snapshot_values
+            resize!(cache.nzval, length(Anz))
+            copyto!(cache.nzval, Anz)
+        end
+        if ok == 1
+            cache.numeric_fresh = false
+            r = _rcond!(cache)
+            if isfinite(r) && r >= reject_ratio * cache.rcond0
+                return true
+            end
+        end
+        pivoted_factor!(cache, A)
+        _set_baseline!(cache)
+        return false
+    end
+end
+
+function _set_baseline!(cache::KLULinSolveCache{Float64})::Nothing
+    n = length(cache.colptr) - 1
+    r = _rcond!(cache)
+    (isfinite(r) && r > 0.0) || error(
+        "checked_refactor!: the new KLU factorization has rcond = $(r) for n = $n; " *
+        "the matrix is singular or holds a non-finite value.",
+    )
+    cache.rcond0 = r
+    cache.rcond0_epoch = cache.factor_epoch
+    return nothing
 end
 
 function _require_klu_numeric(cache::KLULinSolveCache, op::AbstractString)
@@ -1241,3 +1333,14 @@ _flops_call(::Type{Int32}, sym, num, common) =
     klu_flops(reinterpret(SymbolicPtr32, sym), reinterpret(NumericPtr32, num), common)
 _flops_call(::Type{Int64}, sym, num, common) =
     klu_l_flops(reinterpret(SymbolicPtr, sym), reinterpret(NumericPtr, num), common)
+
+_rcond_call(::Type{Int32}, sym, num, common) =
+    klu_rcond(reinterpret(SymbolicPtr32, sym), reinterpret(NumericPtr32, num), common)
+_rcond_call(::Type{Int64}, sym, num, common) =
+    klu_l_rcond(reinterpret(SymbolicPtr, sym), reinterpret(NumericPtr, num), common)
+
+function _rcond!(cache::KLULinSolveCache{Float64, Ti})::Float64 where {Ti}
+    ok = _rcond_call(Ti, cache.symbolic, cache.numeric, cache.common)
+    ok == 1 || klu_throw(cache.common[], "klu_rcond")
+    return cache.common[].rcond
+end
