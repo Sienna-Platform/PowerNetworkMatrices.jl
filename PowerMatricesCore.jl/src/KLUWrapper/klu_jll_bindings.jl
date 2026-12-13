@@ -242,6 +242,31 @@ function klu_l_flops(
     )
 end
 
+# Copy permuted L (unit diagonal first) and U (diagonal last) of P (R\A) Q.
+function klu_l_extract(
+    numeric::NumericPtr,
+    symbolic::SymbolicPtr,
+    lp::Ptr{Int64}, li::Ptr{Int64}, lx::Ptr{Cdouble},
+    up::Ptr{Int64}, ui::Ptr{Int64}, ux::Ptr{Cdouble},
+    fp::Ptr{Int64}, fi::Ptr{Int64}, fx::Ptr{Cdouble},
+    p::Ptr{Int64}, q::Ptr{Int64}, rs::Ptr{Cdouble}, r::Ptr{Int64},
+    common::Ref{KluLCommon},
+)
+    return @klu_lock ccall(
+        (:klu_l_extract, libklu),
+        Cint,
+        (
+            NumericPtr, SymbolicPtr,
+            Ptr{Int64}, Ptr{Int64}, Ptr{Cdouble},
+            Ptr{Int64}, Ptr{Int64}, Ptr{Cdouble},
+            Ptr{Int64}, Ptr{Int64}, Ptr{Cdouble},
+            Ptr{Int64}, Ptr{Int64}, Ptr{Cdouble}, Ptr{Int64},
+            Ptr{KluLCommon},
+        ),
+        numeric, symbolic, lp, li, lx, up, ui, ux, fp, fi, fx, p, q, rs, r, common,
+    )
+end
+
 # Complex / Int64
 function klu_zl_factor(
     ap::Ptr{Int64},
@@ -569,31 +594,6 @@ function klu_extract(
     )
 end
 
-# Int64 (SuiteSparse_long) mirror of `klu_extract`.
-function klu_l_extract(
-    numeric::NumericPtr,
-    symbolic::SymbolicPtr,
-    lp::Ptr{Int64}, li::Ptr{Int64}, lx::Ptr{Cdouble},
-    up::Ptr{Int64}, ui::Ptr{Int64}, ux::Ptr{Cdouble},
-    fp::Ptr{Int64}, fi::Ptr{Int64}, fx::Ptr{Cdouble},
-    p::Ptr{Int64}, q::Ptr{Int64}, rs::Ptr{Cdouble}, r::Ptr{Int64},
-    common::Ref{KluLCommon},
-)
-    return @klu_lock ccall(
-        (:klu_l_extract, libklu),
-        Cint,
-        (
-            NumericPtr, SymbolicPtr,
-            Ptr{Int64}, Ptr{Int64}, Ptr{Cdouble},
-            Ptr{Int64}, Ptr{Int64}, Ptr{Cdouble},
-            Ptr{Int64}, Ptr{Int64}, Ptr{Cdouble},
-            Ptr{Int64}, Ptr{Int64}, Ptr{Cdouble}, Ptr{Int64},
-            Ptr{KluLCommon},
-        ),
-        numeric, symbolic, lp, li, lx, up, ui, ux, fp, fi, fx, p, q, rs, r, common,
-    )
-end
-
 # Complex / Int32
 function klu_z_factor(
     ap::Ptr{Cint},
@@ -724,12 +724,15 @@ end
 # Shared error throw — dispatches on the common-struct width
 # ---------------------------------------------------------------------------
 
+function klu_throw(status::Integer, singular_col::Integer, op::AbstractString)
+    status == KLU_SINGULAR &&
+        throw(LinearAlgebra.SingularException(Int(singular_col + 1)))
+    status == KLU_OUT_OF_MEMORY && throw(OutOfMemoryError())
+    status == KLU_INVALID && throw(ArgumentError("KLU $(op) failed: invalid argument"))
+    status == KLU_TOO_LARGE && throw(OverflowError("KLU $(op) failed: integer overflow"))
+    return error("KLU $(op) failed: status=$(status)")
+end
+
 function klu_throw(common::Union{KluLCommon, KluCommon}, op::AbstractString)
-    s = common.status
-    s == KLU_SINGULAR &&
-        throw(LinearAlgebra.SingularException(Int(common.singular_col + 1)))
-    s == KLU_OUT_OF_MEMORY && throw(OutOfMemoryError())
-    s == KLU_INVALID && throw(ArgumentError("KLU $(op) failed: invalid argument"))
-    s == KLU_TOO_LARGE && throw(OverflowError("KLU $(op) failed: integer overflow"))
-    return error("KLU $(op) failed: status=$(s)")
+    return klu_throw(common.status, common.singular_col, op)
 end

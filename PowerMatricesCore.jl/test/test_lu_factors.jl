@@ -2,36 +2,70 @@ import SparseArrays
 import LinearAlgebra
 import Random
 
-function _lu_identity_error(A)
-    f = PMC.KLUWrapper.extract_lu_factors(A)
-    lhs = f.L * f.U
-    rhs = LinearAlgebra.Diagonal(f.Rs) \ A[f.p, f.q]
-    return LinearAlgebra.norm(lhs - rhs) / LinearAlgebra.norm(A), f
+function _lu_err(f, A)
+    return LinearAlgebra.norm(f.L * f.U - LinearAlgebra.Diagonal(f.Rs) \ A[f.p, f.q]) /
+           LinearAlgebra.norm(A)
 end
 
-@testset "extract_lu_factors: identity, triangularity, sorted rows" begin
-    rng = Random.MersenneTwister(7)
-    n = 200
-    A = SparseArrays.sprand(rng, n, n, 0.02) + 10.0 * LinearAlgebra.I
-    err, f = _lu_identity_error(A)
-    @test err < 1e-12
+function _lu_test_matrix(n::Int, ::Type{Ti}, seed::Int = 7) where {Ti}
+    return SparseArrays.SparseMatrixCSC{Float64, Ti}(
+        SparseArrays.sprand(Random.MersenneTwister(seed), n, n, 0.02) +
+        10.0 * LinearAlgebra.I,
+    )
+end
+
+function _lu_pivoting_scaled_matrix(::Type{Ti}) where {Ti}
+    n = 6
+    A_base = SparseArrays.sparse(
+        vcat(2:n, 1, 1),
+        vcat(1:(n - 1), n, 2),
+        vcat(fill(4.0, n), 1.0),
+        n,
+        n,
+    )
+    D = LinearAlgebra.Diagonal([1e-4, 1.0, 1e5, 0.2, 50.0, 1e-2])
+    return SparseArrays.SparseMatrixCSC{Float64, Ti}(SparseArrays.sparse(D * A_base))
+end
+
+function _lu_check_structure(f::PMC.KLUWrapper.SparseLUFactors, n::Int)
     @test LinearAlgebra.istril(f.L)
     @test LinearAlgebra.istriu(f.U)
     @test all(isone, LinearAlgebra.diag(f.L))
     @test sort(f.p) == 1:n
     @test sort(f.q) == 1:n
-    @test all(f.Rs .> 0.0)
+    @test all(x -> x > 0.0, f.Rs)
     for M in (f.L, f.U), j in 1:n
         @test issorted(SparseArrays.rowvals(M)[SparseArrays.nzrange(M, j)])
     end
+    return nothing
 end
 
-@testset "extract_lu_factors: Int64 input matches the Int32 factors" begin
-    rng = Random.MersenneTwister(7)
+# Drop the temporary cache after extract so GC clears ex.cache_ref.
+function _lu_extract_then_drop!(ex, A)
+    ctmp = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
+    PMC.KLUWrapper.full_factor!(ctmp, A)
+    PMC.KLUWrapper.extract_lu_factors!(ex, ctmp)
+    return nothing
+end
+
+function _lu_measure_extract_alloc(ex, c)
+    PMC.KLUWrapper.extract_lu_factors!(ex, c)
+    return @allocated PMC.KLUWrapper.extract_lu_factors!(ex, c)
+end
+
+@testset "extract_lu_factors: identity, triangularity, sorted rows" begin
     n = 200
-    A = SparseArrays.sprand(rng, n, n, 0.02) + 10.0 * LinearAlgebra.I
-    f64 = PMC.KLUWrapper.extract_lu_factors(A)
-    f32 = PMC.KLUWrapper.extract_lu_factors(SparseArrays.SparseMatrixCSC{Float64, Int32}(A))
+    A = _lu_test_matrix(n, Int64, 7)
+    f = Test.@inferred PMC.KLUWrapper.extract_lu_factors(A)
+    @test _lu_err(f, A) < 1e-12
+    _lu_check_structure(f, n)
+end
+
+@testset "extract_lu_factors: Int64 input matches Int32 factors" begin
+    A64 = _lu_test_matrix(200, Int64, 7)
+    A32 = SparseArrays.SparseMatrixCSC{Float64, Int32}(A64)
+    f64 = PMC.KLUWrapper.extract_lu_factors(A64)
+    f32 = PMC.KLUWrapper.extract_lu_factors(A32)
     @test f64.L == f32.L
     @test f64.U == f32.U
     @test f64.p == f32.p
@@ -39,39 +73,39 @@ end
     @test f64.Rs == f32.Rs
 end
 
-@testset "extract_lu_factors: a matrix that needs row pivoting" begin
-    # Zero diagonal: every pivot must come from an off-diagonal row.
-    n = 6
-    A = SparseArrays.sparse(
-        vcat(2:n, 1, 1:n),
-        vcat(1:(n - 1), n, 1:n),
-        vcat(fill(4.0, n), fill(0.0, n)),
-        n,
-        n,
-    )
-    A = SparseArrays.dropzeros(A) + SparseArrays.sparse([1], [2], [1.0], n, n)
-    err, _ = _lu_identity_error(A)
-    @test err < 1e-12
+@testset "extract_lu_factors: pivoting and heterogeneous row scaling" begin
+    for Ti in (Int32, Int64)
+        A = _lu_pivoting_scaled_matrix(Ti)
+        f = Test.@inferred PMC.KLUWrapper.extract_lu_factors(A)
+        @test f.p != f.q
+        @test maximum(f.Rs) / minimum(f.Rs) >= 1e8
+        @test _lu_err(f, A) < 1e-12
+        _lu_check_structure(f, size(A, 1))
+    end
+end
+
+@testset "extract_lu_factors: multi-block blockdiag disables BTF" begin
+    B1 = SparseArrays.sparse([2.0 1.0 0.0; 0.0 2.0 1.0; 1.0 0.0 3.0])
+    B2 = SparseArrays.sparse([3.0 0.5 0.0; 1.0 4.0 0.5; 0.0 1.0 2.0])
+    B = SparseArrays.blockdiag(B1, B2)
+    c_btf = PMC.KLUWrapper.KLULinSolveCache(B; btf = true)
+    PMC.KLUWrapper.full_factor!(c_btf, B)
+    @test PMC.KLUWrapper._factor_stats(c_btf).nblocks > 1
+    for Ti in (Int32, Int64)
+        BT = SparseArrays.SparseMatrixCSC{Float64, Ti}(B)
+        f = PMC.KLUWrapper.extract_lu_factors(BT)
+        @test _lu_err(f, BT) < 1e-12
+        _lu_check_structure(f, size(BT, 1))
+    end
 end
 
 @testset "extract_lu_factors: errors" begin
     S = SparseArrays.sparse([1.0 1.0 0.0; 1.0 1.0 0.0; 0.0 0.0 1.0])
     @test_throws LinearAlgebra.SingularException PMC.KLUWrapper.extract_lu_factors(S)
-    R = SparseArrays.sprand(Random.MersenneTwister(1), 4, 5, 0.5)
-    @test_throws DimensionMismatch PMC.KLUWrapper.extract_lu_factors(R)
-end
-
-function _lu_err(f, A)
-    return LinearAlgebra.norm(f.L * f.U - LinearAlgebra.Diagonal(f.Rs) \ A[f.p, f.q]) /
-           LinearAlgebra.norm(A)
-end
-
-# ctmp is unreachable after the call, so GC clears ex.cache_ref.
-function _extract_then_drop!(ex, A)
-    ctmp = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
-    PMC.KLUWrapper.full_factor!(ctmp, A)
-    PMC.KLUWrapper.extract_lu_factors!(ex, ctmp)
-    return nothing
+    R64 = SparseArrays.sprand(Random.MersenneTwister(1), 4, 5, 0.5)
+    @test_throws DimensionMismatch PMC.KLUWrapper.extract_lu_factors(R64)
+    R32 = SparseArrays.SparseMatrixCSC{Float64, Int32}(R64)
+    @test_throws DimensionMismatch PMC.KLUWrapper.extract_lu_factors(R32)
 end
 
 @testset "klu_l_extract: one-block Int64 factorization" begin
@@ -93,65 +127,96 @@ end
     ret = GC.@preserve c lp li lx up ui ux p q rs PMC.KLUWrapper.klu_l_extract(
         reinterpret(PMC.KLUWrapper.NumericPtr, c.numeric),
         reinterpret(PMC.KLUWrapper.SymbolicPtr, c.symbolic),
-        pointer(lp), pointer(li), pointer(lx),
-        pointer(up), pointer(ui), pointer(ux),
-        Ptr{Int64}(C_NULL), Ptr{Int64}(C_NULL), Ptr{Cdouble}(C_NULL),
-        pointer(p), pointer(q), pointer(rs), Ptr{Int64}(C_NULL),
-        c.common,
+        pointer(lp),
+        pointer(li),
+        pointer(lx),
+        pointer(up),
+        pointer(ui),
+        pointer(ux),
+        Ptr{Int64}(C_NULL),
+        Ptr{Int64}(C_NULL),
+        Ptr{Cdouble}(C_NULL),
+        pointer(p),
+        pointer(q),
+        pointer(rs),
+        Ptr{Int64}(C_NULL),
+        PMC.KLUWrapper._common(c),
     )
-    @test ret == 1
+    @test isone(ret)
     @test lp[end] == stats.lnz
     @test up[end] == stats.unz
     @test sort(p) == 0:2
-    @test all(rs .> 0)
+    @test all(x -> x > 0.0, rs)
 end
 
-for Ti in (Int32, Int64)
-    @testset "LUFactorExtractor: first extract" begin
-        A = SparseArrays.SparseMatrixCSC{Float64, Ti}(
-            SparseArrays.sprand(Random.MersenneTwister(7), 200, 200, 0.02) +
-            10.0 * LinearAlgebra.I,
-        )
+@testset "LUFactorExtractor: Int64 matches Int32" begin
+    A64 = _lu_test_matrix(200, Int64, 7)
+    A32 = SparseArrays.SparseMatrixCSC{Float64, Int32}(A64)
+    c64 = PMC.KLUWrapper.KLULinSolveCache(A64; btf = false)
+    c32 = PMC.KLUWrapper.KLULinSolveCache(A32; btf = false)
+    PMC.KLUWrapper.full_factor!(c64, A64)
+    PMC.KLUWrapper.full_factor!(c32, A32)
+    ex64 = PMC.KLUWrapper.LUFactorExtractor{Int64}()
+    ex32 = PMC.KLUWrapper.LUFactorExtractor{Int32}()
+    f64 = PMC.KLUWrapper.extract_lu_factors!(ex64, c64)
+    f32 = PMC.KLUWrapper.extract_lu_factors!(ex32, c32)
+    @test f64.L == f32.L
+    @test f64.U == f32.U
+    @test f64.p == f32.p
+    @test f64.q == f32.q
+    @test f64.Rs == f32.Rs
+end
+
+@testset "LUFactorExtractor ($Ti)" for Ti in (Int32, Int64)
+    @testset "first extract and inference" begin
+        n = 200
+        A = _lu_test_matrix(n, Ti, 7)
+        c = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
+        PMC.KLUWrapper.full_factor!(c, A)
+        ex = Test.@inferred PMC.KLUWrapper.LUFactorExtractor{Ti}()
+        f = Test.@inferred PMC.KLUWrapper.extract_lu_factors!(ex, c)
+        @test _lu_err(f, A) < 1e-12
+        _lu_check_structure(f, n)
+    end
+
+    @testset "pivoting and heterogeneous scaling" begin
+        A = _lu_pivoting_scaled_matrix(Ti)
         c = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
         PMC.KLUWrapper.full_factor!(c, A)
         ex = PMC.KLUWrapper.LUFactorExtractor{Ti}()
-        f = PMC.KLUWrapper.extract_lu_factors!(ex, c)
+        f = Test.@inferred PMC.KLUWrapper.extract_lu_factors!(ex, c)
+        @test f.p != f.q
+        @test maximum(f.Rs) / minimum(f.Rs) >= 1e8
         @test _lu_err(f, A) < 1e-12
-        @test LinearAlgebra.istril(f.L)
-        @test LinearAlgebra.istriu(f.U)
-        @test all(isone, LinearAlgebra.diag(f.L))
-        for M in (f.L, f.U), j in 1:200
-            @test issorted(SparseArrays.rowvals(M)[SparseArrays.nzrange(M, j)])
-        end
+        _lu_check_structure(f, size(A, 1))
+        @test iszero(_lu_measure_extract_alloc(ex, c))
     end
 
-    @testset "LUFactorExtractor: refresh after an accepted refactor" begin
-        A = SparseArrays.SparseMatrixCSC{Float64, Ti}(
-            SparseArrays.sprand(Random.MersenneTwister(7), 200, 200, 0.02) +
-            10.0 * LinearAlgebra.I,
-        )
+    @testset "refresh after an accepted refactor" begin
+        A = _lu_test_matrix(200, Ti, 7)
         c = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
         PMC.KLUWrapper.full_factor!(c, A)
         ex = PMC.KLUWrapper.LUFactorExtractor{Ti}()
         f = PMC.KLUWrapper.extract_lu_factors!(ex, c)
         p0 = copy(f.p)
+        q0 = copy(f.q)
         Lrows0 = copy(SparseArrays.rowvals(f.L))
         Urows0 = copy(SparseArrays.rowvals(f.U))
         A2 = copy(A)
         SparseArrays.nonzeros(A2) .*=
             1 .+ 1e-3 .* randn(Random.MersenneTwister(8), SparseArrays.nnz(A2))
-        @test PMC.KLUWrapper.checked_refactor!(c, A2) == true
-        f2 = PMC.KLUWrapper.extract_lu_factors!(ex, c)
+        @test PMC.KLUWrapper.checked_refactor!(c, A2)
+        f2 = Test.@inferred PMC.KLUWrapper.extract_lu_factors!(ex, c)
         @test f2 === f
         @test f2.p == p0
+        @test f2.q == q0
         @test SparseArrays.rowvals(f2.L) == Lrows0
         @test SparseArrays.rowvals(f2.U) == Urows0
         @test _lu_err(f2, A2) < 1e-12
-        PMC.KLUWrapper.extract_lu_factors!(ex, c)
-        @test (@allocated PMC.KLUWrapper.extract_lu_factors!(ex, c)) == 0
+        @test iszero(_lu_measure_extract_alloc(ex, c))
     end
 
-    @testset "LUFactorExtractor: rebuild after a rejected refactor" begin
+    @testset "rebuild after a rejected refactor" begin
         I3 = repeat(1:3, 3)
         J3 = repeat(1:3; inner = 3)
         A1 = SparseArrays.SparseMatrixCSC{Float64, Ti}(
@@ -165,7 +230,7 @@ for Ti in (Int32, Int64)
         ex = PMC.KLUWrapper.LUFactorExtractor{Ti}()
         f = PMC.KLUWrapper.extract_lu_factors!(ex, c)
         @test f.p == [1, 2, 3]
-        @test PMC.KLUWrapper.checked_refactor!(c, A3) == false
+        @test !PMC.KLUWrapper.checked_refactor!(c, A3)
         @test PMC.KLUWrapper.factor_epoch(c) == 2
         f3 = PMC.KLUWrapper.extract_lu_factors!(ex, c)
         @test f3 !== f
@@ -173,47 +238,8 @@ for Ti in (Int32, Int64)
         @test _lu_err(f3, A3) < 1e-12
     end
 
-    @testset "LUFactorExtractor: errors and cache identity" begin
-        A = SparseArrays.SparseMatrixCSC{Float64, Ti}(
-            SparseArrays.sprand(Random.MersenneTwister(7), 200, 200, 0.02) +
-            10.0 * LinearAlgebra.I,
-        )
-        c = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
-        PMC.KLUWrapper.full_factor!(c, A)
-        ex = PMC.KLUWrapper.LUFactorExtractor{Ti}()
-        f = PMC.KLUWrapper.extract_lu_factors!(ex, c)
-        T = SparseArrays.SparseMatrixCSC{Float64, Ti}(
-            SparseArrays.sparse([2.0 1 0; 0 2 1; 0 0 2]),
-        )
-        cT = PMC.KLUWrapper.KLULinSolveCache(T; btf = true)
-        PMC.KLUWrapper.full_factor!(cT, T)
-        @test_throws ArgumentError PMC.KLUWrapper.extract_lu_factors!(ex, cT)
-        @test PMC.KLUWrapper.extract_lu_factors!(ex, c) === f
-        cs = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
-        PMC.KLUWrapper.symbolic_factor!(cs, A)
-        @test_throws ArgumentError PMC.KLUWrapper.extract_lu_factors!(ex, cs)
-        c1 = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
-        PMC.KLUWrapper.full_factor!(c1, A)
-        A_c2 = SparseArrays.SparseMatrixCSC{Float64, Ti}(
-            SparseArrays.sprand(Random.MersenneTwister(9), 200, 200, 0.02) +
-            10.0 * LinearAlgebra.I,
-        )
-        c2 = PMC.KLUWrapper.KLULinSolveCache(A_c2; btf = false)
-        PMC.KLUWrapper.full_factor!(c2, A_c2)
-        PMC.KLUWrapper.extract_lu_factors!(ex, c1)
-        @test _lu_err(PMC.KLUWrapper.extract_lu_factors!(ex, c2), A_c2) < 1e-12
-        _extract_then_drop!(ex, A)
-        GC.gc()
-        @test ex.cache_ref.value === nothing
-    end
-end
-
-@testset "LUFactorExtractor: rebuild after a new pattern" begin
-    for Ti in (Int32, Int64)
-        A = SparseArrays.SparseMatrixCSC{Float64, Ti}(
-            SparseArrays.sprand(Random.MersenneTwister(7), 200, 200, 0.02) +
-            10.0 * LinearAlgebra.I,
-        )
+    @testset "rebuild after a new pattern" begin
+        A = _lu_test_matrix(200, Ti, 7)
         B = SparseArrays.SparseMatrixCSC{Float64, Ti}(
             SparseArrays.sprand(Random.MersenneTwister(21), 200, 200, 0.06) +
             10.0 * LinearAlgebra.I,
@@ -228,5 +254,69 @@ end
         @test fB !== fA
         @test SparseArrays.nnz(fB.L) != SparseArrays.nnz(fA.L)
         @test _lu_err(fB, B) < 1e-12
+    end
+
+    @testset "errors, dropped numeric recovery, lean guard, and cache identity" begin
+        A = _lu_test_matrix(200, Ti, 7)
+        c = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
+        PMC.KLUWrapper.full_factor!(c, A)
+        ex = PMC.KLUWrapper.LUFactorExtractor{Ti}()
+        f = PMC.KLUWrapper.extract_lu_factors!(ex, c)
+
+        T = SparseArrays.SparseMatrixCSC{Float64, Ti}(
+            SparseArrays.sparse([2.0 1 0; 0 2 1; 0 0 2]),
+        )
+        cT = PMC.KLUWrapper.KLULinSolveCache(T; btf = true)
+        PMC.KLUWrapper.full_factor!(cT, T)
+        @test_throws ArgumentError PMC.KLUWrapper.extract_lu_factors!(ex, cT)
+        @test PMC.KLUWrapper.extract_lu_factors!(ex, c) === f
+
+        cs = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
+        PMC.KLUWrapper.symbolic_factor!(cs, A)
+        @test_throws ArgumentError PMC.KLUWrapper.extract_lu_factors!(ex, cs)
+
+        # Failed numeric_refactor! drops numeric; extract_lu_factors! errors until recovery.
+        I3 = repeat(1:3, 3)
+        J3 = repeat(1:3; inner = 3)
+        A3_ok = SparseArrays.SparseMatrixCSC{Float64, Ti}(
+            SparseArrays.sparse(I3, J3, vec([1.0 2 1; 8 1 1; 1 1 4]), 3, 3),
+        )
+        A3_sing = SparseArrays.SparseMatrixCSC{Float64, Ti}(
+            SparseArrays.sparse(I3, J3, zeros(9), 3, 3),
+        )
+        cdrop = PMC.KLUWrapper.KLULinSolveCache(A3_ok; btf = false)
+        PMC.KLUWrapper.full_factor!(cdrop, A3_ok)
+        ex_drop = PMC.KLUWrapper.LUFactorExtractor{Ti}()
+        f_drop0 = PMC.KLUWrapper.extract_lu_factors!(ex_drop, cdrop)
+        @test_throws LinearAlgebra.SingularException PMC.KLUWrapper.numeric_refactor!(
+            cdrop,
+            A3_sing,
+        )
+        @test cdrop.numeric == C_NULL
+        @test_throws ArgumentError PMC.KLUWrapper.extract_lu_factors!(ex_drop, cdrop)
+        PMC.KLUWrapper.numeric_refactor!(cdrop, A3_ok)
+        f_rec = PMC.KLUWrapper.extract_lu_factors!(ex_drop, cdrop)
+        @test f_rec !== f_drop0
+        @test _lu_err(f_rec, A3_ok) < 1e-12
+
+        # Active lean factorization rejects extract_lu_factors!.
+        c_lean = PMC.KLUWrapper.KLULinSolveCache(A3_ok; btf = false)
+        PMC.KLUWrapper.full_factor!(c_lean, A3_ok)
+        plan = PMC.KLUWrapper.build_lean_plan(A3_ok)
+        PMC.KLUWrapper.set_lean_plan!(c_lean, plan)
+        PMC.KLUWrapper.numeric_refactor!(c_lean, A3_ok)
+        @test PMC.KLUWrapper.lean_active(c_lean)
+        @test_throws ErrorException PMC.KLUWrapper.extract_lu_factors!(ex_drop, c_lean)
+
+        c1 = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
+        PMC.KLUWrapper.full_factor!(c1, A)
+        A_c2 = _lu_test_matrix(200, Ti, 9)
+        c2 = PMC.KLUWrapper.KLULinSolveCache(A_c2; btf = false)
+        PMC.KLUWrapper.full_factor!(c2, A_c2)
+        PMC.KLUWrapper.extract_lu_factors!(ex, c1)
+        @test _lu_err(PMC.KLUWrapper.extract_lu_factors!(ex, c2), A_c2) < 1e-12
+        _lu_extract_then_drop!(ex, A)
+        GC.gc()
+        @test isnothing(ex.cache_ref.value)
     end
 end
