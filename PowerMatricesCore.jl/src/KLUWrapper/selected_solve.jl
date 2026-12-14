@@ -160,7 +160,7 @@ Buffers for one selected-row transposed solve, built once from the factors
 `f` of a square matrix `A` with `L * U == Diagonal(Rs) \\ A[p, q]`.
 The struct keeps `f` itself, so an in-place value refresh of `f` needs no
 rebuild. A new factorization produces new factor objects and needs a new
-`SelectedRowsSolve`.
+`SelectedRowsSolve`; [`selected_tsolve!`](@ref) throws on the replaced factors.
 
 `N` is the set of nodes that `rows` depend on through the columns of `L`.
 
@@ -337,8 +337,9 @@ in-place value refresh of `s.f` needs no rebuild. Not thread-safe.
 
 Errors: `DimensionMismatch` when `size(X)` is not `(length(s.rows), size(B, 2))`,
 when `size(B, 1)` differs from `n`, when any vector of `ws` does not have
-length `n`, or when a mutated `s.f` no longer matches the `n × n` factor buffer
-lengths; `ArgumentError` when `X` aliases `B`, `ws`, or `s.f`.
+length `n`, when a mutated `s.f` no longer matches the `n × n` factor buffer
+lengths, or when `extract_lu_factors!` replaced `s.f` after a new factorization;
+`ArgumentError` when `X` aliases `B`, `ws`, or `s.f`.
 """
 function selected_tsolve!(
     X::StridedMatrix{Float64},
@@ -348,6 +349,11 @@ function selected_tsolve!(
 )
     f = s.f
     n = length(s.qinv)
+    (isempty(f.Rs) && n > 0) && throw(
+        DimensionMismatch(
+            "selected_tsolve!: extract_lu_factors! replaced s.f after a new factorization; build a new SelectedRowsSolve from the returned factors.",
+        ),
+    )
     size(X) == (length(s.rows), size(B, 2)) || throw(
         DimensionMismatch(
             "X has size $(size(X)); expected $((length(s.rows), size(B, 2))).",

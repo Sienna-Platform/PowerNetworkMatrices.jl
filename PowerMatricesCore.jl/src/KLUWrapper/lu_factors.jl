@@ -366,7 +366,8 @@ Extract the factors of the current KLU numeric factorization in `cache` into
 `ex.factors` and return `ex.factors`. On a warm hit (`ex.cache_ref` and
 `ex.epoch` match `cache`), mutates `ex.factors.L`, `ex.factors.U`, and
 `ex.factors.Rs` in place with zero allocations; on a cold miss, allocates new
-buffers and replaces `ex.factors`. Not thread-safe.
+buffers and replaces `ex.factors`. A cold miss empties `Rs` of the replaced
+factors, so a [`SelectedRowsSolve`](@ref) built on them throws. Not thread-safe.
 
 Requires `btf = false` on `cache` (a single diagonal block). Throws
 `ArgumentError` if `cache` has no numeric factorization or uses multiple BTF
@@ -466,6 +467,8 @@ function extract_lu_factors!(
         ex.permU = permU
         ex.invL = _first_inversion(lp, li)
         ex.invU = _first_inversion(up, ui)
+        # Empty Rs makes a SelectedRowsSolve on the replaced factors throw.
+        empty!(ex.factors.Rs)
         ex.factors = factors
         ex.cache_ref = WeakRef(cache)
         ex.epoch = factor_epoch(cache)

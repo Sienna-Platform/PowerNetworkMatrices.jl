@@ -238,9 +238,15 @@ end
     c3 = PMC.KLUWrapper.KLULinSolveCache(A1; btf = false)
     PMC.KLUWrapper.full_factor!(c3, A1)
     ex3 = PMC.KLUWrapper.LUFactorExtractor{Ti}()
-    PMC.KLUWrapper.extract_lu_factors!(ex3, c3)
+    f1 = PMC.KLUWrapper.extract_lu_factors!(ex3, c3)
+    s1 = PMC.KLUWrapper.SelectedRowsSolve(f1, [1, 3])
+    ws1 = PMC.KLUWrapper.SelectedRowsWorkspace(s1)
     @test !PMC.KLUWrapper.checked_refactor!(c3, A3)
     f3 = PMC.KLUWrapper.extract_lu_factors!(ex3, c3)
+    @test f3 !== f1
+    @test_throws "replaced s.f" PMC.KLUWrapper.selected_tsolve!(
+        fill(NaN, 2, 2), s1, B3, ws1,
+    )
     s3 = PMC.KLUWrapper.SelectedRowsSolve(f3, [1, 3])
     ws3 = PMC.KLUWrapper.SelectedRowsWorkspace(s3)
     X3 = fill(NaN, 2, 2)
