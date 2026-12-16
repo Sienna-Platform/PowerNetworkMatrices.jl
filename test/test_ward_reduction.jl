@@ -240,3 +240,25 @@ end
         @test wr.reverse_bus_search_map[b] == boundary_buses[argmin(distances)]
     end
 end
+
+@testset "Ward reduction maps an external bus to the boundary bus it is tied to most tightly" begin
+    # Bus 103 is external. It is tied to boundary bus 102 by a short line and to boundary
+    # bus 101 by a long one, and bus 101 has a strong shunt to ground. The shunt makes
+    # every transfer impedance into 101 small, but 102 is still the electrically closer bus.
+    sys = PSB.build_system(PSB.PSIDSystems, "3 Bus Inverter Base")
+    set_x!(get_component(Line, sys, "BUS 1-BUS 2-i_1"), 0.9)
+    set_x!(get_component(Line, sys, "BUS 1-BUS 3-i_1"), 0.9)
+    set_x!(get_component(Line, sys, "BUS 2-BUS 3-i_1"), 0.05)
+    add_component!(
+        sys,
+        FixedAdmittance(;
+            name = "shunt_bus_1",
+            available = true,
+            bus = get_component(ACBus, sys, "BUS 1"),
+            Y = complex(0.0, -10.0),
+        ),
+    )
+    ybus = Ybus(sys; network_reductions = NetworkReduction[WardReduction([101, 102])])
+    wr = get_network_reduction_data(ybus)
+    @test wr.reverse_bus_search_map[103] == 102
+end
