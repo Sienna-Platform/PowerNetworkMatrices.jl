@@ -23,6 +23,9 @@ end
 
 function _validate_factors(f::SparseLUFactors)::Tuple{Int, Vector{Int}, Vector{Int}}
     n = size(f.L, 1)
+    iszero(n) && throw(
+        ArgumentError("SelectedRowsSolve: the factors are 0 × 0; extract them first."),
+    )
     size(f.L) == (n, n) || throw(
         DimensionMismatch(
             "SelectedRowsSolve: L has size $(size(f.L)); expected ($n, $n).",
@@ -121,32 +124,34 @@ function _validate_factors(f::SparseLUFactors)::Tuple{Int, Vector{Int}, Vector{I
     return (n, pinv, qinv)
 end
 
-# Two-pass counting transpose of the sparsity pattern of U without allocating nzval.
+# Two-pass counting transpose of the strict upper pattern of U. `_validate_factors`
+# guarantees the diagonal is the last entry of each column. `colptr[r + 1]` is the fill
+# cursor of row `r`, and it ends at the start of row `r + 1`.
 function _transpose_pattern(
     U::SparseMatrixCSC{Float64, Int},
 )::Tuple{Vector{Int}, Vector{Int}}
     n = size(U, 1)
     colptr = zeros(Int, n + 1)
     Urow = rowvals(U)
-    nnz_u = 0
     @inbounds for j in 1:n
-        for idx in nzrange(U, j)
+        for idx in first(nzrange(U, j)):(last(nzrange(U, j)) - 1)
             colptr[Urow[idx] + 1] += 1
-            nnz_u += 1
         end
     end
     colptr[1] = 1
+    start = 1
     @inbounds for r in 1:n
-        colptr[r + 1] += colptr[r]
+        count = colptr[r + 1]
+        colptr[r + 1] = start
+        start += count
     end
-    next_pos = copy(colptr)
-    rowval = Vector{Int}(undef, nnz_u)
+    rowval = Vector{Int}(undef, start - 1)
     @inbounds for j in 1:n
-        for idx in nzrange(U, j)
+        for idx in first(nzrange(U, j)):(last(nzrange(U, j)) - 1)
             r = Urow[idx]
-            pos = next_pos[r]
+            pos = colptr[r + 1]
             rowval[pos] = j
-            next_pos[r] = pos + 1
+            colptr[r + 1] = pos + 1
         end
     end
     return (colptr, rowval)
@@ -167,12 +172,13 @@ rebuild. A new factorization produces new factor objects and needs a new
 Fields: `rows` holds the selected rows; `sel` holds those rows in factored-system
 positions; `qinv` holds the inverse column permutation; `norder` holds the nodes
 of `N` in descending order; `ut_colptr` and `ut_rowval` hold the column
-pointers and row indices of `transpose(U)`.
+pointers and row indices of the strict lower part of `transpose(U)`; `lnz` and
+`unz` hold the stored entry counts of `f.L` and `f.U`.
 
 Errors:
 - `DimensionMismatch` when `f.L` or `f.U` is not square `n × n`, or when `f.p`,
   `f.q`, or `f.Rs` does not have length `n`.
-- `ArgumentError` when `rows` contains `Bool` values, an index outside `1:n`,
+- `ArgumentError` when `f` is `0 × 0`, when `rows` contains `Bool` values, an index outside `1:n`,
   or duplicate indices; when `f.p` or `f.q` is not a permutation of `1:n`;
   when `f.Rs` has non-positive or non-finite entries; when `f.L` is not unit
   lower triangular with finite entries and sorted row indices; or when `f.U` is
@@ -187,36 +193,41 @@ struct SelectedRowsSolve
     norder::Vector{Int}
     ut_colptr::Vector{Int}
     ut_rowval::Vector{Int}
+    lnz::Int
+    unz::Int
 
     function SelectedRowsSolve(f::SparseLUFactors, rows::AbstractVector{<:Integer})
         n, pinv, qinv = _validate_factors(f)
         rows_vec = _to_row_indices(rows, n)
-        seen_row = falses(n)
-        for r in rows_vec
-            seen_row[r] && throw(ArgumentError("SelectedRowsSolve: row $r appears twice."))
-            seen_row[r] = true
-        end
-        sel = pinv[rows_vec]
-        Lrow = rowvals(f.L)
+        sel = Vector{Int}(undef, length(rows_vec))
         seen = falses(n)
-        seen[sel] .= true
-        nodes = copy(sel)
-        stack = copy(sel)
-        while !isempty(stack)
-            k = pop!(stack)
-            rl = nzrange(f.L, k)
-            for idx in (first(rl) + 1):last(rl)
-                m = Lrow[idx]
-                if !seen[m]
-                    seen[m] = true
-                    push!(nodes, m)
-                    push!(stack, m)
-                end
+        for (i, r) in enumerate(rows_vec)
+            k = pinv[r]
+            seen[k] && throw(ArgumentError("SelectedRowsSolve: row $r appears twice."))
+            seen[k] = true
+            sel[i] = k
+        end
+        # L has rows below the diagonal only, so 1:n is a topological order.
+        Lrow = rowvals(f.L)
+        for k in 1:n
+            seen[k] || continue
+            for idx in (first(nzrange(f.L, k)) + 1):last(nzrange(f.L, k))
+                seen[Lrow[idx]] = true
             end
         end
-        sort!(nodes; rev = true)
+        nodes = reverse!(findall(seen))
         ut_colptr, ut_rowval = _transpose_pattern(f.U)
-        return new(f, rows_vec, sel, qinv, nodes, ut_colptr, ut_rowval)
+        return new(
+            f,
+            rows_vec,
+            sel,
+            qinv,
+            nodes,
+            ut_colptr,
+            ut_rowval,
+            SparseArrays.nnz(f.L),
+            SparseArrays.nnz(f.U),
+        )
     end
 end
 
@@ -256,7 +267,7 @@ mutable struct SelectedRowsWorkspace
             zeros(Int, n),
             0,
             Vector{Int}(undef, n),
-            zeros(Int, n),
+            Vector{Int}(undef, n),
             Vector{Int}(undef, n),
         )
     end
@@ -267,8 +278,9 @@ end
 
 Run iterative depth-first search from the seeds `qinv[r]`, where `r` runs over
 the stored rows of column `j` of `B`, through the pattern `(colptr, rowval)` of
-`transpose(U)`. From node `k`, follow `rowval[colptr[k]:(colptr[k + 1] - 1)]`
-and skip `m == k`. Mark visited nodes with `ws.stamp` and reset `ws.mark` only
+`transpose(U)`, which holds no diagonal entries. From node `k`, follow
+`rowval[colptr[k]:(colptr[k + 1] - 1)]`. `ws.ptr[t]` keeps the edge cursor of
+the node at stack depth `t` while the search descends. Mark visited nodes with `ws.stamp` and reset `ws.mark` only
 when `ws.stamp` reaches `typemax(Int)`. Store the postorder visit in
 `ws.post_f[1:len]`, so `ws.post_f[len:-1:1]` is a topological order of the
 reach. Return `len`.
@@ -293,30 +305,36 @@ function _reach!(
     post_f = ws.post_f
     Brow = rowvals(B)
     len = 0
-    top = 0
     @inbounds for idx in nzrange(B, j)
         k = qinv[Brow[idx]]
         mark[k] == stamp && continue
         mark[k] = stamp
-        ptr[k] = colptr[k]
-        top += 1
-        stack[top] = k
-        while top >= 1
-            kk = stack[top]
-            e = ptr[kk]
-            if e < colptr[kk + 1]
-                ptr[kk] = e + 1
+        top = 1
+        stack[1] = k
+        kk = k
+        e = colptr[k]
+        e_end = colptr[k + 1]
+        while true
+            if e < e_end
                 m = rowval[e]
-                if m != kk && mark[m] != stamp
+                e += 1
+                if mark[m] != stamp
                     mark[m] = stamp
-                    ptr[m] = colptr[m]
+                    ptr[top] = e
                     top += 1
                     stack[top] = m
+                    kk = m
+                    e = colptr[m]
+                    e_end = colptr[m + 1]
                 end
             else
                 len += 1
                 post_f[len] = kk
                 top -= 1
+                iszero(top) && break
+                kk = stack[top]
+                e = ptr[top]
+                e_end = colptr[kk + 1]
             end
         end
     end
@@ -337,8 +355,8 @@ in-place value refresh of `s.f` needs no rebuild. Not thread-safe.
 
 Errors: `DimensionMismatch` when `size(X)` is not `(length(s.rows), size(B, 2))`,
 when `size(B, 1)` differs from `n`, when any vector of `ws` does not have
-length `n`, when a mutated `s.f` no longer matches the `n × n` factor buffer
-lengths, or when `extract_lu_factors!` replaced `s.f` after a new factorization;
+length `n`, when a mutated `s.f` no longer has the size or the stored entry
+counts of the factors that built `s`, or when `extract_lu_factors!` replaced `s.f` after a new factorization;
 `ArgumentError` when `X` aliases `B`, `ws`, or `s.f`.
 """
 function selected_tsolve!(
@@ -349,7 +367,7 @@ function selected_tsolve!(
 )
     f = s.f
     n = length(s.qinv)
-    (isempty(f.Rs) && n > 0) && throw(
+    isempty(f.Rs) && throw(
         DimensionMismatch(
             "selected_tsolve!: extract_lu_factors! replaced s.f after a new factorization; build a new SelectedRowsSolve from the returned factors.",
         ),
@@ -380,13 +398,15 @@ function selected_tsolve!(
         length(f.Rs) == n &&
         length(getcolptr(f.L)) == n + 1 &&
         length(getcolptr(f.U)) == n + 1 &&
-        length(rowvals(f.L)) >= SparseArrays.nnz(f.L) &&
-        length(nonzeros(f.L)) >= SparseArrays.nnz(f.L) &&
-        length(rowvals(f.U)) >= SparseArrays.nnz(f.U) &&
-        length(nonzeros(f.U)) >= SparseArrays.nnz(f.U)
+        SparseArrays.nnz(f.L) == s.lnz &&
+        SparseArrays.nnz(f.U) == s.unz &&
+        length(rowvals(f.L)) >= s.lnz &&
+        length(nonzeros(f.L)) >= s.lnz &&
+        length(rowvals(f.U)) >= s.unz &&
+        length(nonzeros(f.U)) >= s.unz
     ) || throw(
         DimensionMismatch(
-            "selected_tsolve!: factor buffers in s.f do not match the $n-by-$n factorization.",
+            "selected_tsolve!: s.f holds $(SparseArrays.nnz(f.L)) L and $(SparseArrays.nnz(f.U)) U entries; the $n-by-$n factorization has $(s.lnz) and $(s.unz).",
         ),
     )
     Base.require_one_based_indexing(X)
@@ -453,9 +473,10 @@ function selected_tsolve!(
         for t in 1:nf
             w[post_f[t]] = 0.0
         end
-        for k in norder
-            v[k] = 0.0
-        end
+    end
+    # Each column writes v[k] for every k in norder before it reads it.
+    @inbounds for k in norder
+        v[k] = 0.0
     end
     return X
 end

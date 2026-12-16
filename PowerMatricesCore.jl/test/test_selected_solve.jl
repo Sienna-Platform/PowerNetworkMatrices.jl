@@ -523,6 +523,28 @@ end
     @test_throws DimensionMismatch PMC.KLUWrapper.selected_tsolve!(
         sm.X, sm.s, sm.B, sm.ws,
     )
+
+    # dropzeros! after a zero diagonal empties a U column.
+    sm = _ss_small_solve()
+    sm.f.U[1, 1] = 0.0
+    SparseArrays.dropzeros!(sm.f.U)
+    @test_throws DimensionMismatch PMC.KLUWrapper.selected_tsolve!(
+        sm.X, sm.s, sm.B, sm.ws,
+    )
+
+    sm = _ss_small_solve()
+    SparseArrays.nonzeros(sm.f.L)[end] = 0.0
+    SparseArrays.dropzeros!(sm.f.L)
+    @test_throws DimensionMismatch PMC.KLUWrapper.selected_tsolve!(
+        sm.X, sm.s, sm.B, sm.ws,
+    )
+end
+
+@testset "SelectedRowsSolve: 0 × 0 placeholder factors throw ArgumentError" begin
+    @test_throws ArgumentError PMC.KLUWrapper.SelectedRowsSolve(
+        PMC.KLUWrapper.LUFactorExtractor{Int64}().factors,
+        Int[],
+    )
 end
 
 @testset "selected_tsolve!: aliasing ws or s.f throws ArgumentError" begin

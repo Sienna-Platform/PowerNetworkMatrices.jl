@@ -1196,7 +1196,8 @@ factorization and pause the lean path, so the next `numeric_refactor!` pivots af
 """
 function cold_restart!(cache::KLULinSolveCache)
     return _with_owner(cache) do
-        drop_numeric!(cache)
+        cache.lean_active = false
+        _drop_numeric!(cache)
         cache.lean_paused = true
         cache.cold_retries += 1
         return cache
@@ -1243,7 +1244,8 @@ function _pivoted_factor_unchecked!(
     snapshot::Bool,
 ) where {Tv, Ti}
     _require_symbolic!(cache, op)
-    drop_numeric!(cache)
+    cache.lean_active = false
+    _drop_numeric!(cache)
     Anz = nonzeros(A)
     common = _common(cache)
     num = GC.@preserve cache Anz _factor_call(
@@ -1328,20 +1330,14 @@ function checked_refactor!(
             error("checked_refactor!: matrix A contains non-finite values.")
         if cache.numeric == C_NULL ||
            (cache.rcond0_epoch != cache.factor_epoch && !cache.numeric_fresh)
-            _pivoted_factor_unchecked!(cache, A, "checked_refactor!", false)
-            _set_baseline!(cache)
-            _snapshot_values!(cache, Anz)
-            return false
+            return _repivot!(cache, A, Anz)
         elseif cache.rcond0_epoch != cache.factor_epoch
             r = _rcond!(cache)
             if isfinite(r) && r > 0.0
                 cache.rcond0 = r
                 cache.rcond0_epoch = cache.factor_epoch
             else
-                _pivoted_factor_unchecked!(cache, A, "checked_refactor!", false)
-                _set_baseline!(cache)
-                _snapshot_values!(cache, Anz)
-                return false
+                return _repivot!(cache, A, Anz)
             end
         end
         common = _common(cache)
@@ -1358,11 +1354,19 @@ function checked_refactor!(
                 return true
             end
         end
-        _pivoted_factor_unchecked!(cache, A, "checked_refactor!", false)
-        _set_baseline!(cache)
-        _snapshot_values!(cache, Anz)
-        return false
+        return _repivot!(cache, A, Anz)
     end
+end
+
+function _repivot!(
+    cache::KLULinSolveCache{Float64, Ti},
+    A::SparseMatrixCSC{Float64, Ti},
+    Anz::Vector{Float64},
+)::Bool where {Ti}
+    _pivoted_factor_unchecked!(cache, A, "checked_refactor!", false)
+    _set_baseline!(cache)
+    _snapshot_values!(cache, Anz)
+    return false
 end
 
 function _set_baseline!(cache::KLULinSolveCache{Float64, Ti})::Nothing where {Ti}

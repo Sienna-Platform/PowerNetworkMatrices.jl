@@ -53,6 +53,17 @@ function _lu_measure_extract_alloc(ex, c)
     return @allocated PMC.KLUWrapper.extract_lu_factors!(ex, c)
 end
 
+function _lu_lean_cache(
+    A::SparseArrays.SparseMatrixCSC{Float64, Ti};
+    btf = false,
+) where {Ti}
+    c = PMC.KLUWrapper.KLULinSolveCache(A; btf = btf)
+    PMC.KLUWrapper.full_factor!(c, A)
+    PMC.KLUWrapper.set_lean_plan!(c, PMC.KLUWrapper.build_lean_plan(A))
+    PMC.KLUWrapper.numeric_refactor!(c, A)
+    return c
+end
+
 function _lu_sort_cache!(c::PMC.KLUWrapper.KLULinSolveCache{Float64, Int32})
     return GC.@preserve c PMC.KLUWrapper.klu_sort(
         reinterpret(PMC.KLUWrapper.SymbolicPtr32, c.symbolic),
@@ -336,15 +347,6 @@ end
         @test f_rec !== f_drop0
         @test _lu_err(f_rec, A3_ok) < 1e-12
 
-        # Active lean factorization rejects extract_lu_factors!.
-        c_lean = PMC.KLUWrapper.KLULinSolveCache(A3_ok; btf = false)
-        PMC.KLUWrapper.full_factor!(c_lean, A3_ok)
-        plan = PMC.KLUWrapper.build_lean_plan(A3_ok)
-        PMC.KLUWrapper.set_lean_plan!(c_lean, plan)
-        PMC.KLUWrapper.numeric_refactor!(c_lean, A3_ok)
-        @test PMC.KLUWrapper.lean_active(c_lean)
-        @test_throws ErrorException PMC.KLUWrapper.extract_lu_factors!(ex_drop, c_lean)
-
         # A shortened caller-visible Rs vector fails before calling klu_extract.
         c_rs = PMC.KLUWrapper.KLULinSolveCache(A3_ok; btf = false)
         PMC.KLUWrapper.full_factor!(c_rs, A3_ok)
@@ -437,5 +439,111 @@ end
         @test f3 === f
         @test _lu_err(f3, A2) < 1e-12
         @test iszero(_lu_measure_extract_alloc(ex, c))
+    end
+
+    @testset "lean-active extraction" begin
+        KW = PMC.KLUWrapper
+        n = 200
+        A = _lu_test_matrix(n, Ti, 7)
+        c = _lu_lean_cache(A)
+        @test KW.lean_active(c)
+        ex = KW.LUFactorExtractor{Ti}()
+        f = KW.extract_lu_factors!(ex, c)
+        @test _lu_err(f, A) < 1e-12
+        @test all(isone, f.Rs)
+        _lu_check_structure(f, n)
+        @test f.p == Int.(c.lean_plan.p)
+        @test f.q == Int.(c.lean_plan.q)
+
+        # Warm refresh after a lean refactor with new values keeps the object.
+        A2 = copy(A)
+        SparseArrays.nonzeros(A2) .*=
+            1 .+ 1e-3 .* randn(Random.MersenneTwister(19), SparseArrays.nnz(A2))
+        KW.numeric_refactor!(c, A2)
+        @test KW.lean_active(c)
+        f2 = KW.extract_lu_factors!(ex, c)
+        @test f2 === f
+        @test _lu_err(f2, A2) < 1e-12
+        @test iszero(_lu_measure_extract_alloc(ex, c))
+
+        # selected_tsolve! on lean factors matches a dense transposed solve.
+        rows = sort(Random.randperm(Random.MersenneTwister(13), n)[1:20])
+        B = SparseArrays.sprand(Random.MersenneTwister(12), n, 16, 0.03)
+        s = KW.SelectedRowsSolve(f2, rows)
+        ws = KW.SelectedRowsWorkspace(s)
+        X = zeros(length(rows), size(B, 2))
+        KW.selected_tsolve!(X, s, B, ws)
+        Xref = (transpose(Matrix(A2)) \ Matrix(B))[rows, :]
+        @test maximum(abs, X - Xref) <= 1e-10 * maximum(abs, Xref)
+
+        # A new lean plan changes the pivot order: cold miss, old solve throws.
+        D = SparseArrays.SparseMatrixCSC{Float64, Ti}(
+            SparseArrays.sparse([4.0 1 0.5 0.2; 1 5 0.3 0.1; 0.5 0.3 6 1; 0.2 0.1 1 7]),
+        )
+        cd = _lu_lean_cache(D)
+        exd = KW.LUFactorExtractor{Ti}()
+        fd = KW.extract_lu_factors!(exd, cd)
+        sd = KW.SelectedRowsSolve(fd, [1, 3])
+        wsd = KW.SelectedRowsWorkspace(sd)
+        Bd = SparseArrays.sparse(Float64[1 0; 0 1; 0 0; 0 0])
+        Xd = zeros(2, 2)
+        plan = cd.lean_plan
+        KW.swap_lean_columns!(cd, plan, [(1, 2)])
+        @test cd.lean_plan !== plan
+        KW.numeric_refactor!(cd, D)
+        @test KW.lean_active(cd)
+        fd2 = KW.extract_lu_factors!(exd, cd)
+        @test fd2 !== fd
+        @test fd2.q != fd.q
+        @test _lu_err(fd2, D) < 1e-12
+        @test isempty(fd.Rs)
+        @test_throws DimensionMismatch KW.selected_tsolve!(Xd, sd, Bd, wsd)
+        @test iszero(_lu_measure_extract_alloc(exd, cd))
+
+        # Lean reject, then KLU factor: the source switches to KLU.
+        Dbad = copy(D)
+        SparseArrays.nonzeros(Dbad)[1:4] .= 1e-12
+        KW.numeric_refactor!(cd, Dbad)
+        @test !KW.lean_active(cd)
+        Dk = D
+        KW.pause_lean!(cd, true)
+        KW.numeric_refactor!(cd, Dk)
+        @test !KW.lean_active(cd)
+        fk = KW.extract_lu_factors!(exd, cd)
+        @test fk !== fd2
+        @test _lu_err(fk, Dk) < 1e-12
+        @test exd.lean_plan === PMC.KLUWrapper._NO_LEAN_PLAN
+        KW.pause_lean!(cd, false)
+        KW.numeric_refactor!(cd, Dk)
+        @test KW.lean_active(cd)
+        fl = KW.extract_lu_factors!(exd, cd)
+        @test fl !== fk
+        @test all(isone, fl.Rs)
+        @test _lu_err(fl, Dk) < 1e-12
+
+        # A btf = true cache with an active lean plan still extracts.
+        cb = _lu_lean_cache(A; btf = true)
+        @test KW.lean_active(cb)
+        fb = KW.extract_lu_factors!(KW.LUFactorExtractor{Ti}(), cb)
+        @test _lu_err(fb, A) < 1e-12
+
+        # After a lean reject, a multi-block btf = true cache has a KLU source and throws.
+        B1 = SparseArrays.sparse([4.0 1 0.5; 1 5 0.3; 0.5 0.3 6])
+        A2b = SparseArrays.SparseMatrixCSC{Float64, Ti}(SparseArrays.blockdiag(B1, B1))
+        c2b = _lu_lean_cache(A2b; btf = true)
+        ex2b = KW.LUFactorExtractor{Ti}()
+        @test _lu_err(KW.extract_lu_factors!(ex2b, c2b), A2b) < 1e-12
+        A2bad = copy(A2b)
+        SparseArrays.nonzeros(A2bad)[1] = 1e-14
+        KW.numeric_refactor!(c2b, A2bad)
+        @test !KW.lean_active(c2b)
+        @test_throws ArgumentError KW.extract_lu_factors!(ex2b, c2b)
+
+        # No factorization at all throws with context.
+        ce = KW.KLULinSolveCache(A; btf = false)
+        KW.set_lean_plan!(ce, KW.build_lean_plan(A))
+        @test_throws ArgumentError KW.extract_lu_factors!(KW.LUFactorExtractor{Ti}(), ce)
+        KW.drop_numeric!(c)
+        @test_throws ArgumentError KW.extract_lu_factors!(ex, c)
     end
 end

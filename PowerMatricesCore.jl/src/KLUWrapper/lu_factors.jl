@@ -186,12 +186,17 @@ function _sort_perm(
 end
 
 # Sort one raw KLU factor by column and copy `vals` using the resulting `perm`.
+# Already sorted columns skip the transposes and get the identity `perm`.
 function _sorted_factor(
     n::Int,
     colptr::Vector{Ti},
     rowidx::Vector{Ti},
     vals::Vector{Float64},
 )::Tuple{SparseMatrixCSC{Float64, Int}, Vector{Int}} where {Ti <: Union{Int32, Int64}}
+    if iszero(_first_inversion(colptr, rowidx))
+        M = SparseMatrixCSC(n, n, Int.(colptr) .+ 1, Int.(rowidx) .+ 1, copy(vals))
+        return M, collect(1:length(vals))
+    end
     sorted_idx = _sorted_index_matrix(n, colptr, rowidx)
     perm = sorted_idx.nzval
     M = SparseMatrixCSC(
@@ -216,12 +221,31 @@ function _validate_extract_input(
     return nothing
 end
 
+@inline function _sort_call(c::KLULinSolveCache{Float64, Int32})::Cint
+    return GC.@preserve c klu_sort(
+        reinterpret(SymbolicPtr32, c.symbolic),
+        reinterpret(NumericPtr32, c.numeric),
+        _common(c),
+    )
+end
+
+@inline function _sort_call(c::KLULinSolveCache{Float64, Int64})::Cint
+    return GC.@preserve c klu_l_sort(
+        reinterpret(SymbolicPtr, c.symbolic),
+        reinterpret(NumericPtr, c.numeric),
+        _common(c),
+    )
+end
+
+# The cache is discarded after one extraction, so it keeps no value snapshot and does
+# not check the pattern. klu_sort sorts the factors in C, so no Julia-side sort runs.
 function _extract_lu_factors_once(
     A::SparseMatrixCSC{Float64, Ti},
 )::SparseLUFactors where {Ti <: Union{Int32, Int64}}
-    c = KLULinSolveCache(A; btf = false)
+    c = KLULinSolveCache(A; btf = false, snapshot_values = false, check_pattern = false)
     try
         full_factor!(c, A)
+        isone(_sort_call(c)) || klu_throw(_common(c)[], "klu_sort")
         return extract_lu_factors!(LUFactorExtractor{Ti}(), c)
     finally
         Base.finalize(c)
@@ -253,7 +277,15 @@ end
 function extract_lu_factors(A::SparseMatrixCSC{Float64, Int64})::SparseLUFactors
     _validate_extract_input(A)
     if size(A, 1) < typemax(Int32) && SparseArrays.nnz(A) < typemax(Int32)
-        return _extract_lu_factors_once(SparseMatrixCSC{Float64, Int32}(A))
+        # Shares the values of `A`: KLU only reads them.
+        A32 = SparseMatrixCSC{Float64, Int32}(
+            size(A, 1),
+            size(A, 2),
+            Int32.(SparseArrays.getcolptr(A)),
+            Int32.(rowvals(A)),
+            nonzeros(A),
+        )
+        return _extract_lu_factors_once(A32)
     end
     return _extract_lu_factors_once(A)
 end
@@ -261,17 +293,19 @@ end
 """
     LUFactorExtractor{Ti}
 
-Reusable extraction buffers for one KLU factorization with `Ti` index width.
-Holds no `libklu` pointers; `cache_ref` and `epoch` identify the cached
-factorization that `factors` matches. When that identity changes,
-[`extract_lu_factors!`](@ref) rebuilds the buffers and replaces `ex.factors`;
-when it matches, `extract_lu_factors!` mutates `ex.factors` in place.
+Reusable extraction buffers for one KLU or lean factorization with `Ti` index
+width. Holds no `libklu` pointers. `cache_ref` and `epoch` identify the KLU
+factorization that `factors` matches. `lean_plan` is the lean plan that `factors`
+matches, or the empty plan when `factors` comes from KLU. When that identity
+changes, [`extract_lu_factors!`](@ref) rebuilds the buffers and replaces
+`ex.factors`; when it matches, `extract_lu_factors!` mutates `ex.factors` in place.
 
 Not thread-safe; do not share one extractor across tasks.
 """
 mutable struct LUFactorExtractor{Ti <: Union{Int32, Int64}}
     cache_ref::WeakRef
     epoch::Int
+    lean_plan::LeanLUPlan
     lp::Vector{Ti}
     li::Vector{Ti}
     up::Vector{Ti}
@@ -295,6 +329,7 @@ function LUFactorExtractor{Ti}() where {Ti <: Union{Int32, Int64}}
     return LUFactorExtractor{Ti}(
         WeakRef(),
         -1,
+        _NO_LEAN_PLAN,
         Vector{Ti}(),
         Vector{Ti}(),
         Vector{Ti}(),
@@ -356,31 +391,122 @@ function _check_warm_buffers(
     return nothing
 end
 
+# Lean column k: slots cp[k]:dpos[k] are U(:, k) with the pivot last. Slots
+# dpos[k]+1:cp[k+1]-1 are the strict L(:, k), already divided by the pivot.
+function _fill_lean_values!(
+    f::SparseLUFactors,
+    plan::LeanLUPlan,
+    lu::Vector{Float64},
+)::Nothing
+    Lx = nonzeros(f.L)
+    Ux = nonzeros(f.U)
+    lcp = SparseArrays.getcolptr(f.L)
+    ucp = SparseArrays.getcolptr(f.U)
+    cp = plan.cp
+    dpos = plan.dpos
+    @inbounds for k in 1:Int(plan.n)
+        copyto!(Ux, ucp[k], lu, cp[k], dpos[k] - cp[k] + 1)
+        Lx[lcp[k]] = 1.0
+        copyto!(Lx, lcp[k] + 1, lu, dpos[k] + 1, cp[k + 1] - dpos[k] - 1)
+    end
+    return nothing
+end
+
+function _lean_factors(plan::LeanLUPlan, lu::Vector{Float64})::SparseLUFactors
+    n = Int(plan.n)
+    cp = plan.cp
+    dpos = plan.dpos
+    row = plan.row
+    ucp = Vector{Int}(undef, n + 1)
+    lcp = Vector{Int}(undef, n + 1)
+    ucp[1] = 1
+    lcp[1] = 1
+    for k in 1:n
+        ucp[k + 1] = ucp[k] + dpos[k] - cp[k] + 1
+        lcp[k + 1] = lcp[k] + cp[k + 1] - dpos[k]
+    end
+    urow = Vector{Int}(undef, ucp[n + 1] - 1)
+    lrow = Vector{Int}(undef, lcp[n + 1] - 1)
+    for k in 1:n
+        copyto!(urow, ucp[k], row, cp[k], dpos[k] - cp[k] + 1)
+        lrow[lcp[k]] = k
+        copyto!(lrow, lcp[k] + 1, row, dpos[k] + 1, cp[k + 1] - dpos[k] - 1)
+    end
+    L = SparseMatrixCSC(n, n, lcp, lrow, Vector{Float64}(undef, length(lrow)))
+    U = SparseMatrixCSC(n, n, ucp, urow, Vector{Float64}(undef, length(urow)))
+    f = SparseLUFactors(L, U, Int.(plan.p), Int.(plan.q), ones(n))
+    _fill_lean_values!(f, plan, lu)
+    return f
+end
+
+function _extract_lean!(
+    ex::LUFactorExtractor,
+    cache::KLULinSolveCache{Float64},
+)::SparseLUFactors
+    plan = cache.lean_plan
+    lu = cache.lean_vals.lu
+    if ex.cache_ref.value === cache && ex.lean_plan === plan
+        n = Int(plan.n)
+        _check_buffer_len(
+            "ex.factors L and U nonzeros",
+            length(nonzeros(ex.factors.L)) + length(nonzeros(ex.factors.U)),
+            length(lu) + n,
+        )
+        _check_buffer_len("ex.factors.Rs", length(ex.factors.Rs), n)
+        _fill_lean_values!(ex.factors, plan, lu)
+        return ex.factors
+    end
+    factors = _lean_factors(plan, lu)
+    # Empty Rs makes a SelectedRowsSolve on the replaced factors throw.
+    empty!(ex.factors.Rs)
+    ex.factors = factors
+    ex.cache_ref = WeakRef(cache)
+    ex.epoch = factor_epoch(cache)
+    ex.lean_plan = plan
+    return ex.factors
+end
+
 """
     extract_lu_factors!(
         ex::LUFactorExtractor{Ti},
         cache::KLULinSolveCache{Float64, Ti},
     ) -> SparseLUFactors
 
-Extract the factors of the current KLU numeric factorization in `cache` into
-`ex.factors` and return `ex.factors`. On a warm hit (`ex.cache_ref` and
-`ex.epoch` match `cache`), mutates `ex.factors.L`, `ex.factors.U`, and
-`ex.factors.Rs` in place with zero allocations; on a cold miss, allocates new
-buffers and replaces `ex.factors`. A cold miss empties `Rs` of the replaced
-factors, so a [`SelectedRowsSolve`](@ref) built on them throws. Not thread-safe.
+Extract the current factorization of `cache` into `ex.factors` and return
+`ex.factors`. The source is the lean LU when `lean_active(cache)` is true. The
+source is the KLU numeric factorization otherwise. A lean source needs no new
+factorization: the factors come from the lean plan and the current lean values.
+The lean LU is unscaled, so `Rs` is all ones. A lean source ignores `btf`. After a
+lean reject, a `btf = true` cache with several blocks has a KLU source, and the
+next extraction throws `ArgumentError`.
 
-Requires `btf = false` on `cache` (a single diagonal block). Throws
-`ArgumentError` if `cache` has no numeric factorization or uses multiple BTF
-blocks, `DimensionMismatch` if warm extractor buffers do not match the
-factorization sizes, and `ErrorException` if the current factorization is a
-lean LU.
+A warm hit mutates `ex.factors.L`, `ex.factors.U`, and `ex.factors.Rs` in place
+with zero allocations. A warm hit needs an unchanged factor pattern and
+permutations:
+- KLU source: the same `cache`, the same `factor_epoch`, and the previous
+  extraction also used KLU.
+- Lean source: the same `cache` and the same `cache.lean_plan` object. A
+  [`set_lean_plan!`](@ref) or [`swap_lean_columns!`](@ref) call installs a new
+  plan, so the next extraction is cold. A lean reject, `pause_lean!`, or
+  `drop_numeric!` call leaves no factorization until the next
+  `numeric_refactor!`.
+
+Any other call is a cold miss: it allocates new buffers and replaces
+`ex.factors`. A cold miss empties `Rs` of the replaced factors, so a
+[`SelectedRowsSolve`](@ref) built on them throws. Not thread-safe; use one
+extractor per task.
+
+A KLU source requires `btf = false` on `cache` (a single diagonal block). Throws
+`ArgumentError` if `cache` has no numeric factorization or a KLU source uses
+multiple BTF blocks, and `DimensionMismatch` if warm extractor buffers do not
+match the factorization sizes.
 """
 function extract_lu_factors!(
     ex::LUFactorExtractor{Ti},
     cache::KLULinSolveCache{Float64, Ti},
 )::SparseLUFactors where {Ti}
     return _with_owner(cache) do
-        _require_klu_numeric(cache, "extract_lu_factors!")
+        cache.lean_active && return _extract_lean!(ex, cache)
         (cache.symbolic == C_NULL || cache.numeric == C_NULL) && throw(
             ArgumentError(
                 "extract_lu_factors!: the cache has no numeric factorization; call full_factor! first.",
@@ -402,7 +528,8 @@ function extract_lu_factors!(
         )
         lnz = Int(nhead.lnz)
         unz = Int(nhead.unz)
-        if ex.cache_ref.value === cache && ex.epoch == factor_epoch(cache)
+        if ex.cache_ref.value === cache && ex.epoch == factor_epoch(cache) &&
+           ex.lean_plan === _NO_LEAN_PLAN
             _check_warm_buffers(ex, n, lnz, unz)
             GC.@preserve cache _klu_extract!(
                 common,
@@ -472,6 +599,7 @@ function extract_lu_factors!(
         ex.factors = factors
         ex.cache_ref = WeakRef(cache)
         ex.epoch = factor_epoch(cache)
+        ex.lean_plan = _NO_LEAN_PLAN
         return ex.factors
     end
 end
