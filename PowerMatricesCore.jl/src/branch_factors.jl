@@ -96,7 +96,6 @@ with [`read_branch_factors`](@ref).
 - `dist_slack`: the distributed slack weights, normalized to the sum 1. Empty if the file holds none.
 - `shift_injection`: the DC phase shift injection `b·α` of each arc, in system base.
 - `registered`: the registered contingencies of the file, by outage id. It is empty if the file has no group `outages`.
-- `arc_by_name`: the arc of each branch name `(type, name)`. It is empty if the file has no group `names`.
 """
 struct BranchFactors{C <: FactorCore}
     core::C
@@ -110,7 +109,6 @@ struct BranchFactors{C <: FactorCore}
     dist_slack::Vector{Float64}
     shift_injection::Vector{Float64}
     registered::Dict{Int, ContingencySpec}
-    arc_by_name::Dict{Tuple{String, String}, Int}
 end
 
 function _bus_columns(bus_axis::Vector{Int}, reverse_bus_map::Dict{Int, Int})
@@ -190,17 +188,6 @@ function read_branch_factors(
         dist_slack,
         read_shift_injection(f, core, budget),
         registered,
-        _arc_by_name(f, core, budget),
-    )
-end
-
-function _arc_by_name(f::FactorFile, core::FactorCore, budget::ReadBudget)
-    haskey(f, "names") || return Dict{Tuple{String, String}, Int}()
-    arc_axis = get_arc_axis(core)
-    arc_index = Dict{Tuple{Int, Int}, Int}(arc => i for (i, arc) in enumerate(arc_axis))
-    names = _read_branch_names(f, arc_axis, budget)
-    return Dict{Tuple{String, String}, Int}(
-        key => arc_index[arc] for (key, arc) in names
     )
 end
 
@@ -305,16 +292,16 @@ function _leaf_row(x::BranchFactors, id::Int, winding::Int)
 end
 
 """
-    get_leaf_arc(x::BranchFactors, id::Int) -> Int
-    get_leaf_arc(x::BranchFactors, id::Int, w::Winding) -> Int
+    get_branch_arc(x::BranchFactors, id::Int) -> Int
+    get_branch_arc(x::BranchFactors, id::Int, w::Winding) -> Int
 
 Return the index of the arc, in `get_arc_axis(x)`, that carries the branch `id`. The arc can
 carry other branches in parallel or in series. Use the second method for a circuit of a
 three-winding transformer. The function throws an error if the branch has no row in the
 branch map.
 """
-get_leaf_arc(x::BranchFactors, id::Int) = x.row_arcs[_leaf_row(x, id)]
-get_leaf_arc(x::BranchFactors, id::Int, w::Winding) = x.row_arcs[_leaf_row(x, id, Int(w))]
+get_branch_arc(x::BranchFactors, id::Int) = x.row_arcs[_leaf_row(x, id)]
+get_branch_arc(x::BranchFactors, id::Int, w::Winding) = x.row_arcs[_leaf_row(x, id, Int(w))]
 
 """
     get_arc_susceptance(x::BranchFactors, arc::Int) -> Float64
@@ -603,33 +590,6 @@ function _check_arc(x::BranchFactors, arc::Int)
 end
 
 """
-    get_branch_arc(x::BranchFactors, type::AbstractString, name::AbstractString) -> Int
-
-Return the arc of the branch of the given type and name. The name can be that of a merged
-group of parallel circuits. The function throws an error if the file has no such name.
-"""
-function get_branch_arc(x::BranchFactors, type::AbstractString, name::AbstractString)
-    arc = get(x.arc_by_name, (String(type), String(name)), 0)
-    arc == 0 && error("The factor file has no branch $type \"$name\".")
-    return arc
-end
-
-"""
-    find_branch_arcs(x::BranchFactors, name::AbstractString) -> Vector{Pair{String, Int}}
-
-Return the branch type and the arc of every branch named `name`, sorted by type. The name can
-be that of a merged group of parallel circuits. The result is empty if no branch has the name,
-and has more than one entry if two branch types share it. A merged group of parallel branches
-of two types is listed under each type with the same arc.
-"""
-function find_branch_arcs(x::BranchFactors, name::AbstractString)
-    found = Pair{String, Int}[
-        type => arc for ((type, n), arc) in x.arc_by_name if n == name
-    ]
-    return sort!(found; by = first)
-end
-
-"""
     arc_ptdf_row(x::BranchFactors, arc::Int) -> Vector{Float64}
 
 Return the sensitivity factors of the flow of the arc `arc`, in the order of
@@ -648,7 +608,8 @@ Return the sensitivity factors of the flow of the arc `arc` after the outage `c`
 `c` islands the network and the file holds a distributed slack.
 """
 function post_contingency_arc_row(x::BranchFactors, arc::Int, c::RegisteredContingency)
-    c.branch_map === x.branch_map || error("The contingency belongs to another factor file.")
+    c.branch_map === x.branch_map ||
+        error("The contingency belongs to another factor file.")
     _check_arc(x, arc)
     if has_dist_slack(x)
         _check_dist_slack_islanding(c.woodbury)

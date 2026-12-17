@@ -615,7 +615,7 @@ end
         changed[2, 2] += 0.25
         flows = PMC.branch_flows(x, buses, q; shift_injections = changed)
         diff = flows .- base
-        arc_of_row = PMC.get_leaf_arc.(Ref(x), PMC.get_branch_ids(x))
+        arc_of_row = PMC.get_branch_arc.(Ref(x), PMC.get_branch_ids(x))
         for (i, arc) in enumerate(arc_of_row)
             for t in 1:3
                 if arc == 2 && t == 2
@@ -636,7 +636,7 @@ end
     end
 end
 
-@testset "Queries by id: leaf arcs and arc susceptances" begin
+@testset "Queries by id: branch arcs and arc susceptances" begin
     mktempdir() do dir
         path = joinpath(dir, "q.h5")
         kind = [9, 6, 7, 1, 8, 1, 1, 10, 1, 1]
@@ -649,15 +649,20 @@ end
         )
         _write_query_file(path; with_outages = false, table = table)
         x = PMC.read_branch_factors(path; linear_solver = "KLU")
-        @test PMC.get_leaf_arc(x, 103) == x.row_arcs[4]
-        @test PMC.get_leaf_arc(x, 105) == x.row_arcs[6]
-        @test PMC.get_leaf_arc(x, 101, PMC.PRIMARY) == x.row_arcs[2]
-        @test PMC.get_leaf_arc(x, 101, PMC.SECONDARY) == x.row_arcs[3]
-        @test PMC.get_leaf_arc(x, 101, PMC.TERTIARY) == x.row_arcs[5]
-        @test PMC.get_leaf_arc(x, 101, PMC.TERTIARY) != PMC.get_leaf_arc(x, 101, PMC.PRIMARY)
-        @test_throws "Branch with id 999 has no row" PMC.get_leaf_arc(x, 999)
-        @test_throws "Pass a Winding" PMC.get_leaf_arc(x, 101)
-        @test_throws "winding 2 has no row" PMC.get_leaf_arc(x, 103, PMC.SECONDARY)
+        @test PMC.get_branch_arc(x, 103) == x.row_arcs[4]
+        @test PMC.get_branch_arc(x, 105) == x.row_arcs[6]
+        @test PMC.get_branch_arc(x, 101, PMC.PRIMARY) == x.row_arcs[2]
+        @test PMC.get_branch_arc(x, 101, PMC.SECONDARY) == x.row_arcs[3]
+        @test PMC.get_branch_arc(x, 101, PMC.TERTIARY) == x.row_arcs[5]
+        @test PMC.get_branch_arc(x, 101, PMC.TERTIARY) !=
+              PMC.get_branch_arc(x, 101, PMC.PRIMARY)
+        @test_throws "Branch with id 999 has no row" PMC.get_branch_arc(x, 999)
+        @test_throws "Pass a Winding" PMC.get_branch_arc(x, 101)
+        @test_throws "Branch with id 103 and winding 2 has no row" PMC.get_branch_arc(
+            x,
+            103,
+            PMC.SECONDARY,
+        )
 
         stored = HDF5.h5open(f -> read(f["arc_susceptances"]), path)
         for arc in eachindex(stored)
@@ -694,15 +699,11 @@ end
             )
         end
         x = PMC.read_branch_factors(path; linear_solver = "KLU")
+        @test PMC.read_branch_names(path) ==
+              Dict(("Line", "x") => arcs[1], ("TwoWindingTransformer", "y") => arcs[2])
         @test PMC.registered_outage_ids(x) == [21, 22]
         @test PMC.has_registered_outage(x, 21)
         @test !PMC.has_registered_outage(x, 23)
-        @test PMC.get_branch_arc(x, "Line", "x") == 1
-        @test PMC.get_branch_arc(x, "TwoWindingTransformer", "y") == 2
-        @test_throws "has no branch Line \"y\"" PMC.get_branch_arc(x, "Line", "y")
-        @test PMC.find_branch_arcs(x, "x") == ["Line" => 1]
-        @test PMC.find_branch_arcs(x, "y") == ["TwoWindingTransformer" => 2]
-        @test isempty(PMC.find_branch_arcs(x, "absent"))
         @test PMC.arc_ptdf_row(x, 2) ≈ _slack_row(core, 2)
         @test_throws "Arc 7 is not in 1:6" PMC.arc_ptdf_row(x, 7)
 
@@ -744,7 +745,6 @@ end
         _write_query_file(path)
         x = PMC.read_branch_factors(path; linear_solver = "KLU")
         @test isempty(x.registered)
-        @test isempty(x.arc_by_name)
         @test isempty(PMC.registered_outage_ids(x))
     end
 end
