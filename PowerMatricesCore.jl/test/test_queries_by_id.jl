@@ -18,8 +18,9 @@ end
 @testset "Queries by id: shares match branch flows" begin
     t = _six_arc_table(; alpha3 = 0.1)
     rng = Random.MersenneTwister(11)
-    arcs = PMC._row_arcs(t)
-    @test arcs == [1, 1, 1, 2, 3, 4, 5, 6, 6, 6]
+    # Rows 1-3 sit on arc 1 and rows 8-10 on arc 6; rows 4-7 are arcs 2-5.
+    arcs = [1, 1, 1, 2, 3, 4, 5, 6, 6, 6]
+    @test PMC._row_arcs(t) == arcs
     for out in (Int[], [1], [2], [3], [9], [2, 9])
         F = randn(rng, 6)
         @test PMC.branch_flows(t, F, out) ≈
