@@ -295,10 +295,11 @@ end
         @test !PMC.has_branch(x, 201)
         c = PMC.branch_contingency(x, [101])
         wf = PMC.compute_woodbury_factors(core, PMC.NetworkModification(x.outages, [101]))
-        r = x.leaf_rows[(201, 2)]
+        # Row 3 of the table is the secondary winding of 201; its parent -3 is arc 3.
+        r = 3
         expected =
             c.shares[r] .* PMC.apply_dist_slack!(
-                PMC.apply_woodbury_correction(core, x.row_arcs[r], wf),
+                PMC.apply_woodbury_correction(core, 3, wf),
                 core,
                 _QUERY_SLACK,
                 wf,
@@ -615,7 +616,9 @@ end
         changed[2, 2] += 0.25
         flows = PMC.branch_flows(x, buses, q; shift_injections = changed)
         diff = flows .- base
-        arc_of_row = PMC.get_branch_arc.(Ref(x), PMC.get_branch_ids(x))
+        # Ids 101 to 108 of `_six_arc_table`, with the arc of each from its parent entry.
+        @test PMC.get_branch_ids(x) == [101, 102, 103, 104, 105, 106, 107, 108]
+        arc_of_row = [1, 1, 2, 3, 4, 5, 6, 6]
         for (i, arc) in enumerate(arc_of_row)
             for t in 1:3
                 if arc == 2 && t == 2
@@ -647,15 +650,16 @@ end
             [0.0, 4.0, 6.0, 5.0, 8.0, 4.0, 6.0, 0.0, 14.0, 14.0],
             zeros(10), 6,
         )
-        _write_query_file(path; with_outages = false, table = table)
+        core = _write_query_file(path; with_outages = false, table = table)
         x = PMC.read_branch_factors(path; linear_solver = "KLU")
-        @test PMC.get_branch_arc(x, 103) == x.row_arcs[4]
-        @test PMC.get_branch_arc(x, 105) == x.row_arcs[6]
-        @test PMC.get_branch_arc(x, 101, PMC.PRIMARY) == x.row_arcs[2]
-        @test PMC.get_branch_arc(x, 101, PMC.SECONDARY) == x.row_arcs[3]
-        @test PMC.get_branch_arc(x, 101, PMC.TERTIARY) == x.row_arcs[5]
-        @test PMC.get_branch_arc(x, 101, PMC.TERTIARY) !=
-              PMC.get_branch_arc(x, 101, PMC.PRIMARY)
+        # Parents -2, -4 and -3 put the ids 103, 105 and the tertiary winding of 101 on the arcs
+        # 2, 4 and 3; the primary and secondary windings of 101 hang under the group on arc 1.
+        # The axis of the file is [(1, 2), (1, 3), (2, 3), (2, 4), (3, 5), (4, 5)].
+        @test PMC.get_arc_axis(core)[PMC.get_branch_arc(x, 103)] == (1, 3)
+        @test PMC.get_arc_axis(core)[PMC.get_branch_arc(x, 105)] == (2, 4)
+        @test PMC.get_arc_axis(core)[PMC.get_branch_arc(x, 101, PMC.PRIMARY)] == (1, 2)
+        @test PMC.get_arc_axis(core)[PMC.get_branch_arc(x, 101, PMC.SECONDARY)] == (1, 2)
+        @test PMC.get_arc_axis(core)[PMC.get_branch_arc(x, 101, PMC.TERTIARY)] == (2, 3)
         @test_throws "Branch with id 999 has no row" PMC.get_branch_arc(x, 999)
         @test_throws "Pass a Winding" PMC.get_branch_arc(x, 101)
         @test_throws "Branch with id 103 and winding 2 has no row" PMC.get_branch_arc(
