@@ -130,6 +130,7 @@ import LinearAlgebra
 import LinearAlgebra: ldiv!, mul!, I, dot
 
 import PowerMatricesCore:
+    HDF5,
     LinearSolverCache,
     KLULinSolveCache,
     klu_factorize,
@@ -388,16 +389,18 @@ include("serialization.jl")
 include("factor_file_io.jl")
 
 """
-    to_hdf5(mat, filename; kwargs...)
+    to_hdf5(mat, filename_or_group[, sys]; kwargs...)
 
-Write the factor data of a `VirtualPTDF` or `VirtualMODF` to the factor file, an HDF5 file.
+Write the factor data of a `VirtualPTDF` or `VirtualMODF` to a factor file, an HDF5 file, or
+into an empty group of an open HDF5 file.
 """
 function to_hdf5 end
 
 """
-    from_hdf5(T, filename; kwargs...)
+    from_hdf5(T, filename_or_group; kwargs...)
 
-Read a matrix or a table from a factor file.
+Read a matrix or a table from a factor file, or from a group of an open HDF5 file that
+`to_hdf5` wrote.
 """
 function from_hdf5 end
 

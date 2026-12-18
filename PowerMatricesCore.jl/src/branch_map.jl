@@ -140,7 +140,7 @@ function _check_branch_map(t::BranchArcTable)
     return
 end
 
-function _write_branch_map!(f::HDF5.File, table::BranchArcTable)
+function _write_branch_map!(f::FactorFile, table::BranchArcTable)
     _check_branch_map(table)
     g = HDF5.create_group(f, "branch_map")
     g["kind"] = table.kind
@@ -154,26 +154,29 @@ end
 
 """
     read_branch_map(path::AbstractString) -> BranchArcTable
-    read_branch_map(f::HDF5.File, budget::ReadBudget, n_arc::Int) -> BranchArcTable
+    read_branch_map(f::FactorFile) -> BranchArcTable
+    read_branch_map(f::FactorFile, budget::ReadBudget, n_arc::Int) -> BranchArcTable
 
 Read the group `branch_map` of a factor file. The function does not factorize the network.
 It throws an error if the format version is not 1, the group is missing, or a column breaks
-a rule of the table. The second method reads from an open file and does not read the arcs.
+a rule of the table. The method with `budget` reads from an open handle and does not read the arcs.
 `n_arc` is the number of arcs of the network of the file.
 """
 function read_branch_map(path::AbstractString)
-    return HDF5.h5open(path, "r") do f
-        budget = ReadBudget(path)
-        _check_hard_links(f)
-        _check_format_version(HDF5.attributes(f), budget)
-        arc_from = _read(f, "arc_from", Vector{Int}, budget)
-        arc_to = _read(f, "arc_to", Vector{Int}, budget)
-        _check_same_length("arcs", "arc_from" => arc_from, "arc_to" => arc_to)
-        return read_branch_map(f, budget, length(arc_from))
-    end
+    return open_factor_file(read_branch_map, path)
 end
 
-function read_branch_map(f::HDF5.File, budget::ReadBudget, n_arc::Int)
+function read_branch_map(f::FactorFile)
+    budget = ReadBudget(f)
+    _check_hard_links(f)
+    _check_format_version(HDF5.attributes(f), budget)
+    arc_from = _read(f, "arc_from", Vector{Int}, budget)
+    arc_to = _read(f, "arc_to", Vector{Int}, budget)
+    _check_same_length("arcs", "arc_from" => arc_from, "arc_to" => arc_to)
+    return read_branch_map(f, budget, length(arc_from))
+end
+
+function read_branch_map(f::FactorFile, budget::ReadBudget, n_arc::Int)
     g = _group(f, "branch_map")
     kind = _read(g, "kind", Vector{Int}, budget)
     id = _read(g, "id", Vector{Int}, budget)
@@ -199,6 +202,8 @@ The function throws an error if `arc_flows` does not have one value per arc, a r
 `outaged_rows` is out of range, or a series sum is zero. A row with `b = 0` has no DC
 coupling and carries no flow. The function also throws an error if a parallel or arc sum is
 zero while the flow to split is not zero.
+
+See also the method of [`branch_flows`](@ref) with a `BranchFactors` and bus injections.
 """
 function branch_flows(
     table::BranchArcTable,
