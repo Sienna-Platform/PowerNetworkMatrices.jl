@@ -87,8 +87,7 @@ end
             name = "b$i",
             available = true,
             bustype = bustype,
-            angle = 0.0,
-            magnitude = 1.0,
+            voltage_setpoint = 1.0,
             voltage_limits = (min = 0.9, max = 1.1),
             base_voltage = 230.0,
             input_basis = u"CU",
@@ -104,8 +103,8 @@ end
             Line(; input_basis = u"CU",
                 name = name,
                 available = true,
-                active_power_flow = 0.0,
-                reactive_power_flow = 0.0,
+                
+                
                 arc = arc,
                 r = 0.0,
                 x = x,
@@ -128,8 +127,8 @@ end
                 tap = 1.05,
                 alpha = 0.15,
                 available = true,
-                active_power_flow = 0.0,
-                reactive_power_flow = 0.0,
+                
+                
                 rating = 1.0,
                 base_power = 100.0,
                 base_voltage_primary = 230.0,
@@ -163,8 +162,8 @@ end
             arc = PSY.Arc(nothing),
             tap = 1.0,
             available = true,
-            active_power_flow = 0.0,
-            reactive_power_flow = 0.0,
+            
+            
             rating = 80.0,
             base_power = 100.0,
             base_voltage_primary = 1.0,
@@ -181,8 +180,8 @@ end
             tap = 1.0,
             alpha = 0.2,
             available = true,
-            active_power_flow = 0.0,
-            reactive_power_flow = 0.0,
+            
+            
             rating = 80.0,
             base_power = 100.0,
             base_voltage_primary = 1.0,
@@ -201,8 +200,7 @@ end
             name = "bus$(bus_ix)",
             available = true,
             bustype = ACBusTypes.PQ,
-            angle = 0.0,
-            magnitude = 1.0,
+            voltage_setpoint = 1.0,
             voltage_limits = (min = 0.0, max = 1.0),
             base_voltage = 1.0,
             area = nothing,
@@ -308,7 +306,7 @@ end
         name = "PST_ZI",
         circuit = PSY.TransformerCircuit(; input_basis = u"CU",
             arc = PSY.get_arc(zi_arc), tap = 1.0, alpha = 0.15, available = true,
-            active_power_flow = 0.0, reactive_power_flow = 0.0, rating = 1.0,
+            rating = 1.0,
             base_power = 100.0, base_voltage_primary = 230.0, r = 0.0, x = 0.2,
         ),
         magnetizing_shunt = Complex(0.0, 0.0),
@@ -338,7 +336,7 @@ end
             name = "PST_ZI",
             circuit = PSY.TransformerCircuit(; input_basis = u"CU",
                 arc = pst_arc, tap = 1.0, alpha = 0.15, available = true,
-                active_power_flow = 0.0, reactive_power_flow = 0.0, rating = 1.0,
+                rating = 1.0,
                 base_power = 100.0, base_voltage_primary = 230.0, r = 0.0, x = 0.0,
             ),
             magnetizing_shunt = Complex(0.0, 0.0),

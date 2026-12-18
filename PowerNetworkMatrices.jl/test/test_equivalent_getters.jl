@@ -10,8 +10,8 @@
     line1 = PSY.Line(; input_basis = u"CU",
         name = "test_line_1",
         available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
+        
+        
         arc = PSY.Arc(; from = bus1, to = bus2),
         r = 0.1,  # resistance
         x = 0.2,  # reactance
@@ -24,8 +24,8 @@
     line2 = PSY.Line(; input_basis = u"CU",
         name = "test_line_2",
         available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
+        
+        
         arc = PSY.Arc(; from = bus1, to = bus2),
         r = 0.2,  # resistance
         x = 0.4,  # reactance
@@ -108,8 +108,8 @@ end
     add_component!(
         sys,
         Line(;
-            name = "L12", available = true, active_power_flow = 0.0,
-            reactive_power_flow = 0.0, arc = line_arc, r = 0.0, x = 0.1,
+            name = "L12", available = true, 
+            arc = line_arc, r = 0.0, x = 0.1,
             b = (from = 0.0, to = 0.0), rating = 1.0,
             angle_limits = (min = -1.5, max = 1.5), input_basis = u"CU",
         ),
@@ -123,7 +123,6 @@ end
                 name = name,
                 circuit = PSY.TransformerCircuit(;
                     arc = arc, tap = 1.0, alpha = 0.0, available = true,
-                    active_power_flow = 0.0, reactive_power_flow = 0.0,
                     rating = 1.0, rating_b = 1.2, base_power = 37.0,
                     base_voltage_primary = 138.0, r = 0.0, x = 0.1,
                     input_basis = u"CU",
@@ -182,8 +181,7 @@ function test_ybus_equivalence_branches_parallel(vector_branches)
         name = "bus1",
         available = true,
         bustype = ACBusTypes.PQ,
-        angle = 0.0,
-        magnitude = 1.0,
+        voltage_setpoint = 1.0,
         voltage_limits = (min = 0.0, max = 1.0),
         base_voltage = 1.0,
         area = nothing,
@@ -195,8 +193,7 @@ function test_ybus_equivalence_branches_parallel(vector_branches)
         name = "bus2",
         available = true,
         bustype = ACBusTypes.PQ,
-        angle = 0.0,
-        magnitude = 1.0,
+        voltage_setpoint = 1.0,
         voltage_limits = (min = 0.0, max = 1.0),
         base_voltage = 1.0,
         area = nothing,
@@ -228,8 +225,8 @@ function test_ybus_equivalence_branches_parallel(vector_branches)
         equivalent_branch = PSY.Line(; input_basis = u"CU",
             name = "equivalent_line",
             available = true,
-            active_power_flow = 0.0,
-            reactive_power_flow = 0.0,
+            
+            
             arc = PSY.Arc(; from = bus1, to = bus2),
             r = PNM.get_equivalent_r(equivalent_pbranch),  # resistance
             x = PNM.get_equivalent_x(equivalent_pbranch),   # reactance
@@ -253,8 +250,8 @@ function test_ybus_equivalence_branches_parallel(vector_branches)
                 tap = PNM.get_equivalent_tap(equivalent_pbranch),
                 alpha = PNM.get_equivalent_shift(equivalent_pbranch),
                 available = true,
-                active_power_flow = 0.0,
-                reactive_power_flow = 0.0,
+                
+                
                 rating = 80.0,
                 base_power = 100.0,
                 base_voltage_primary = 1.0,
@@ -293,8 +290,7 @@ function test_ybus_equivalence_branches_series(vector_branches)
             name = "bus$(bus_ix)",
             available = true,
             bustype = ACBusTypes.PQ,
-            angle = 0.0,
-            magnitude = 1.0,
+            voltage_setpoint = 1.0,
             voltage_limits = (min = 0.0, max = 1.0),
             base_voltage = 1.0,
             area = nothing,
@@ -335,8 +331,8 @@ function test_ybus_equivalence_branches_series(vector_branches)
         equivalent_branch = PSY.Line(; input_basis = u"CU",
             name = "equivalent_line",
             available = true,
-            active_power_flow = 0.0,
-            reactive_power_flow = 0.0,
+            
+            
             arc = PSY.Arc(; from = bus1, to = bus2),
             r = PNM.get_equivalent_r(equivalent_pbranch),  # resistance
             x = PNM.get_equivalent_x(equivalent_pbranch),   # reactance
@@ -360,8 +356,8 @@ function test_ybus_equivalence_branches_series(vector_branches)
                 tap = PNM.get_equivalent_tap(equivalent_pbranch),
                 alpha = PNM.get_equivalent_shift(equivalent_pbranch),
                 available = true,
-                active_power_flow = 0.0,
-                reactive_power_flow = 0.0,
+                
+                
                 rating = 80.0,
                 base_power = 100.0,
                 base_voltage_primary = 1.0,
@@ -394,8 +390,8 @@ end
     l1 = PSY.Line(; input_basis = u"CU",
         name = "line_1",
         available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
+        
+        
         arc = PSY.Arc(nothing),
         r = 0.05,  # resistance
         x = 0.1,   # reactance
@@ -407,8 +403,8 @@ end
     l2 = PSY.Line(; input_basis = u"CU",
         name = "line_2",
         available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
+        
+        
         arc = PSY.Arc(nothing),
         r = 0.15,  # resistance
         x = 0.3,   # reactance
@@ -420,8 +416,8 @@ end
     l3 = PSY.Line(; input_basis = u"CU",
         name = "line_3",
         available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
+        
+        
         arc = PSY.Arc(nothing),
         r = 0.122,  # resistance
         x = 0.1,   # reactance
@@ -436,8 +432,8 @@ end
             arc = PSY.Arc(nothing),
             tap = 1.0,
             available = true,
-            active_power_flow = 0.0,
-            reactive_power_flow = 0.0,
+            
+            
             rating = 80.0,
             base_power = 100.0,
             base_voltage_primary = 1.0,
@@ -453,8 +449,8 @@ end
             arc = PSY.Arc(nothing),
             tap = 1.0,
             available = true,
-            active_power_flow = 0.0,
-            reactive_power_flow = 0.0,
+            
+            
             rating = 80.0,
             base_power = 100.0,
             base_voltage_primary = 1.0,
@@ -471,8 +467,8 @@ end
             tap = 1.0,
             alpha = 0.2,
             available = true,
-            active_power_flow = 0.0,
-            reactive_power_flow = 0.0,
+            
+            
             rating = 80.0,
             base_power = 100.0,
             base_voltage_primary = 1.0,
@@ -605,8 +601,8 @@ end
         line = PSY.Line(; input_basis = u"CU",
             name = name,
             available = true,
-            active_power_flow = 0.0,
-            reactive_power_flow = 0.0,
+            
+            
             arc = PSY.Arc(; from = buses[1], to = buses[2]),
             r = 0.1,
             x = 0.2,

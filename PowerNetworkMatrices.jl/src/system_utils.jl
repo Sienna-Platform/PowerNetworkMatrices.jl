@@ -36,10 +36,5 @@ contains only the buses that remain after that reduction.
 """
 function find_subnetworks(sys::PSY.System; include_reduced_buses::Bool = false)
     sbn, ref_buses = _find_subnetworks(sys; include_reduced_buses = include_reduced_buses)
-    ref_angles = Dict{Int, Float64}(
-        PSY.get_number(b) => PSY.get_angle(b) for
-        b in PSY.get_components(PSY.ACBus, sys) if
-        PSY.get_bustype(b) == PSY.ACBusTypes.REF
-    )
-    return assign_reference_buses!(sbn, Set(ref_buses), ref_angles)
+    return assign_reference_buses!(sbn, Set(ref_buses))
 end

@@ -73,8 +73,8 @@ end
         input_basis = u"CU",
         name = "dup2",
         available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
+        
+        
         arc = PSY.get_arc(base),
         r = PSY.get_r(base, u"Ω"),
         x = 2.3 * PSY.get_x(base, u"Ω"),

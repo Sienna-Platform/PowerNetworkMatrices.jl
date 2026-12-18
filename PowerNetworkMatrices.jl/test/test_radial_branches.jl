@@ -14,8 +14,6 @@
         Line(
             "tl",
             true,
-            0.0,
-            0.0,
             arc,
             0.0,
             0.01,    #cannot have zero impedance line
@@ -133,7 +131,7 @@ end
         add_component!(sys, arc)
         add_component!(
             sys,
-            Line(name, true, 0.0, 0.0, arc, 0.0, 0.05, (from = 0.0, to = 0.0), 100.0,
+            Line(name, true, arc, 0.0, 0.05, (from = 0.0, to = 0.0), 100.0,
                 (0.0, 0.0)),
         )
     end
@@ -169,7 +167,7 @@ end
     )
         PSY.get_available(source) || continue
         injection[ptdf.lookup[1][PSY.get_number(PSY.get_bus(source))]] +=
-            PSY.get_active_power(source, u"SU")
+            PSY.get_active_power_setpoint(source, u"SU")
     end
     for load in get_components(x -> !isa(x, PSY.FixedAdmittance), PSY.ElectricLoad, sys)
         PSY.get_available(load) || continue

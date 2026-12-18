@@ -44,7 +44,7 @@
             !PSY.get_available(source) && continue
             bus = PSY.get_bus(source)
             bus_ix = bus_lookup[PSY.get_number(bus)]
-            bus_activepower_injection[bus_ix] += PSY.get_active_power(source, u"SU")
+            bus_activepower_injection[bus_ix] += PSY.get_active_power_setpoint(source, u"SU")
         end
         bus_activepower_withdrawals = zeros(Float64, n_buses)
         loads = PSY.get_components(x -> !isa(x, PSY.FixedAdmittance), PSY.ElectricLoad, sys)
@@ -139,7 +139,7 @@ end
                 !PSY.get_available(source) && continue
                 bus = PSY.get_bus(source)
                 bus_ix = bus_lookup[PSY.get_number(bus)]
-                bus_activepower_injection[bus_ix] += PSY.get_active_power(source, u"SU")
+                bus_activepower_injection[bus_ix] += PSY.get_active_power_setpoint(source, u"SU")
             end
             bus_activepower_withdrawals = zeros(Float64, n_buses)
             loads =

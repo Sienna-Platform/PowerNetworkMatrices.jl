@@ -197,8 +197,6 @@ end
             Line(
                 name,
                 true,
-                0.0,
-                0.0,
                 arc,
                 0.01,
                 0.10,
@@ -263,8 +261,7 @@ function _mk_star_bus(number, name, bustype, angle)
         name = name,
         available = true,
         bustype = bustype,
-        angle = angle,
-        magnitude = 1.0,
+        voltage_setpoint = 1.0,
         voltage_limits = (min = 0.9, max = 1.1),
         base_voltage = 230.0,
         input_basis = u"CU",

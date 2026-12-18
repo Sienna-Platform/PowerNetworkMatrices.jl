@@ -31,8 +31,7 @@ function _build_meshed_3wt_loop_system()
         name = name,
         available = true,
         bustype = bt,
-        angle = 0.0,
-        magnitude = 1.0,
+        voltage_setpoint = 1.0,
         voltage_limits = (min = 0.9, max = 1.1),
         base_voltage = 138.0,
         input_basis = u"CU",
@@ -49,8 +48,8 @@ function _build_meshed_3wt_loop_system()
             available = true,
             status = PSY.OperationalStates.ONLINE,
             bus = bus,
-            active_power = 1.0,
-            reactive_power = 0.0,
+            active_power_setpoint = 1.0,
+            reactive_power_setpoint = 0.0,
             rating = 5.0,
             active_power_limits = (min = 0.0, max = 5.0),
             reactive_power_limits = (min = -5.0, max = 5.0),
@@ -80,8 +79,8 @@ function _build_meshed_3wt_loop_system()
         line = PSY.Line(; input_basis = u"CU",
             name = name,
             available = true,
-            active_power_flow = 0.0,
-            reactive_power_flow = 0.0,
+            
+            
             arc = arc,
             r = 0.01,
             x = x,
@@ -356,8 +355,7 @@ function _build_two_composite_arcs_system()
             name = "Bus $n",
             available = true,
             bustype = n == 1 ? ACBusTypes.REF : ACBusTypes.PQ,
-            angle = 0.0,
-            magnitude = 1.0,
+            voltage_setpoint = 1.0,
             voltage_limits = (min = 0.9, max = 1.1),
             base_voltage = 230.0,
             input_basis = u"CU",
@@ -370,7 +368,7 @@ function _build_two_composite_arcs_system()
         PSY.add_component!(sys, arc)
         PSY.add_component!(
             sys,
-            Line("L_$(f)_$(t)", true, 0.0, 0.0, arc, r, x,
+            Line("L_$(f)_$(t)", true, arc, r, x,
                 (from = b_from, to = b_to), 2.0, (-1.6, 1.6)),
         )
     end
@@ -378,7 +376,7 @@ function _build_two_composite_arcs_system()
         sys,
         ThermalStandard(; input_basis = u"CU", name = "G1", available = true,
             status = PSY.OperationalStates.ONLINE, bus = buses[1],
-            active_power = 1.0, reactive_power = 0.0, rating = 2.0,
+            active_power_setpoint = 1.0, reactive_power_setpoint = 0.0, rating = 2.0,
             prime_mover_type =
             PSY.PrimeMovers.OT, fuel = PSY.ThermalFuels.OTHER,
             active_power_limits = (min = 0.0, max = 2.0),
@@ -462,7 +460,7 @@ end
             name = "ZI_T",
             circuit = PSY.TransformerCircuit(; input_basis = u"CU",
                 arc = zi_arc, tap = 1.05, alpha = 0.0, available = true,
-                active_power_flow = 0.0, reactive_power_flow = 0.0, rating = 1.0,
+                rating = 1.0,
                 base_power = 100.0, base_voltage_primary = 230.0, r = 0.0, x = 0.0,
             ),
             magnetizing_shunt = Complex(0.0, 0.0),
@@ -497,7 +495,7 @@ end
             name = "TAP_T",
             circuit = PSY.TransformerCircuit(; input_basis = u"CU",
                 arc = tap_arc, tap = 1.05, alpha = 0.0, available = true,
-                active_power_flow = 0.0, reactive_power_flow = 0.0, rating = 1.0,
+                rating = 1.0,
                 base_power = 100.0, base_voltage_primary = 230.0, r = 0.0, x = 0.2,
             ),
             magnetizing_shunt = Complex(0.0, 0.0),

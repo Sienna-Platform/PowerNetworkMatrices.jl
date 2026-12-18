@@ -306,8 +306,7 @@ function _c_sys14_with_merged_antiparallel_shifter(; with_dup = true)
         name = "stub",
         available = true,
         bustype = PSY.ACBusTypes.PQ,
-        angle = 0.0,
-        magnitude = 1.0,
+        voltage_setpoint = 1.0,
         voltage_limits = (min = 0.9, max = 1.1),
         base_voltage = PSY.get_base_voltage(to),
         area = PSY.get_area(to),
@@ -323,8 +322,8 @@ function _c_sys14_with_merged_antiparallel_shifter(; with_dup = true)
             input_basis = u"CU",
             name = "zero",
             available = true,
-            active_power_flow = 0.0,
-            reactive_power_flow = 0.0,
+            
+            
             arc = zero_arc,
             r = 0.0,
             x = 0.0,
@@ -1136,8 +1135,8 @@ function _c_sys14_with_resistive_line_beside_trans4()
         input_basis = u"CU",
         name = "resistive",
         available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
+        
+        
         arc = PSY.get_arc(trans4),
         r = 0.05,
         x = 0.0,

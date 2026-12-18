@@ -568,8 +568,6 @@ function _c_sys14_with_radial_line()
     line = PSY.Line(
         "tl",
         true,
-        0.0,
-        0.0,
         arc,
         0.0,
         0.01,

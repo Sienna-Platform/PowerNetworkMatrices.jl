@@ -3308,8 +3308,8 @@ end
     PSY.set_available!(out, false)
     # Ybus skips an available breaker that is open.
     breaker = PSY.DiscreteControlledACBranch(; input_basis = u"CU",
-        name = "open_breaker", available = true, active_power_flow = 0.0,
-        reactive_power_flow = 0.0, arc = PSY.get_arc(twin), r = 0.0, x = 0.01,
+        name = "open_breaker", available = true, 
+        arc = PSY.get_arc(twin), r = 0.0, x = 0.01,
         rating = 1.0, branch_status = PSY.DiscreteControlledBranchStatus.OPEN,
     )
     PSY.add_component!(sys, breaker)
