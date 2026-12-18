@@ -100,6 +100,8 @@ export KLULinSolveCache,
 include("klu_jll_bindings.jl")
 include("lean_lu.jl")
 include("klu_cache.jl")
+include("lu_factors.jl")
+include("selected_solve.jl")
 include("solve_dense.jl")
 include("solve_sparse_rhs.jl")
 
