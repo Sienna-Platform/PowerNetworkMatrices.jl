@@ -308,18 +308,13 @@ end
     sys = PSB.build_system(PSB.PSITestSystems, "c_sys14")
     study = [1, 2, 3, 4, 5]
     reductions = NetworkReduction[WardReduction(study)]
-    err = try
-        Ybus(
-            sys;
-            network_reductions = reductions,
-            irreducible_components = bus_number_selector([2, 9]),
-        )
-        nothing
-    catch e
-        e
-    end
-    @test err isa IS.DataFormatError
-    @test occursin("[9]", sprint(showerror, err))
+    result = @test_throws IS.DataFormatError Ybus(
+        sys;
+        network_reductions = reductions,
+        irreducible_components = bus_number_selector([2, 9]),
+    )
+    @test occursin("exclude buses the reductions must keep: 9 (irreducible_components).",
+        sprint(showerror, result.value))
 
     ybus = Ybus(
         sys;

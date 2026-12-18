@@ -29,6 +29,64 @@ function _add_available_bus!(buses::Set{Int}, bus::PSY.ACBus)
     return
 end
 
+# The arcs a kept AC branch holds: its own, or each in-service winding of a three-winding
+# transformer. An arc with an unavailable end bus is skipped.
+_add_branch_arcs!(arcs::Set{Tuple{Int, Int}}, branch::PSY.ACTransmission) =
+    _add_kept_arc!(arcs, PSY.get_arc(branch))
+
+function _add_branch_arcs!(arcs::Set{Tuple{Int, Int}}, branch::PSY.ThreeWindingTransformer)
+    for winding in PSY.get_circuits(branch)
+        _in_ybus(winding) && _add_kept_arc!(arcs, PSY.get_arc(winding))
+    end
+    return
+end
+
+function _add_kept_arc!(arcs::Set{Tuple{Int, Int}}, arc::PSY.Arc)
+    PSY.get_available(PSY.get_from(arc)) || return
+    PSY.get_available(PSY.get_to(arc)) || return
+    push!(arcs, get_arc_tuple(arc))
+    return
+end
+
+# Record the arcs and the id of a kept AC branch that Ybus stamps (`_in_ybus`, with the
+# build's `closed_switches`). An unavailable branch, or a switch that is open and not in
+# `closed_switches`, is not in the network, so it keeps no arc for the merge to respect.
+function _add_kept_branch!(
+    arcs::Set{Tuple{Int, Int}},
+    ids::Set{Int},
+    branch::PSY.ACTransmission,
+    closed_switches::Set{String},
+)
+    _in_ybus(branch, closed_switches) || return
+    _add_branch_arcs!(arcs, branch)
+    push!(ids, IS.get_id(branch))
+    return
+end
+
+# Terminal pairs of the two-terminal HVDC lines included in `irreducible_components`, which the
+# zero-impedance merge keeps apart. A pair with an unavailable end bus is skipped.
+_add_hvdc_terminals!(::Set{Tuple{Int, Int}}, ::PSY.Component) = nothing
+
+_add_hvdc_terminals!(pairs::Set{Tuple{Int, Int}}, hvdc::PSY.TwoTerminalHVDC) =
+    _add_kept_arc!(pairs, PSY.get_arc(hvdc))
+
+"""
+    _included_kept_components(sys, selector) -> Tuple{Set{PSY.ACTransmission}, Set{Tuple{Int, Int}}}
+
+Return the available `ACTransmission` components that `selector` includes, whose arcs the
+Ybus build keeps when it stamps them, and the `(from, to)` bus numbers of each available
+`TwoTerminalHVDC` it includes.
+"""
+function _included_kept_components(sys::PSY.System, selector::IS.ComponentSelector)
+    branches = Set{PSY.ACTransmission}()
+    hvdc_terminals = Set{Tuple{Int, Int}}()
+    for component in PSY.get_available_components(selector, sys)
+        _push_if_branch!(branches, component)
+        _add_hvdc_terminals!(hvdc_terminals, component)
+    end
+    return branches, hvdc_terminals
+end
+
 const _IrreducibleBusRuleComponent =
     Union{PSY.ACBus, PSY.ACTransmission, PSY.TwoTerminalHVDC, PSY.StaticInjection}
 
@@ -42,8 +100,13 @@ The bus rule for each component type:
 
   - `ACBus`: the bus.
   - `ACTransmission`: the from and to buses of the arc. A `ThreeWindingTransformer` gives the
-    buses of each winding arc.
-  - `TwoTerminalHVDC`: the from and to buses of the arc.
+    buses of each winding arc. When the branch is in the network (available, and for a
+    switch closed by its status or through `Ybus(sys; closed_switches)`), its arc is also
+    kept: a reduction never merges its two ends.
+  - `TwoTerminalHVDC`: the from and to buses of the arc. The zero-impedance merge also keeps
+    the two terminals apart: the zero-impedance branch that would join them keeps its arc.
+    The merge throws an `IS.DataFormatError` for an available HVDC line that `selector`
+    does not include and whose terminals a zero-impedance path joins.
   - `StaticInjection`: the bus of the injector.
 
 Unavailable buses are not in the result. A component of another type gives an
