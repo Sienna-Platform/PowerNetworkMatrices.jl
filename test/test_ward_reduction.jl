@@ -217,3 +217,48 @@ end
     # Building PTDF tests handling of subnetwork_axes when an entire subnetwork is eliminated during reduction:
     @test isa(PTDF(ybus_with_isolated), PTDF)
 end
+
+@testset "Ward reduction maps external buses to the electrically closest boundary bus" begin
+    sys = PSB.build_system(PSSEParsingTestSystems, "psse_14_network_reduction_test_system")
+    study_buses = [101, 114, 110, 111]
+    ybus_full = Ybus(sys)
+    wr = get_network_reduction_data(
+        Ybus(sys; network_reductions = NetworkReduction[WardReduction(study_buses)]),
+    )
+    bus_axis = PNM.get_bus_axis(ybus_full)
+    lookup = Dict(b => i for (i, b) in enumerate(bus_axis))
+    Z = inv(Matrix(ybus_full.data))
+    boundary_buses = collect(keys(wr.boundary_bus_to_removed_arcs))
+    external_buses = setdiff(bus_axis, study_buses)
+    for b in external_buses
+        distances = [
+            imag(
+                Z[lookup[b], lookup[b]] + Z[lookup[j], lookup[j]] -
+                2 * Z[lookup[b], lookup[j]],
+            ) for j in boundary_buses
+        ]
+        @test wr.reverse_bus_search_map[b] == boundary_buses[argmin(distances)]
+    end
+end
+
+@testset "Ward reduction maps an external bus to the boundary bus it is tied to most tightly" begin
+    # Bus 103 is external. It is tied to boundary bus 102 by a short line and to boundary
+    # bus 101 by a long one, and bus 101 has a strong shunt to ground. The shunt makes
+    # every transfer impedance into 101 small, but 102 is still the electrically closer bus.
+    sys = PSB.build_system(PSB.PSIDSystems, "3 Bus Inverter Base")
+    set_x!(get_component(Line, sys, "BUS 1-BUS 2-i_1"), 0.9)
+    set_x!(get_component(Line, sys, "BUS 1-BUS 3-i_1"), 0.9)
+    set_x!(get_component(Line, sys, "BUS 2-BUS 3-i_1"), 0.05)
+    add_component!(
+        sys,
+        FixedAdmittance(;
+            name = "shunt_bus_1",
+            available = true,
+            bus = get_component(ACBus, sys, "BUS 1"),
+            Y = complex(0.0, -10.0),
+        ),
+    )
+    ybus = Ybus(sys; network_reductions = NetworkReduction[WardReduction([101, 102])])
+    wr = get_network_reduction_data(ybus)
+    @test wr.reverse_bus_search_map[103] == 102
+end

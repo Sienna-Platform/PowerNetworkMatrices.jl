@@ -93,7 +93,12 @@ function get_ward_reduction(
 
         for b in external_buses
             row_index = subnetwork_bus_lookup[b]
-            closest_j = argmin(abs2.(view(Z_boundary_cols, row_index, :)))
+            # The electrical distance to boundary bus j is Z[b,b] + Z[j,j] - 2 Z[b,j].
+            # Z[b,b] is the same for every j, so it is dropped from the comparison.
+            closest_j = argmin(
+                imag(Z_boundary_cols[boundary_bus_indices[k], k]) -
+                2 * imag(Z_boundary_cols[row_index, k]) for k in 1:n_boundary
+            )
             push!(bus_reduction_map_index[boundary_bus_numbers[closest_j]], b)
         end
     end
