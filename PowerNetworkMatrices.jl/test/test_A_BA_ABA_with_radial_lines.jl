@@ -51,9 +51,6 @@ end
         # now get the injenctions from the system
         n_buses = length(axes(BA, 1))
         bus_lookup = BA.lookup[1]
-        branch_lookup = BA.lookup[2]
-        bus_angles = zeros(Float64, n_buses)
-        branch_flow_values = zeros(Float64, length(axes(BA, 2)))
         bus_activepower_injection = zeros(Float64, n_buses)
         sources =
             PSY.get_components(
@@ -65,7 +62,8 @@ end
             !PSY.get_available(source) && continue
             bus = PSY.get_bus(source)
             bus_ix = bus_lookup[PSY.get_number(bus)]
-            bus_activepower_injection[bus_ix] += PSY.get_active_power_setpoint(source, u"SU")
+            bus_activepower_injection[bus_ix] +=
+                PSY.get_active_power_setpoint(source, u"SU")
         end
         bus_activepower_withdrawals = zeros(Float64, n_buses)
         loads = PSY.get_components(x -> !isa(x, PSY.FixedAdmittance), PSY.ElectricLoad, sys)
@@ -78,8 +76,7 @@ end
         power_injection =
             deepcopy(bus_activepower_injection - bus_activepower_withdrawals)
         valid_ix = setdiff(1:length(power_injection), PNM.get_ref_bus_position(BA))
-        ref_bus_angles = deepcopy(bus_angles)
-        ref_flow_values = deepcopy(branch_flow_values)
+        ref_bus_angles = zeros(Float64, n_buses)
 
         # now get the reference power flows and angle evaluated with BA and ABA
         ref_bus_angles[valid_ix] = ABA.K \ power_injection[valid_ix]
@@ -87,7 +84,6 @@ end
 
         # evaluate according to the matrices with no radial branches
         reduced_bus_angles = zeros((length(bus_idx) + length(PNM.get_ref_bus_position(A)),))
-        reduce_flow_values = zeros((length(br_idx),))
         # change power injection for affected leaf buses
         power_injection2 = deepcopy(power_injection)
         for i in keys(nr.bus_reduction_map)
