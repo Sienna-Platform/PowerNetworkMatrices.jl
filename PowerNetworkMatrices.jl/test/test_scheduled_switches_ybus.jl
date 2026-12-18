@@ -28,8 +28,7 @@ function _sys_with_open_stub_switch()
         name = "leaf_bus",
         available = true,
         bustype = PSY.ACBusTypes.PQ,
-        angle = 0.0,
-        magnitude = 1.0,
+        voltage_setpoint = 1.0,
         voltage_limits = (min = 0.9, max = 1.1),
         base_voltage = PSY.get_base_voltage(hub),
         input_basis = u"CU",
@@ -40,8 +39,8 @@ function _sys_with_open_stub_switch()
     line = PSY.Line(; input_basis = u"CU",
         name = "stub_line",
         available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
+        
+        
         arc = arc,
         r = 0.01,
         x = 0.1,

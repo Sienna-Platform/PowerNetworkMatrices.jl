@@ -483,8 +483,7 @@ function build_hvdc_with_single_bus_island()
         name = "Bus 15",
         available = true,
         bustype = ACBusTypes.REF,
-        angle = 0.0,
-        magnitude = 1.0,
+        voltage_setpoint = 1.0,
         voltage_limits = (min = 0.9, max = 1.05),
         base_voltage = 69.0,
         input_basis = u"CU",
@@ -506,8 +505,8 @@ function build_hvdc_with_single_bus_island()
         available = true,
         status = OperationalStates.ONLINE,
         bus = bus15,
-        active_power = 0.0, # Per-unitized by device base_power
-        reactive_power = 0.0, # Per-unitized by device base_power
+        active_power_setpoint = 0.0, # Per-unitized by device base_power
+        reactive_power_setpoint = 0.0, # Per-unitized by device base_power
         rating = 1.0, # 30 MW per-unitized by device base_power
         active_power_limits = (min = 0.2, max = 1.0), # 6 MW to 30 MW per-unitized by device base_power
         reactive_power_limits = nothing, # Per-unitized by device base_power
@@ -523,7 +522,7 @@ function build_hvdc_with_single_bus_island()
     hvdc1 = TwoTerminalGenericHVDCLine(; input_basis = u"CU",
         name = "Line18",
         available = true,
-        active_power_flow = 0.0,
+        active_power_setpoint = 0.0,
         arc = Arc(; from = bus14, to = bus15),
         rating = 100.0,
         reactive_power_limits_from = (min = -100.0, max = 100.0),
@@ -540,8 +539,7 @@ function build_hvdc_with_small_island()
         name = "Bus 15",
         available = true,
         bustype = ACBusTypes.REF,
-        angle = 0.0,
-        magnitude = 1.0,
+        voltage_setpoint = 1.0,
         voltage_limits = (min = 0.9, max = 1.05),
         base_voltage = 69.0,
         input_basis = u"CU",
@@ -551,8 +549,7 @@ function build_hvdc_with_small_island()
         name = "Bus 16",
         available = true,
         bustype = ACBusTypes.PV,
-        angle = 0.0,
-        magnitude = 1.0,
+        voltage_setpoint = 1.0,
         voltage_limits = (min = 0.9, max = 1.05),
         base_voltage = 69.0,
         input_basis = u"CU",
@@ -562,8 +559,7 @@ function build_hvdc_with_small_island()
         name = "Bus 17",
         available = true,
         bustype = ACBusTypes.PQ,
-        angle = 0.0,
-        magnitude = 1.0,
+        voltage_setpoint = 1.0,
         voltage_limits = (min = 0.9, max = 1.05),
         base_voltage = 69.0,
         input_basis = u"CU",
@@ -575,8 +571,8 @@ function build_hvdc_with_small_island()
     line17 = Line(; input_basis = u"CU",
         name = "Line17",
         available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
+        
+        
         arc = Arc(; from = bus15, to = bus16),
         r = 0.00281, # Per-unit
         x = 0.0281, # Per-unit
@@ -588,8 +584,8 @@ function build_hvdc_with_small_island()
     line18 = Line(; input_basis = u"CU",
         name = "Line18",
         available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
+        
+        
         arc = Arc(; from = bus15, to = bus17),
         r = 0.00281, # Per-unit
         x = 0.0281, # Per-unit
@@ -614,8 +610,8 @@ function build_hvdc_with_small_island()
         available = true,
         status = OperationalStates.ONLINE,
         bus = bus17,
-        active_power = 0.0, # Per-unitized by device base_power
-        reactive_power = 0.0, # Per-unitized by device base_power
+        active_power_setpoint = 0.0, # Per-unitized by device base_power
+        reactive_power_setpoint = 0.0, # Per-unitized by device base_power
         rating = 1.0, # 30 MW per-unitized by device base_power
         active_power_limits = (min = 0.2, max = 1.0), # 6 MW to 30 MW per-unitized by device base_power
         reactive_power_limits = nothing, # Per-unitized by device base_power
@@ -631,7 +627,7 @@ function build_hvdc_with_small_island()
     hvdc1 = TwoTerminalGenericHVDCLine(; input_basis = u"CU",
         name = "Line18",
         available = true,
-        active_power_flow = 0.0,
+        active_power_setpoint = 0.0,
         arc = Arc(; from = bus14, to = bus15),
         rating = 100.0,
         reactive_power_limits_from = (min = -100.0, max = 100.0),
@@ -658,8 +654,7 @@ function _build_degree_two_chain_system(edges; load_bus::Int = 3)
             name = "Bus $n",
             available = true,
             bustype = n == 1 ? ACBusTypes.REF : ACBusTypes.PQ,
-            angle = 0.0,
-            magnitude = 1.0,
+            voltage_setpoint = 1.0,
             voltage_limits = (min = 0.9, max = 1.1),
             base_voltage = 230.0,
             input_basis = u"CU",
@@ -672,7 +667,7 @@ function _build_degree_two_chain_system(edges; load_bus::Int = 3)
         PSY.add_component!(sys, arc)
         PSY.add_component!(
             sys,
-            Line("L_$(f)_$(t)", true, 0.0, 0.0, arc, r, x,
+            Line("L_$(f)_$(t)", true, arc, r, x,
                 (from = b_from, to = b_to), 2.0, (-1.6, 1.6)),
         )
     end
@@ -681,7 +676,7 @@ function _build_degree_two_chain_system(edges; load_bus::Int = 3)
         ThermalStandard(; input_basis = u"CU", name = "G1", available = true,
             status = OperationalStates.ONLINE,
             bus = buses[1],
-            active_power = 1.0, reactive_power = 0.0, rating = 2.0,
+            active_power_setpoint = 1.0, reactive_power_setpoint = 0.0, rating = 2.0,
             prime_mover_type =
             PSY.PrimeMovers.OT, fuel = PSY.ThermalFuels.OTHER,
             active_power_limits = (min = 0.0, max = 2.0),
@@ -767,8 +762,7 @@ function build_composite_arc_adjacency_system()
             name = "Bus $n",
             available = true,
             bustype = n == 1 ? ACBusTypes.REF : ACBusTypes.PQ,
-            angle = 0.0,
-            magnitude = 1.0,
+            voltage_setpoint = 1.0,
             voltage_limits = (min = 0.9, max = 1.1),
             base_voltage = 230.0,
             input_basis = u"CU",
@@ -786,7 +780,7 @@ function build_composite_arc_adjacency_system()
         PSY.add_component!(sys, arc)
         PSY.add_component!(
             sys,
-            Line("L_$(f)_$(t)", true, 0.0, 0.0, arc, 0.0, x,
+            Line("L_$(f)_$(t)", true, arc, 0.0, x,
                 (from = 0.0, to = 0.0), 100.0, (-1.6, 1.6)),
         )
     end
@@ -810,8 +804,7 @@ function build_multi_island_composite_arc_system()
             name = "Bus $n",
             available = true,
             bustype = n in (1, 200) ? ACBusTypes.REF : ACBusTypes.PQ,
-            angle = 0.0,
-            magnitude = 1.0,
+            voltage_setpoint = 1.0,
             voltage_limits = (min = 0.9, max = 1.1),
             base_voltage = 230.0,
             input_basis = u"CU",
@@ -830,7 +823,7 @@ function build_multi_island_composite_arc_system()
         PSY.add_component!(sys, arc)
         PSY.add_component!(
             sys,
-            Line("L_$(f)_$(t)", true, 0.0, 0.0, arc, 0.0, x,
+            Line("L_$(f)_$(t)", true, arc, 0.0, x,
                 (from = 0.0, to = 0.0), 100.0, (-1.6, 1.6)),
         )
     end
@@ -870,7 +863,7 @@ function build_antiparallel_chain_segment_nested_parallel_system()
     arc = PSY.get_arc(PSY.get_component(Line, sys, "L_10_3"))
     PSY.add_component!(
         sys,
-        Line("L_10_3_b", true, 0.0, 0.0, arc, 0.015, 0.13,
+        Line("L_10_3_b", true, arc, 0.015, 0.13,
             (from = 0.01, to = 0.01), 2.0, (-1.6, 1.6)),
     )
     return sys
@@ -981,7 +974,7 @@ function build_transformer_twin_chain_system()
             name = "T_3_10",
             circuit = PSY.TransformerCircuit(; input_basis = u"CU",
                 arc = arc, tap = 1.05, alpha = 0.0, available = true,
-                active_power_flow = 0.0, reactive_power_flow = 0.0, rating = 1.0,
+                rating = 1.0,
                 base_power = 100.0, base_voltage_primary = 230.0,
                 r = 0.008, x = 0.17,
             ),
@@ -1001,7 +994,7 @@ function _add_corrected_transformer!(sys::PSY.System, name::String, from::Int, t
         name = name,
         circuit = PSY.TransformerCircuit(; input_basis = u"CU",
             arc = arc, tap = 1.05, alpha = 0.0, available = true,
-            active_power_flow = 0.0, reactive_power_flow = 0.0, rating = 1.0,
+            rating = 1.0,
             base_power = 100.0, base_voltage_primary = 230.0,
             r = 0.008, x = 0.17,
         ),
@@ -1061,7 +1054,7 @@ function build_lossy_parallel_ward_system()
     arc = PSY.get_arc(PSY.get_component(Line, sys, "L_1_2"))
     PSY.add_component!(
         sys,
-        Line("L_1_2_lossy", true, 0.0, 0.0, arc, 0.2, 0.06, (from = 0.0, to = 0.0), 2.0,
+        Line("L_1_2_lossy", true, arc, 0.2, 0.06, (from = 0.0, to = 0.0), 2.0,
             (-1.6, 1.6)),
     )
     return sys
@@ -1148,8 +1141,7 @@ function _mk_bus_system(n::Int)
             name = "b$i",
             available = true,
             bustype = bustype,
-            angle = 0.0,
-            magnitude = 1.0,
+            voltage_setpoint = 1.0,
             voltage_limits = (min = 0.9, max = 1.1),
             base_voltage = 230.0,
             input_basis = u"CU",
@@ -1167,8 +1159,8 @@ function _add_test_line!(sys, name, arc, r, x)
         Line(; input_basis = u"CU",
             name = name,
             available = true,
-            active_power_flow = 0.0,
-            reactive_power_flow = 0.0,
+            
+            
             arc = arc,
             r = r,
             x = x,
@@ -1184,20 +1176,20 @@ end
 function _mk_detached_pst_fixture()
     b1 = ACBus(;
         number = 1, name = "b1", available = true, bustype = ACBusTypes.REF,
-        angle = 0.0, magnitude = 1.0, voltage_limits = (min = 0.9, max = 1.1),
+        voltage_setpoint = 1.0, voltage_limits = (min = 0.9, max = 1.1),
         base_voltage = 230.0,
         input_basis = u"CU",
     )
     b2 = ACBus(;
         number = 2, name = "b2", available = true, bustype = ACBusTypes.PV,
-        angle = 0.0, magnitude = 1.0, voltage_limits = (min = 0.9, max = 1.1),
+        voltage_setpoint = 1.0, voltage_limits = (min = 0.9, max = 1.1),
         base_voltage = 230.0,
         input_basis = u"CU",
     )
     function _mk_fixture_line(name)
         return Line(; input_basis = u"CU",
-            name = name, available = true, active_power_flow = 0.0,
-            reactive_power_flow = 0.0, arc = Arc(; from = b1, to = b2),
+            name = name, available = true, 
+            arc = Arc(; from = b1, to = b2),
             r = 0.0, x = 0.1, b = (from = 0.0, to = 0.0), rating = 1.0,
             angle_limits = (min = -1.5, max = 1.5),
         )
@@ -1207,7 +1199,7 @@ function _mk_detached_pst_fixture()
             name = name,
             circuit = PSY.TransformerCircuit(; input_basis = u"CU",
                 arc = Arc(; from = b1, to = b2), tap = 1.0, alpha = α,
-                available = true, active_power_flow = 0.0, reactive_power_flow = 0.0,
+                available = true, 
                 rating = 1.0, base_power = 100.0, base_voltage_primary = 230.0,
                 r = 0.0, x = 0.2,
             ),
@@ -1267,8 +1259,8 @@ function _mk_line_pst_parallel_system(; pst_r = 0.0, pst_x = 0.2)
         add_component!(
             sys,
             Line(; input_basis = u"CU",
-                name = name, available = true, active_power_flow = 0.0,
-                reactive_power_flow = 0.0, arc = arc, r = 0.0, x = 0.1,
+                name = name, available = true, 
+                arc = arc, r = 0.0, x = 0.1,
                 b = (from = 0.0, to = 0.0), rating = 1.0,
                 angle_limits = (min = -1.5, max = 1.5),
             ),
@@ -1285,7 +1277,7 @@ function _mk_line_pst_parallel_system(; pst_r = 0.0, pst_x = 0.2)
             name = "PST",
             circuit = PSY.TransformerCircuit(; input_basis = u"CU",
                 arc = pst_arc, tap = 1.0, alpha = 0.15, available = true,
-                active_power_flow = 0.0, reactive_power_flow = 0.0, rating = 1.0,
+                rating = 1.0,
                 base_power = 100.0, base_voltage_primary = 230.0,
                 r = pst_r, x = pst_x,
             ),
@@ -1360,8 +1352,7 @@ function _add_star_buses!(sys, busD; numbers = (101, 102, 103))
             name = "Bus3WT_$n",
             available = true,
             bustype = PSY.ACBusTypes.PQ,
-            angle = 0.0,
-            magnitude = 1.0,
+            voltage_setpoint = 1.0,
             voltage_limits = (min = 0.95, max = 1.05),
             base_voltage = 230.0,
             area = PSY.get_area(busD),
@@ -1407,7 +1398,7 @@ function compensated_sys5(x; bypassed = false)
     from, to = get_from(get_arc(line)), get_to(get_arc(line))
     mid = ACBus(;
         number = MID_BUS, name = "mid", available = true, bustype = ACBusTypes.PQ,
-        angle = 0.0, magnitude = 1.0, voltage_limits = (min = 0.9, max = 1.1),
+        voltage_setpoint = 1.0, voltage_limits = (min = 0.9, max = 1.1),
         base_voltage = get_base_voltage(from), input_basis = u"CU",
     )
     add_component!(sys, mid)
@@ -1419,8 +1410,8 @@ function compensated_sys5(x; bypassed = false)
     add_component!(
         sys,
         SeriesCompensator(;
-            name = "compensator", available = true, active_power_flow = 0.0,
-            reactive_power_flow = 0.0, arc = compensator_arc, r = 0.0, x = x,
+            name = "compensator", available = true, 
+            arc = compensator_arc, r = 0.0, x = x,
             rating = get_rating(line, u"SU"), bypassed = bypassed, input_basis = u"CU",
         ),
     )
@@ -1429,7 +1420,7 @@ end
 
 function _bm_add_bus!(sys, n)
     b = ACBus(; number = n, name = "Bus $n", available = true, bustype = ACBusTypes.PQ,
-        angle = 0.0, magnitude = 1.0, voltage_limits = (min = 0.9, max = 1.1),
+        voltage_setpoint = 1.0, voltage_limits = (min = 0.9, max = 1.1),
         base_voltage = 230.0, input_basis = u"CU")
     PSY.add_component!(sys, b)
     return b
@@ -1441,8 +1432,8 @@ function _bm_add_pst!(sys, name, arc, x, α)
     PSY.add_component!(sys,
         PSY.TwoWindingTransformer(; input_basis = u"CU", name = name,
             circuit = PSY.TransformerCircuit(; input_basis = u"CU", arc = arc, tap = 1.0,
-                alpha = α, available = true, active_power_flow = 0.0,
-                reactive_power_flow = 0.0, rating = 1.0, base_power = 100.0,
+                alpha = α, available = true, 
+                rating = 1.0, base_power = 100.0,
                 base_voltage_primary = 230.0, r = 0.0, x = x),
             magnetizing_shunt = Complex(0.0, 0.0)))
     return nothing
@@ -1479,12 +1470,12 @@ function build_branch_map_system()
     sys = _build_degree_two_chain_system(edges)
     _bm_add_pst!(sys, "PST_par", _bm_line_arc(sys, 1, 2), 0.2, 0.15)
     PSY.add_component!(sys,
-        Line("L_1_2_b", true, 0.0, 0.0, _bm_line_arc(sys, 1, 2), 0.0, 0.07,
+        Line("L_1_2_b", true, _bm_line_arc(sys, 1, 2), 0.0, 0.07,
             (from = 0.0, to = 0.0), 2.0, (-1.6, 1.6)))
     _bm_add_pst!(sys, "PST_twin", _bm_line_arc(sys, 3, 10), 0.3, 0.10)
     _bm_add_pst!(sys, "PST_chain", _bm_add_arc!(sys, 21, 20), 0.21, 0.07)
     PSY.add_component!(sys,
-        Line("L_2_30_b", true, 0.0, 0.0, _bm_line_arc(sys, 2, 30), 0.0, 0.25,
+        Line("L_2_30_b", true, _bm_line_arc(sys, 2, 30), 0.0, 0.25,
             (from = 0.0, to = 0.0), 2.0, (-1.6, 1.6)))
     _bm_add_pst!(sys, "PST_direct", _bm_add_arc!(sys, 4, 3), 0.4, -0.05)
     for n in (60, 61, 62)
@@ -1594,8 +1585,8 @@ function build_degenerate_3wt_system()
     PSY.add_component!(
         sys,
         PSY.Line(; input_basis = u"CU",
-            name = "zi_line", available = true, active_power_flow = 0.0,
-            reactive_power_flow = 0.0, arc = zi_arc, r = 0.0, x = 1.0e-5,
+            name = "zi_line", available = true, 
+            arc = zi_arc, r = 0.0, x = 1.0e-5,
             b = (from = 0.0, to = 0.0), rating = 10.0,
             angle_limits = (min = -1.57, max = 1.57),
         ),
@@ -1617,8 +1608,8 @@ function _add_parallel_line!(sys, base, r_scale; x_scale = 1.0)
         input_basis = u"CU",
         name = "dup",
         available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
+        
+        
         arc = PSY.get_arc(base),
         r = r_scale * PSY.get_r(base, u"Ω"),
         x = x_scale * PSY.get_x(base, u"Ω"),
@@ -1644,7 +1635,7 @@ function _add_shifter!(sys, arc, x; alpha)
         name = "shifter",
         circuit = PSY.TransformerCircuit(; input_basis = u"CU",
             arc = arc, tap = 1.0, alpha = alpha, available = true,
-            active_power_flow = 0.0, reactive_power_flow = 0.0, rating = 10.0,
+            rating = 10.0,
             base_power = PSY.get_base_power(sys),
             base_voltage_primary = PSY.get_base_voltage(PSY.get_from(arc)),
             r = 0.0, x = x,
@@ -1685,7 +1676,7 @@ function _case10_with_transformer_beside_winding(; with_three_winding = true)
         name = "beside_winding",
         circuit = PSY.TransformerCircuit(; input_basis = u"CU",
             arc = winding_arc, tap = 1.0, alpha = 0.0, available = true,
-            active_power_flow = 0.0, reactive_power_flow = 0.0, rating = 10.0,
+            rating = 10.0,
             base_power = PSY.get_base_power(sys),
             base_voltage_primary = PSY.get_base_voltage(PSY.get_from(winding_arc)),
             r = 0.0, x = PSY.get_x(primary, u"SU"),

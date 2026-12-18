@@ -244,8 +244,8 @@ end
     line = Line(; input_basis = u"CU",
         name = "L1",
         available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
+        
+        
         arc = arc,
         r = 0.0,
         x = 0.1,
@@ -261,8 +261,8 @@ end
             tap = 1.0,
             alpha = 0.15,
             available = true,
-            active_power_flow = 0.0,
-            reactive_power_flow = 0.0,
+            
+            
             rating = 1.0,
             base_power = 100.0,
             base_voltage_primary = 230.0,
@@ -366,8 +366,7 @@ end
             name = "b$i",
             available = true,
             bustype = bustype,
-            angle = 0.0,
-            magnitude = 1.0,
+            voltage_setpoint = 1.0,
             voltage_limits = (min = 0.9, max = 1.1),
             base_voltage = 230.0,
         )
@@ -382,8 +381,8 @@ end
             Line(; input_basis = u"CU",
                 name = name,
                 available = true,
-                active_power_flow = 0.0,
-                reactive_power_flow = 0.0,
+                
+                
                 arc = arc,
                 r = 0.0,
                 x = x,
@@ -407,8 +406,8 @@ end
                 tap = 1.05,
                 alpha = 0.0,
                 available = true,
-                active_power_flow = 0.0,
-                reactive_power_flow = 0.0,
+                
+                
                 rating = 1.0,
                 base_power = 100.0,
                 base_voltage_primary = 230.0,
@@ -455,7 +454,7 @@ end
             name = "ZI_T",
             circuit = PSY.TransformerCircuit(; input_basis = u"CU",
                 arc = zi_arc, tap = 1.0, alpha = 0.0, available = true,
-                active_power_flow = 0.0, reactive_power_flow = 0.0, rating = 1.0,
+                rating = 1.0,
                 base_power = 100.0, base_voltage_primary = 230.0, r = 0.0, x = 0.0,
             ),
             magnetizing_shunt = Complex(0.0, 0.0),
@@ -509,7 +508,7 @@ end
             name = "ZI_T",
             circuit = PSY.TransformerCircuit(; input_basis = u"CU",
                 arc = zi_arc, tap = 1.0, alpha = 0.0, available = true,
-                active_power_flow = 0.0, reactive_power_flow = 0.0, rating = 1.0,
+                rating = 1.0,
                 base_power = 100.0, base_voltage_primary = 230.0, r = 0.0, x = 0.0,
             ),
             magnetizing_shunt = Complex(0.0, 0.0),
@@ -695,8 +694,8 @@ end
     par = Line(;
         name = "1p",
         available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
+        
+        
         arc = get_arc(l1),
         r = get_r(l1, u"CU") * 1.37,
         x = get_x(l1, u"CU") * 0.91,

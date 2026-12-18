@@ -878,9 +878,6 @@ function _build_ybus(
         _add_component_buses!(exempt, switch)
     end
     ref_bus_numbers = Set{Int}()
-    # Stored angles of the swing (REF) buses, used to pick the smallest-angle swing as the
-    # representative when an island holds more than one (see `assign_reference_buses!`).
-    ref_bus_angles = Dict{Int, Float64}()
     # Seed the build configuration and ZIBR spec into the container so every reduction
     # step and the assembly path can read them.
     nr = NetworkReductionData(;
@@ -900,7 +897,6 @@ function _build_ybus(
             bus_reduction_map[PSY.get_number(b)] = Set{Int}()
             if PSY.get_bustype(b) == ACBusTypes.REF
                 push!(ref_bus_numbers, PSY.get_number(b))
-                ref_bus_angles[PSY.get_number(b)] = PSY.get_angle(b)
             end
         else
             @debug "Found available isolated bus $(PSY.get_name(b)) with number $(PSY.get_number(b)). This is excluded from the Ybus build."
@@ -1033,7 +1029,6 @@ function _build_ybus(
             # From `adj`: merged zero-impedance branches have no off-diagonal in `ybus`.
             find_subnetworks(adj, bus_ax),
             ref_bus_numbers,
-            ref_bus_angles,
         )
         if length(subnetworks) > 1
             @warn "More than one island found; Network is not connected"

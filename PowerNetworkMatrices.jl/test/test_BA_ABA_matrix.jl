@@ -111,8 +111,8 @@ end
                 alpha = α,
                 r = 0.01,
                 x = 0.2,
-                active_power_flow = 0.0,
-                reactive_power_flow = 0.0,
+                
+                
                 rating = 1.0,
                 base_power = 100.0,
                 base_voltage_primary = 1.0,

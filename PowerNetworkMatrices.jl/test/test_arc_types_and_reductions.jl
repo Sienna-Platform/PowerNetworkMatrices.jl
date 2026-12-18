@@ -89,8 +89,7 @@ end
         name = "bus_101",
         available = true,
         bustype = PSY.ACBusTypes.PV,
-        angle = 0.0,
-        magnitude = 1.0,
+        voltage_setpoint = 1.0,
         voltage_limits = (min = 0.9, max = 1.1),
         base_voltage = 230.0,
         input_basis = u"CU",
@@ -100,8 +99,7 @@ end
         name = "bus_102",
         available = true,
         bustype = PSY.ACBusTypes.PV,
-        angle = 0.0,
-        magnitude = 1.0,
+        voltage_setpoint = 1.0,
         voltage_limits = (min = 0.9, max = 1.1),
         base_voltage = 230.0,
         input_basis = u"CU",
@@ -109,8 +107,8 @@ end
     line = PSY.Line(; input_basis = u"CU",
         name = "mixed_line",
         available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
+        
+        
         arc = PSY.Arc(; from = bus1, to = bus2),
         r = 0.05,
         x = 0.10,
@@ -125,8 +123,8 @@ end
             arc = PSY.Arc(; from = bus1, to = bus2),
             tap = 1.0,
             available = true,
-            active_power_flow = 0.0,
-            reactive_power_flow = 0.0,
+            
+            
             rating = 80.0,
             base_power = 100.0,
             base_voltage_primary = 230.0,

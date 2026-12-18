@@ -311,7 +311,7 @@ end
     hvdc = TwoTerminalGenericHVDCLine(; input_basis = u"CU",
         name = "HVDC_4_2",
         available = true,
-        active_power_flow = 0.0,
+        active_power_setpoint = 0.0,
         arc = Arc(;
             from = get_component(ACBus, sys, "Bus 4"),
             to = get_component(ACBus, sys, "Bus 2"),
@@ -390,7 +390,7 @@ end
         name = "Trans4_parallel",
         circuit = PSY.TransformerCircuit(; input_basis = u"CU",
             arc = arc, tap = 1.0, alpha = 0.0, available = true,
-            active_power_flow = 0.0, reactive_power_flow = 0.0, rating = 1.0,
+            rating = 1.0,
             base_power = 100.0,
             base_voltage_primary = PSY.get_base_voltage(PSY.get_from(arc)),
             r = 0.01, x = 0.1,
@@ -445,8 +445,8 @@ end
             Line(; input_basis = u"CU",
                 name = name,
                 available = true,
-                active_power_flow = 0.0,
-                reactive_power_flow = 0.0,
+                
+                
                 arc = arc,
                 r = 0.0,
                 x = x,
@@ -464,7 +464,7 @@ end
             name = "T12_zero_impedance",
             circuit = PSY.TransformerCircuit(; input_basis = u"CU",
                 arc = zi_arc, tap = 1.0, alpha = 0.0, available = true,
-                active_power_flow = 0.0, reactive_power_flow = 0.0, rating = 1.0,
+                rating = 1.0,
                 base_power = 100.0, base_voltage_primary = 230.0, r = 0.0, x = 0.0,
             ),
             magnetizing_shunt = Complex(0.0, 0.0),
@@ -513,8 +513,8 @@ end
     zi_line = PSY.Line(; input_basis = u"CU",
         name = "zi_line",
         available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
+        
+        
         arc = zi_arc,
         r = 0.0,
         x = 1.0e-5,
@@ -655,8 +655,7 @@ end
         name = "mid",
         available = true,
         bustype = ACBusTypes.PQ,
-        angle = 0.0,
-        magnitude = 1.0,
+        voltage_setpoint = 1.0,
         voltage_limits = (min = 0.9, max = 1.1),
         base_voltage = get_base_voltage(from_bus),
         input_basis = u"CU",
@@ -672,8 +671,8 @@ end
         Line(;
             name = "tie",
             available = true,
-            active_power_flow = 0.0,
-            reactive_power_flow = 0.0,
+            
+            
             arc = tie_arc,
             r = 0.0,
             x = 0.0,
@@ -812,8 +811,6 @@ end
             Line(
                 name,
                 true,
-                0.0,
-                0.0,
                 arc,
                 r,
                 x,
@@ -875,8 +872,6 @@ end
             Line(
                 name,
                 true,
-                0.0,
-                0.0,
                 arc,
                 r,
                 x,
@@ -917,8 +912,7 @@ end
             name = "b$i",
             available = true,
             bustype = i == 1 ? ACBusTypes.REF : ACBusTypes.PV,
-            angle = 0.0,
-            magnitude = 1.0,
+            voltage_setpoint = 1.0,
             voltage_limits = (min = 0.9, max = 1.1),
             base_voltage = 230.0,
             input_basis = u"CU",
@@ -934,8 +928,8 @@ end
             Line(; input_basis = u"CU",
                 name = name,
                 available = true,
-                active_power_flow = 0.0,
-                reactive_power_flow = 0.0,
+                
+                
                 arc = arc,
                 r = 0.0,
                 x = x,
@@ -977,8 +971,7 @@ end
             name = "b$i",
             available = true,
             bustype = i == 1 ? ACBusTypes.REF : ACBusTypes.PV,
-            angle = 0.0,
-            magnitude = 1.0,
+            voltage_setpoint = 1.0,
             voltage_limits = (min = 0.9, max = 1.1),
             base_voltage = 230.0,
             input_basis = u"CU",
@@ -994,8 +987,8 @@ end
             Line(; input_basis = u"CU",
                 name = name,
                 available = true,
-                active_power_flow = 0.0,
-                reactive_power_flow = 0.0,
+                
+                
                 arc = arc,
                 r = 0.0,
                 x = x,
@@ -1048,8 +1041,7 @@ end
             name = "b$i",
             available = true,
             bustype = bustype,
-            angle = 0.0,
-            magnitude = 1.0,
+            voltage_setpoint = 1.0,
             voltage_limits = (min = 0.9, max = 1.1),
             base_voltage = 230.0,
             input_basis = u"CU",
@@ -1065,8 +1057,8 @@ end
             Line(; input_basis = u"CU",
                 name = name,
                 available = true,
-                active_power_flow = 0.0,
-                reactive_power_flow = 0.0,
+                
+                
                 arc = arc,
                 r = 0.0,
                 x = x,
@@ -1091,8 +1083,8 @@ end
                 tap = 1.05,
                 alpha = 0.15,
                 available = true,
-                active_power_flow = 0.0,
-                reactive_power_flow = 0.0,
+                
+                
                 rating = 1.0,
                 base_power = 100.0,
                 base_voltage_primary = 230.0,
@@ -1446,8 +1438,8 @@ end
     arc = Arc(; from = buses[1], to = buses[2])
     add_component!(sys, arc)
     line = Line(; input_basis = u"CU",
-        name = "L1", available = true, active_power_flow = 0.0,
-        reactive_power_flow = 0.0, arc = arc, r = 0.0, x = 0.1,
+        name = "L1", available = true, 
+        arc = arc, r = 0.0, x = 0.1,
         b = (from = 0.0, to = 0.0), rating = 1.0,
         angle_limits = (min = -1.5, max = 1.5),
     )
@@ -1456,7 +1448,7 @@ end
         name = "PST1",
         circuit = PSY.TransformerCircuit(; input_basis = u"CU",
             arc = arc, tap = 1.0, alpha = 0.0,
-            available = true, active_power_flow = 0.0, reactive_power_flow = 0.0,
+            available = true, 
             rating = 1.0, base_power = 100.0, base_voltage_primary = 230.0,
             r = 0.0, x = 0.2,
         ),
@@ -1474,7 +1466,7 @@ end
         name = PSY.get_name(line),
         circuit = PSY.TransformerCircuit(; input_basis = u"CU",
             arc = arc, tap = 1.0, alpha = 0.0,
-            available = true, active_power_flow = 0.0, reactive_power_flow = 0.0,
+            available = true, 
             rating = 1.0, base_power = 100.0, base_voltage_primary = 230.0,
             r = 0.0, x = 0.2,
         ),
@@ -1731,8 +1723,6 @@ end
         Line(
             "GAI_grid_to_junction",
             true,
-            0.0,
-            0.0,
             arc1,
             0.01,
             0.10,
@@ -1750,8 +1740,8 @@ end
         PSY.GenericArcImpedance(; input_basis = u"CU",
             name = "GAI_junction_to_stub",
             available = true,
-            active_power_flow = 0.0,
-            reactive_power_flow = 0.0,
+            
+            
             operational_flow_limit = (
                 from_to = (min = -100.0, max = 100.0),
                 to_from = (min = -100.0, max = 100.0),

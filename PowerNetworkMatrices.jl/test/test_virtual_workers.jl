@@ -213,8 +213,8 @@ end
         input_basis = u"CU",
         name = "Line1_twin",
         available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
+        
+        
         arc = PSY.get_arc(line1),
         r = 0.031,
         x = 0.173,

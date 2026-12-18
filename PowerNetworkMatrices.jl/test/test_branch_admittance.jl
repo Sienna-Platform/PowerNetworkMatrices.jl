@@ -23,7 +23,7 @@ end
     arc21 = PSY.get_arc(PSY.get_component(Line, sys, "L_2_1"))
     PSY.add_component!(
         sys,
-        Line("L_2_1_b", true, 0.0, 0.0, arc21, 0.0, 0.30, (from = 0.0, to = 0.0), 2.0,
+        Line("L_2_1_b", true, arc21, 0.0, 0.30, (from = 0.0, to = 0.0), 2.0,
             (-1.6, 1.6)),
     )
     nr = get_network_reduction_data(Ybus(sys))
@@ -57,8 +57,8 @@ end
         return PSY.Line(; input_basis = u"CU",
             name = name,
             available = true,
-            active_power_flow = 0.0,
-            reactive_power_flow = 0.0,
+            
+            
             arc = arc,
             r = 0.1,
             x = 0.2,
@@ -72,8 +72,8 @@ end
     monitored = PSY.Line(; input_basis = u"CU",
         name = "bfl_monitored",
         available = true,
-        active_power_flow = 0.0,
-        reactive_power_flow = 0.0,
+        
+        
         arc = arc,
         r = 0.1,
         x = 0.2,
@@ -333,8 +333,7 @@ end
         name = "busA",
         available = true,
         bustype = PSY.ACBusTypes.REF,
-        angle = 0.0,
-        magnitude = 1.0,
+        voltage_setpoint = 1.0,
         voltage_limits = (min = 0.9, max = 1.1),
         base_voltage = 138.0,
         input_basis = u"CU",
@@ -344,8 +343,7 @@ end
         name = "busB",
         available = true,
         bustype = PSY.ACBusTypes.PV,
-        angle = 0.0,
-        magnitude = 1.0,
+        voltage_setpoint = 1.0,
         voltage_limits = (min = 0.9, max = 1.1),
         base_voltage = 138.0,
         input_basis = u"CU",
@@ -360,8 +358,8 @@ end
             arc = arc,
             tap = 1.0,
             available = true,
-            active_power_flow = 0.0,
-            reactive_power_flow = 0.0,
+            
+            
             rating = 1.0,
             base_power = 100.0,
             base_voltage_primary = 138.0,
@@ -407,8 +405,7 @@ end
             name = "busA",
             available = true,
             bustype = PSY.ACBusTypes.REF,
-            angle = 0.0,
-            magnitude = 1.0,
+            voltage_setpoint = 1.0,
             voltage_limits = (min = 0.9, max = 1.1),
             base_voltage = 138.0,
             input_basis = u"CU",
@@ -418,8 +415,7 @@ end
             name = "busB",
             available = true,
             bustype = PSY.ACBusTypes.PV,
-            angle = 0.0,
-            magnitude = 1.0,
+            voltage_setpoint = 1.0,
             voltage_limits = (min = 0.9, max = 1.1),
             base_voltage = 138.0,
             input_basis = u"CU",
@@ -604,7 +600,7 @@ end
         name = "T13",
         circuit = PSY.TransformerCircuit(; input_basis = u"CU",
             arc = arc2, tap = 1.05, alpha = 0.0, available = true,
-            active_power_flow = 0.0, reactive_power_flow = 0.0, rating = 1.0,
+            rating = 1.0,
             base_power = 100.0, base_voltage_primary = 230.0, r = 0.0, x = 0.2,
         ),
         magnetizing_shunt = Complex(0.0, 0.0),
@@ -659,7 +655,7 @@ end
             name = "ZI_TAP",
             circuit = PSY.TransformerCircuit(; input_basis = u"CU",
                 arc = zi_arc, tap = tap, alpha = 0.0, available = true,
-                active_power_flow = 0.0, reactive_power_flow = 0.0, rating = 1.0,
+                rating = 1.0,
                 base_power = 100.0, base_voltage_primary = 230.0, r = 0.0, x = 0.0,
             ),
             magnetizing_shunt = Complex(0.0, 0.0),

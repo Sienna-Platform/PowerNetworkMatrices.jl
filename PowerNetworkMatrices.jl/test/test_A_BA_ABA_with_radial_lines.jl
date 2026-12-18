@@ -54,19 +54,6 @@ end
         branch_lookup = BA.lookup[2]
         bus_angles = zeros(Float64, n_buses)
         branch_flow_values = zeros(Float64, length(axes(BA, 2)))
-        temp_bus_map = Dict{Int, String}(
-            PSY.get_number(b) => PSY.get_name(b) for
-            b in PSY.get_components(PSY.ACBus, sys)
-        )
-        for (bus_no, ix) in bus_lookup
-            bus_name = temp_bus_map[bus_no]
-            bus = PSY.get_component(PSY.Bus, sys, bus_name)
-            if PSY.get_bustype(bus) == PSY.ACBusTypes.REF
-                bus_angles[ix] = 0.0
-            else
-                bus_angles[ix] = PSY.get_angle(bus)
-            end
-        end
         bus_activepower_injection = zeros(Float64, n_buses)
         sources =
             PSY.get_components(
@@ -78,7 +65,7 @@ end
             !PSY.get_available(source) && continue
             bus = PSY.get_bus(source)
             bus_ix = bus_lookup[PSY.get_number(bus)]
-            bus_activepower_injection[bus_ix] += PSY.get_active_power(source, u"SU")
+            bus_activepower_injection[bus_ix] += PSY.get_active_power_setpoint(source, u"SU")
         end
         bus_activepower_withdrawals = zeros(Float64, n_buses)
         loads = PSY.get_components(x -> !isa(x, PSY.FixedAdmittance), PSY.ElectricLoad, sys)

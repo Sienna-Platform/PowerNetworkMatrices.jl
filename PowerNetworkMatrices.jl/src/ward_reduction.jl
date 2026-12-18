@@ -131,8 +131,6 @@ function get_ward_reduction(
                     generic_arc_impedance = PSY.GenericArcImpedance(;
                         name = "",
                         available = true,
-                        active_power_flow = 0.0,
-                        reactive_power_flow = 0.0,
                         operational_flow_limit = (
                             from_to = (min = -1e6, max = 1e6),
                             to_from = (min = -1e6, max = 1e6),

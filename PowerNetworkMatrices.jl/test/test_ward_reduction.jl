@@ -199,8 +199,7 @@ end
         name = "Bus 6",
         available = true,
         bustype = ACBusTypes.REF,
-        angle = 0.0,
-        magnitude = 1.0,
+        voltage_setpoint = 1.0,
         voltage_limits = (min = 0.9, max = 1.05),
         base_voltage = 69.0,
         input_basis = u"CU",
@@ -210,7 +209,7 @@ end
     hvdc1 = TwoTerminalGenericHVDCLine(; input_basis = u"CU",
         name = "Line18",
         available = true,
-        active_power_flow = 0.0,
+        active_power_setpoint = 0.0,
         arc = Arc(; from = bus5, to = bus6),
         rating = 100.0,
         reactive_power_limits_from = (min = -100.0, max = 100.0),
@@ -250,7 +249,7 @@ end
     sys = PSB.build_system(PSB.PSITestSystems, "c_sys5")
     bus6 = ACBus(;
         number = 6, name = "Bus 6", available = true, bustype = ACBusTypes.REF,
-        angle = 0.0, magnitude = 1.0, voltage_limits = (min = 0.9, max = 1.05),
+        voltage_setpoint = 1.0, voltage_limits = (min = 0.9, max = 1.05),
         base_voltage = 69.0,
         input_basis = u"CU",
     )
@@ -258,7 +257,7 @@ end
     add_component!(
         sys,
         TwoTerminalGenericHVDCLine(; input_basis = u"CU",
-            name = "Line18", available = true, active_power_flow = 0.0,
+            name = "Line18", available = true, active_power_setpoint = 0.0,
             arc = Arc(; from = get_component(ACBus, sys, "nodeD"), to = bus6),
             rating = 100.0,
             reactive_power_limits_from = (min = -100.0, max = 100.0),
@@ -474,8 +473,8 @@ end
                 tap = 1.0,
                 alpha = 0.2,
                 available = true,
-                active_power_flow = 0.0,
-                reactive_power_flow = 0.0,
+                
+                
                 rating = 1.0,
                 base_power = 100.0,
                 base_voltage_primary = PSY.get_base_voltage(PSY.get_bus(sys, 6)),
@@ -495,10 +494,13 @@ end
         sys;
         network_reductions = NetworkReduction[WardReduction([101, 114, 110, 111])],
     )
+end
 
 @testset "Ward reduction maps external buses to the electrically closest boundary bus" begin
-    sys = PSB.build_system(PSSEParsingTestSystems, "psse_14_network_reduction_test_system")
-    study_buses = [101, 114, 110, 111]
+    # The PSS/E 14-bus case has a phase shifter in the external area, so its Ward
+    # equivalent is refused (see the test above); c_sys14 has none.
+    sys = PSB.build_system(PSITestSystems, "c_sys14")
+    study_buses = [1, 2, 5, 6]
     ybus_full = Ybus(sys)
     wr = get_network_reduction_data(
         Ybus(sys; network_reductions = NetworkReduction[WardReduction(study_buses)]),
@@ -524,9 +526,9 @@ end
     # bus 101 by a long one, and bus 101 has a strong shunt to ground. The shunt makes
     # every transfer impedance into 101 small, but 102 is still the electrically closer bus.
     sys = PSB.build_system(PSB.PSIDSystems, "3 Bus Inverter Base")
-    set_x!(get_component(Line, sys, "BUS 1-BUS 2-i_1"), 0.9)
-    set_x!(get_component(Line, sys, "BUS 1-BUS 3-i_1"), 0.9)
-    set_x!(get_component(Line, sys, "BUS 2-BUS 3-i_1"), 0.05)
+    set_x!(get_component(Line, sys, "BUS 1-BUS 2-i_1"), 0.9 * u"SU")
+    set_x!(get_component(Line, sys, "BUS 1-BUS 3-i_1"), 0.9 * u"SU")
+    set_x!(get_component(Line, sys, "BUS 2-BUS 3-i_1"), 0.05 * u"SU")
     add_component!(
         sys,
         FixedAdmittance(;
