@@ -229,39 +229,27 @@ end
     @test length(PNM.find_subnetworks(ybus.adjacency_data, ybus.axes[1])) == 1
 end
 
-@testset "assign_reference_buses! supports multiple swings per island (multi-swing)" begin
+@testset "assign_reference_buses! keys a multi-swing island by its smallest-numbered swing" begin
     # A network island may hold more than one swing (reference) bus; each is a valid
-    # fixed-complex-voltage anchor. assign_reference_buses! must accept that (not error) and
-    # key the island by its smallest-angle swing (tie-break: smallest bus number).
+    # fixed-complex-voltage anchor. assign_reference_buses! must accept that (not error).
     # Island A = {1,2,3} with two swings (1 and 2); island B = {4,5} with one swing (4).
-
-    # Unequal angles: swing 2 has the smaller angle, so it keys island A (NOT bus number 1).
     subnetworks = Dict{Int, Set{Int}}(3 => Set([1, 2, 3]), 5 => Set([4, 5]))
-    ref_buses = Set([1, 2, 4])
-    ref_angles = Dict(1 => 0.20, 2 => 0.05, 4 => 0.0)
-    groups = PNM.assign_reference_buses!(subnetworks, ref_buses, ref_angles)
+    ref_buses = Set([2, 1, 4])
+    groups = PNM.assign_reference_buses!(subnetworks, ref_buses)
     @test length(groups) == 2
     for (k, buses) in groups
         @test k in intersect(ref_buses, buses)   # keyed by one of its OWN swings
     end
-    @test haskey(groups, 2) && groups[2] == Set([1, 2, 3])   # min-angle swing
-    @test Set([4, 5]) in values(groups)
-
-    # Equal angles (e.g. flat start): tie-break on smallest bus number → swing 1.
-    sub2 = Dict{Int, Set{Int}}(3 => Set([1, 2, 3]), 5 => Set([4, 5]))
-    groups2 = PNM.assign_reference_buses!(
-        sub2, Set([1, 2, 4]), Dict(1 => 0.0, 2 => 0.0, 4 => 0.0),
-    )
-    @test haskey(groups2, 1) && groups2[1] == Set([1, 2, 3])
+    @test groups[1] == Set([1, 2, 3])
+    @test groups[4] == Set([4, 5])
 end
 
-function _mk_star_bus(number, name, bustype, angle)
+function _mk_star_bus(number, name, bustype)
     return ACBus(;
         number = number,
         name = name,
         available = true,
         bustype = bustype,
-        voltage_setpoint = 1.0,
         voltage_limits = (min = 0.9, max = 1.1),
         base_voltage = 230.0,
         input_basis = u"CU",
@@ -278,28 +266,28 @@ end
 _mk_star_jumper!(sys, name, from, to) = _mk_star_line!(sys, name, from, to, 1e-4)
 _mk_star_normal_line!(sys, name, from, to) = _mk_star_line!(sys, name, from, to, 0.1)
 
-# A star -- hub bus 10 (REF) with leaves 11-15 joined to it by zero-impedance jumpers, plus
-# two ordinary-line buses (20, 21) -- where leaf 12 has the smallest swing angle and is
+# A star -- hub bus 12 (REF) with leaves 10, 11, 13-15 joined to it by zero-impedance jumpers,
+# plus two ordinary-line buses (20, 21) -- where leaf 10 has the smallest swing bus number and is
 # therefore the island representative `assign_reference_buses!` picks, but the ZIBR merge
-# direction (arc from->to, hub is `from`) absorbs it into hub 10. Shared by every testset
+# direction (arc from->to, hub is `from`) absorbs it into hub 12. Shared by every testset
 # below that needs a system where a ZIBR merge removes the island's representative bus.
 function _mk_zibr_merged_representative_system()
     sys = System(100.0)
-    hub = _mk_star_bus(10, "hub", ACBusTypes.REF, 0.30)
-    leaf11 = _mk_star_bus(11, "leaf11", ACBusTypes.PV, 0.0)
-    leaf12 = _mk_star_bus(12, "leaf12", ACBusTypes.REF, 0.01)   # smallest angle -> representative
-    leaf13 = _mk_star_bus(13, "leaf13", ACBusTypes.PQ, 0.0)
-    leaf14 = _mk_star_bus(14, "leaf14", ACBusTypes.PQ, 0.0)
-    leaf15 = _mk_star_bus(15, "leaf15", ACBusTypes.PQ, 0.0)
+    hub = _mk_star_bus(12, "hub", ACBusTypes.REF)
+    leaf11 = _mk_star_bus(11, "leaf11", ACBusTypes.PV)
+    leaf10 = _mk_star_bus(10, "leaf10", ACBusTypes.REF)   # smallest bus number -> representative
+    leaf13 = _mk_star_bus(13, "leaf13", ACBusTypes.PQ)
+    leaf14 = _mk_star_bus(14, "leaf14", ACBusTypes.PQ)
+    leaf15 = _mk_star_bus(15, "leaf15", ACBusTypes.PQ)
     # Two buses on ordinary (non-zero-impedance) lines so the reduced network still has
     # non-reference buses left for ABA_Matrix / PTDF / etc. to build a non-trivial system from.
-    pq20 = _mk_star_bus(20, "pq20", ACBusTypes.PQ, 0.0)
-    pq21 = _mk_star_bus(21, "pq21", ACBusTypes.PQ, 0.0)
-    for b in (hub, leaf11, leaf12, leaf13, leaf14, leaf15, pq20, pq21)
+    pq20 = _mk_star_bus(20, "pq20", ACBusTypes.PQ)
+    pq21 = _mk_star_bus(21, "pq21", ACBusTypes.PQ)
+    for b in (hub, leaf11, leaf10, leaf13, leaf14, leaf15, pq20, pq21)
         add_component!(sys, b)
     end
     _mk_star_jumper!(sys, "J11", hub, leaf11)
-    _mk_star_jumper!(sys, "J12", hub, leaf12)
+    _mk_star_jumper!(sys, "J10", hub, leaf10)
     _mk_star_jumper!(sys, "J13", hub, leaf13)
     _mk_star_jumper!(sys, "J14", hub, leaf14)
     _mk_star_jumper!(sys, "J15", hub, leaf15)
@@ -323,12 +311,12 @@ end
         @test ref_bus in subnetwork_axis[1]
     end
 
-    # Leaf 12 was the representative and ZIBR merged it into hub 10, so 10 inherits the role.
-    @test PNM.get_ref_bus(ybus) == [10]
+    # Leaf 10 was the representative and ZIBR merged it into hub 12, so 12 inherits the role.
+    @test PNM.get_ref_bus(ybus) == [12]
 end
 
 @testset "get_ref_bus_position survives a ZIBR merge of the island representative" begin
-    # Regression: assign_reference_buses! keys an island by its smallest-angle swing,
+    # Regression: assign_reference_buses! keys an island by its smallest-numbered swing,
     # independent of which bus a ZeroImpedanceBranchReduction later merges away. When the
     # representative itself gets merged, get_ref_bus_position must resolve the removed
     # representative to its surviving bus via reverse_bus_search_map instead of throwing a
@@ -336,11 +324,11 @@ end
     sys = _mk_zibr_merged_representative_system()
 
     ybus = Ybus(sys)
-    @test Set(keys(PNM.get_bus_lookup(ybus))) == Set([10, 20, 21])
+    @test Set(keys(PNM.get_bus_lookup(ybus))) == Set([12, 20, 21])
 
     ref_bus_positions = PNM.get_ref_bus_position(ybus)
     @test all(1 .<= ref_bus_positions .<= length(PNM.get_bus_axis(ybus)))
-    @test PNM.get_bus_axis(ybus)[only(ref_bus_positions)] == 10
+    @test PNM.get_bus_axis(ybus)[only(ref_bus_positions)] == 12
 
     aba = ABA_Matrix(ybus; factorize = true)
     @test aba isa ABA_Matrix
@@ -361,19 +349,19 @@ end
     ybus = Ybus(sys)
 
     ba = PNM.BA_Matrix(ybus)
-    @test PNM.get_bus_axis(ba)[only(PNM.get_ref_bus_position(ba))] == 10
+    @test PNM.get_bus_axis(ba)[only(PNM.get_ref_bus_position(ba))] == 12
 
     inc = IncidenceMatrix(ybus)
-    @test PNM.get_bus_axis(inc)[only(PNM.get_ref_bus_position(inc))] == 10
+    @test PNM.get_bus_axis(inc)[only(PNM.get_ref_bus_position(inc))] == 12
 
     adj = PNM.AdjacencyMatrix(ybus)
-    @test PNM.get_bus_axis(adj)[only(PNM.get_ref_bus_position(adj))] == 10
+    @test PNM.get_bus_axis(adj)[only(PNM.get_ref_bus_position(adj))] == 12
 
     ptdf = PTDF(sys)
-    @test PNM.get_bus_axis(ptdf)[only(PNM.get_ref_bus_position(ptdf))] == 10
+    @test PNM.get_bus_axis(ptdf)[only(PNM.get_ref_bus_position(ptdf))] == 12
 
     vptdf = VirtualPTDF(sys)
-    @test PNM.get_bus_axis(vptdf)[only(PNM.get_ref_bus_position(vptdf))] == 10
+    @test PNM.get_bus_axis(vptdf)[only(PNM.get_ref_bus_position(vptdf))] == 12
 end
 
 @testset "find_subnetworks ignores stored exact zeros" begin
