@@ -201,12 +201,10 @@ end
 end
 
 @testset "VirtualMODF protects monitored branch endpoint merged by zero-impedance reduction" begin
-    # `psse_14_network_reduction_test_system` has a zero-impedance branch (104, 105);
-    # bus 105 is merged into bus 104 by the auto-applied ZeroImpedanceBranchReduction
-    # when neither bus is irreducible (see "ZeroImpedanceBranchReduction respects
-    # irreducible buses" in test_ybus_reductions.jl). The monitored branch below has
-    # bus 105 as an endpoint, so its (102, 105) arc must survive — bus 105 needs to be
-    # irreducible *before* the base Ybus (and its ZIBR pass) is built, not after.
+    # `psse_14_network_reduction_test_system` has a zero-impedance branch (104, 105), and
+    # the auto-applied ZeroImpedanceBranchReduction merges bus 105 into bus 104 whether or
+    # not either bus is pinned. The monitored branch (102, 105) must keep an arc between
+    # the merged ends of its two buses.
     sys = PSB.build_system(
         PSB.PSSEParsingTestSystems,
         "psse_14_network_reduction_test_system",
@@ -223,11 +221,72 @@ end
     )
     vmodf = VirtualMODF(sys)
 
-    mfb, mtb = _arc_buses(monitored)
+    nrd = PNM.get_network_reduction_data(vmodf)
+    mfb, mtb = (PNM.get_mapped_bus_number(nrd, b) for b in _arc_buses(monitored))
+    @test mfb != mtb
     @test mfb in _retained_buses(vmodf)
     @test mtb in _retained_buses(vmodf)
     arc_lookup = PNM.get_arc_lookup(vmodf)
     @test haskey(arc_lookup, (mfb, mtb)) || haskey(arc_lookup, (mtb, mfb))
+end
+
+@testset "VirtualMODF registers an outage of a zero-impedance branch" begin
+    # VirtualMODF keeps the arc of an outaged branch, so the outaged jumper is not merged
+    # and its outage registers as a change on its own arc.
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    line = PSY.get_component(PSY.Line, sys, "Line3")
+    PSY.set_r!(line, 0.0u"SU")
+    PSY.set_x!(line, 0.0u"SU")
+    outage = PSY.FixedForcedOutage(; outage_status = 1.0)
+    PSY.add_supplemental_attribute!(sys, line, outage)
+    vmodf =
+        @test_logs (:warn, r"1 zero-impedance arc\(s\) stay arcs: \(2, 3\)\.") match_mode =
+            :any VirtualMODF(sys)
+    contingencies = get_registered_contingencies(vmodf)
+    @test haskey(contingencies, IS.get_id(outage))
+    @test length(NetworkModification(contingencies[IS.get_id(outage)]).arc_modifications) ==
+          1
+end
+
+@testset "An unavailable outaged branch keeps no arc, so a parallel jumper merges" begin
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    line = PSY.get_component(PSY.Line, sys, "Line3")
+    _add_test_line!(sys, "jumper", PSY.get_arc(line), 0.0, 1e-6)
+    PSY.set_available!(line, false)
+    PSY.add_supplemental_attribute!(sys, line, PSY.FixedForcedOutage(; outage_status = 1.0))
+
+    plain = PNM.get_network_reduction_data(Ybus(sys))
+    @test PNM.get_zero_impedance_merge_map(plain) == Dict(3 => 2)
+    nrd = PNM.get_network_reduction_data(VirtualMODF(sys))
+    @test PNM.get_zero_impedance_merge_map(nrd) == PNM.get_zero_impedance_merge_map(plain)
+    @test isempty(PNM.get_user_kept_arcs(PNM.get_reductions(nrd)))
+    @test isempty(PNM.get_user_kept_branches(PNM.get_reductions(nrd)))
+    @test isempty(PNM.get_reduction_exempt_buses(PNM.get_reductions(nrd)))
+    @test keys(PNM.get_bus_reduction_map(nrd)) == keys(PNM.get_bus_reduction_map(plain))
+    @test PNM.get_arc_axis(nrd) == PNM.get_arc_axis(plain)
+end
+
+@testset "An outaged switch protects its buses only when its status closes it" begin
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    arc = PSY.get_arc(PSY.get_component(PSY.Line, sys, "Line13"))
+    switch = _add_test_switch!(sys, "open_switch", arc)
+    PSY.add_supplemental_attribute!(sys, switch, _fixed_outage())
+
+    open_rc = PNM.get_reductions(PNM.get_network_reduction_data(VirtualMODF(sys)))
+    @test isempty(PNM.get_reduction_exempt_buses(open_rc))
+    @test isempty(PNM.get_user_kept_arcs(open_rc))
+    PSY.set_branch_status!(switch, PSY.DiscreteControlledBranchStatus.CLOSED)
+    closed_rc = PNM.get_reductions(PNM.get_network_reduction_data(VirtualMODF(sys)))
+    @test PNM.get_reduction_exempt_buses(closed_rc) == Set([10, 11])
+    @test PNM.get_user_kept_arcs(closed_rc) == Set([(10, 11)])
+end
+
+@testset "VirtualMODF rejects closed_switches" begin
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    arc = PSY.get_arc(PSY.get_component(PSY.Line, sys, "Line13"))
+    switch = _add_test_switch!(sys, "open_switch", arc)
+    @test_throws ArgumentError VirtualMODF(sys; closed_switches = [switch])
+    @test_throws "closed_switches" VirtualMODF(sys; closed_switches = [switch])
 end
 
 # Minimal capturing logger: keeps every emitted record so the assertion below can be an
@@ -386,6 +445,65 @@ end
         sys;
         network_reductions = NetworkReduction[WardReduction(study_buses)],
     )
+end
+
+@testset "VirtualMODF Ward accepts an outaged branch whose bus merges into a study bus" begin
+    sys, switch =
+        _c_sys14_with_switch_on_merged_bus(PSY.DiscreteControlledBranchStatus.CLOSED)
+    PSY.add_supplemental_attribute!(sys, switch, _fixed_outage())
+    # Bus 14 is outside the study area but merges into bus 13 inside it.
+    study = [1, 2, 3, 4, 5, 6, 11, 12, 13]
+    vmodf = VirtualMODF(sys; network_reductions = NetworkReduction[WardReduction(study)])
+    nrd = get_network_reduction_data(vmodf)
+    @test PNM.get_zero_impedance_merge_map(nrd) == Dict(14 => 13)
+    @test any(br -> br === switch, PNM.get_parallel_branch_map(nrd)[(12, 13)])
+    @test length(get_registered_contingencies(vmodf)) == 1
+
+    # Bus 12 is an end of the outaged switch, so a study area without it is rejected.
+    @test_throws IS.ConflictingInputsError VirtualMODF(
+        sys;
+        network_reductions = NetworkReduction[WardReduction(setdiff(study, [12]))],
+    )
+end
+
+# Seven PV buses (bus 1 the reference) with an outaged line "O34". With `with_jumper`, O34 runs
+# 3 -> 4 and a zero-impedance jumper "J54" merges bus 4 into bus 5 (both PV; the from-bus
+# survives); without it, O34 runs 3 -> 5. Either way bus 5 joins only O34 and L56, so a
+# degree-two reduction folds it away unless the outage protection keeps it.
+function _sys_with_outaged_line_on_merged_bus(with_jumper::Bool)
+    sys, buses = _mk_bus_system(7)
+    arc(i, j) = (a = PSY.Arc(buses[i], buses[j]); PSY.add_component!(sys, a); a)
+    for (name, i, j) in (("L12", 1, 2), ("L13", 1, 3), ("L23", 2, 3), ("L17", 1, 7),
+        ("L27", 2, 7), ("L37", 3, 7), ("L56", 5, 6), ("L61", 6, 1), ("L62", 6, 2))
+        _add_test_line!(sys, name, arc(i, j), 0.01, 0.1)
+    end
+    if with_jumper
+        _add_test_line!(sys, "O34", arc(3, 4), 0.01, 0.1)
+        _add_test_line!(sys, "J54", arc(5, 4), 0.0, 1e-6)
+    else
+        _add_test_line!(sys, "O34", arc(3, 5), 0.01, 0.1)
+    end
+    PSY.add_supplemental_attribute!(
+        sys,
+        PSY.get_component(PSY.Line, sys, "O34"),
+        _fixed_outage(),
+    )
+    return sys
+end
+
+@testset "VirtualMODF protects an outaged branch bus that merges into a study bus" begin
+    reductions = NetworkReduction[DegreeTwoReduction(), WardReduction([1, 2, 3, 5, 6])]
+    for with_jumper in (false, true)
+        sys = _sys_with_outaged_line_on_merged_bus(with_jumper)
+        vmodf = VirtualMODF(sys; network_reductions = reductions)
+        nrd = get_network_reduction_data(vmodf)
+        @test PNM.get_zero_impedance_merge_map(nrd) ==
+              (with_jumper ? Dict(4 => 5) : Dict{Int, Int}())
+        @test sort(PNM.get_bus_axis(vmodf)) == [1, 2, 3, 5, 6]
+        @test PNM.get_arc_tuple(PSY.get_component(PSY.Line, sys, "O34"), nrd) in
+              PNM.get_arc_axis(nrd)
+        @test length(get_registered_contingencies(vmodf)) == 1
+    end
 end
 
 @testset "VirtualMODF reduced+protected matches unreduced at common buses (RTS)" begin

@@ -190,6 +190,35 @@ The angle is a weighted average of its neighbors, so eliminating it and creating
   - Bus has significant shunt elements
   - Studying protection or relay settings
 
+## Zero-Impedance Branch Reduction
+
+Every `Ybus` build merges the two ends of each zero-impedance branch (series admittance at or above the threshold of `ZeroImpedanceBranchReduction`) into one bus.
+Transformer arcs are excluded: a zero-impedance transformer does not trigger a merge and keeps the substituted reactance.
+The merged bus is chosen by bus type only: REF over PV over PQ, and the from-bus on a tie.
+
+### Irreducible Buses Can Merge
+
+The buses that `irreducible_components` includes are not exempt from this merge.
+Such a bus can merge into a neighbour; the radial and degree-two reductions then keep the bus it merged into.
+
+### Kept Arcs
+
+Some branches keep their arc: the merge never joins its two ends into one bus.
+These are the AC branches included in `irreducible_components`, the switches passed as `closed_switches`, and, for `VirtualMODF(sys)`, the outaged and monitored AC branches.
+A branch keeps its arc only when the build stamps it: it is available, and a switch is closed by its status or through `closed_switches`.
+An unavailable branch, or an open switch, is not in the network, so a zero-impedance branch beside it merges as usual.
+
+When merging a zero-impedance branch would join the ends of a kept arc, the merge skips it and that branch stays an arc at its own reactance.
+In a ring or chain of zero-impedance branches, the merge visits them in sorted `(from, to)` order, so the same branch keeps its arc on every build.
+A zero-impedance branch that is itself kept, such as an included jumper or a zero-impedance closed switch, stays an arc the same way.
+
+Each zero-impedance arc that stays carries a series admittance of about 1e6 pu, which the DC matrices hold exactly in Float64.
+The ComplexF32 `Ybus` cannot: after the merge, the diagonal of each bus its ends merge into is summed in Float64 and stored once, so it is within half a Float32 step of its exact value, about 0.03 pu near 1e6 pu.
+A build that keeps such arcs warns once, with their number and the first ten of them.
+
+The two terminals of a two-terminal HVDC line included in `irreducible_components` are kept apart in the same way.
+A zero-impedance path joining the terminals of an available HVDC line that `irreducible_components` does not include is a data error.
+
 ## Combining Reductions
 
 Multiple reductions can be applied sequentially. In these cases, the order of the reduction matters as after each reduction, new candidate buses may appear. In general, it is recommended that radial reduction is applied before degree two reduction as applying radial reduction first may expose new degree two buses.
