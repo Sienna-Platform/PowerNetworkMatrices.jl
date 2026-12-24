@@ -91,7 +91,7 @@ function _system_derived_irreducible_buses(
     end
     if PSY.has_components(sys, PSY.TransmissionInterface)
         for interface in PSY.get_components(PSY.TransmissionInterface, sys)
-            for br in PSY.get_contributing_devices(sys, interface)
+            for br in PSY.get_members(interface)
                 (_is_not_nodal_branch(br) || !PSY.get_available(br)) && continue
                 _add_arc_buses!(buses, br)
             end
