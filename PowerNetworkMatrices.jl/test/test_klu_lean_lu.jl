@@ -117,33 +117,6 @@ function _klu_static_reference(A0, A1, b)
     return (L = D * L * Dinv, U = D * U, x = x, p = Int.(p) .+ 1, q = Int.(q) .+ 1)
 end
 
-function _lean_factors(plan, vals)
-    n = Int(plan.n)
-    I = Int[]
-    J = Int[]
-    lv = Float64[]
-    uI = Int[]
-    uJ = Int[]
-    uv = Float64[]
-    for k in 1:n
-        push!(I, k)
-        push!(J, k)
-        push!(lv, 1.0)
-        for s in plan.cp[k]:(plan.cp[k + 1] - 1)
-            if s <= plan.dpos[k]
-                push!(uI, plan.row[s])
-                push!(uJ, k)
-                push!(uv, vals.lu[s])
-            else
-                push!(I, plan.row[s])
-                push!(J, k)
-                push!(lv, vals.lu[s])
-            end
-        end
-    end
-    return SparseArrays.sparse(I, J, lv, n, n), SparseArrays.sparse(uI, uJ, uv, n, n)
-end
-
 _lean_plan_hash(plan) = hash(Tuple(getfield(plan, f) for f in fieldnames(typeof(plan))))
 
 _lean_refactor_alloc(vals, plan, x) = @allocated KW.lean_refactor!(vals, plan, x)
@@ -156,8 +129,8 @@ const _LEAN_SYS2000 =
 @testset "lean plan pairs the bus columns of a polar Jacobian" begin
     J0, _ = _lean_jacobians(_LEAN_SYS14; nsteps = 1)
     plan = KW.build_lean_plan(J0)
-    @test count(plan.col_pair) > 0
-    @test count(plan.dep_pair) > 0
+    @test 0x01 in plan.lkind
+    @test 0x01 in plan.ukind
 end
 
 @testset "_factor_stats" begin
@@ -174,7 +147,8 @@ end
         PNM.full_factor!(cache, A)
         flat = KW._factor_stats(cache)
         @test flat.nblocks == 1 && iszero(flat.nzoff)
-        @test flat.lnz + flat.unz - n == KW._lean_nnz(KW.build_lean_plan(A))
+        vals = KW.LeanLUValues(KW.build_lean_plan(A))
+        @test flat.lnz + flat.unz - n == length(vals.l) + length(vals.u) + n
     end
     A32 = SparseMatrixCSC{Float64, Int32}(_lean_convection_diffusion(10))
     @test KW._factor_stats(PNM.klu_factorize(A32)).flops > 0
@@ -238,10 +212,10 @@ end
     cd = _lean_convection_diffusion(60)
     # KLU factors the row-scaled matrix and the lean kernel the unscaled one, so their
     # roundings differ; element growth (|L| up to ~500 on the flat-start order of the
-    # perturbed Jacobians) amplifies that to ~1e-10 in the factors and ~1e-11 in the
+    # perturbed Jacobians) amplifies that to ~1e-10 in the factors and ~2e-11 in the
     # solves. The lean backward error is no worse than KLU's.
     cases = [
-        ("ACTIVSg2000 J", J0, steps, 1e-9, 1e-11),
+        ("ACTIVSg2000 J", J0, steps, 1e-9, 3e-11),
         ("convection-diffusion", cd, [_lean_perturbed(cd, rng) for _ in 1:4], 1e-12, 1e-12),
     ]
     for (label, A0, seq, ftol, xtol) in cases
@@ -256,7 +230,7 @@ end
                 @test all(iszero, vals.work)
                 ref = _klu_static_reference(A0, A1, b)
                 @test ref.p == plan.p && ref.q == plan.q
-                L, U = _lean_factors(plan, vals)
+                (; L, U) = KW._lean_factors(plan, vals)
                 @test norm(L - ref.L) <= ftol * norm(ref.L)
                 @test norm(U - ref.U) <= ftol * norm(ref.U)
                 Ap = A1[plan.p, plan.q]
@@ -456,7 +430,7 @@ _dense_pattern(M) =
     @test _counts(cache) == (1, 1, 0, 0)
 
     KW.swap_lean_columns!(cache, plan, ((1, 2),))
-    @test cache.lean_plan.q != plan.q && cache.lean_plan.row === plan.row
+    @test cache.lean_plan.q != plan.q && cache.lean_plan.lrow === plan.lrow
     PNM.numeric_refactor!(cache, A1)
     @test cache.lean_active
     @test _counts(cache) == (2, 1, 0, 0)

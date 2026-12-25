@@ -1153,12 +1153,7 @@ function swap_lean_columns!(cache::KLULinSolveCache{Float64}, plan::LeanLUPlan, 
         if isempty(applied)
             cache.lean_plan = plan
         else
-            cache.lean_plan = LeanLUPlan(
-                plan.n, plan.rcond0, plan.p, q, plan.cp, plan.dpos, plan.row,
-                plan.a_row,
-                plan.dep_lb, plan.dep_le, plan.dep_pair, plan.col_pair, plan.a_colptr,
-                plan.a_rowval,
-            )
+            cache.lean_plan = _with_column_order(plan, q)
         end
         return cache
     end
