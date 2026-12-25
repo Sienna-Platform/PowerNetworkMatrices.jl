@@ -7,7 +7,9 @@
 # A -> LU scatter. A polar Jacobian orders each bus's two state columns next to each other
 # with the same L pattern, so the kernel factors such columns two at a time and applies each
 # pair of earlier columns in one pass: each L value and row index is read once for up to
-# four updates. KLU still does everything that needs pivoting: the analysis, the one
+# four updates. Two nested pairs are applied in one pass too. L and U are stored apart, with the
+# values of a pair interleaved, so the refactor and each solve pass read only the values that
+# they use. KLU still does everything that needs pivoting: the analysis, the one
 # factor that defines the plan, and every fallback when a lean refactor is rejected.
 # The plan holds no C handles and is never written after it is built, so one plan can be
 # shared by any number of tasks, each owning its own `LeanLUValues`.
@@ -16,9 +18,18 @@ const LEAN_REJECT_RATIO = 1e-3
 
 """
 Frozen pivot order and L/U pattern of a single-block KLU factorization of `A`, with
-`LU = A[p, q]`. Column `k` occupies slots `cp[k]:cp[k+1]-1`: U rows ascending, the
-diagonal at `dpos[k]`, then the L rows ascending (unit diagonal not stored). All indices
-1-based.
+`LU = A[p, q]`. All indices are 1-based.
+
+L and U hold the off-diagonal entries, by column, with ascending rows. Two columns `k`, `k + 1`
+can form a pair (`lkind` and `ukind`: 0 single, 1 first of a pair, 2 second of a pair):
+- L pair: L(:, k) has the rows of L(:, k + 1) plus row `k + 1`. The rows of L(:, k + 1) are
+  at `lptr[k]:lptr[k + 1]-1` of `lrow`. The values start at `lvp[k]`: L(k + 1, k), then
+  L(r, k), L(r, k + 1) for each row `r`.
+- U pair: U(:, k + 1) has the rows of U(:, k) plus row `k`. The rows of U(:, k) are at
+  `uptr[k]:uptr[k + 1]-1` of `urow`. The values start at `uvp[k]`: U(k, k + 1), then
+  U(r, k + 1), U(r, k) for each row `r`.
+
+A single column has its rows at `ptr[k]` and its values at `vp[k]`.
 """
 struct LeanLUPlan
     n::Int32
@@ -27,45 +38,65 @@ struct LeanLUPlan
     rcond0::Float64
     p::Vector{Int32}
     q::Vector{Int32}
-    cp::Vector{Int32}
-    dpos::Vector{Int32}
-    row::Vector{Int32}
+    lkind::Vector{UInt8}
+    lptr::Vector{Int32}
+    lvp::Vector{Int32}
+    lrow::Vector{Int32}
+    # True at the L pair `j` when `j + 2` is an L pair and L(:, j + 1) has the rows of
+    # L(:, j + 3) plus rows `j + 2` and `j + 3`.
+    lquad::Vector{Bool}
+    ukind::Vector{UInt8}
+    uptr::Vector{Int32}
+    uvp::Vector{Int32}
+    urow::Vector{Int32}
     # Pivot row of each stored entry of A, in A's storage order.
     a_row::Vector{Int32}
-    # L(:, j) slot range of every U(j, k) dependency, in the order the kernel visits them.
-    dep_lb::Vector{Int32}
-    dep_le::Vector{Int32}
-    # True at dependency `d` on column `j` when dependency `d + 1` is on column `j + 1` and
-    # L(:, j) has the rows of L(:, j + 1) plus row `j + 1`.
-    dep_pair::Vector{Bool}
-    # True at column `k` when U(:, k + 1) has the rows of U(:, k) plus row `k`: the kernel
-    # factors columns `k` and `k + 1` together.
-    col_pair::Vector{Bool}
     a_colptr::Vector{Int32}
     a_rowval::Vector{Int32}
 end
 
+# The same plan with the column order `q`.
+_with_column_order(plan::LeanLUPlan, q::Vector{Int32}) = LeanLUPlan(
+    plan.n, plan.rcond0, plan.p, q, plan.lkind, plan.lptr, plan.lvp, plan.lrow,
+    plan.lquad,
+    plan.ukind, plan.uptr, plan.uvp, plan.urow, plan.a_row, plan.a_colptr, plan.a_rowval,
+)
+
 LeanLUPlan() = LeanLUPlan(
-    Int32(0), 0.0, Int32[], Int32[], Int32[1], Int32[], Int32[],
-    Int32[], Int32[], Int32[], Bool[], Bool[], Int32[1], Int32[],
+    Int32(0), 0.0, Int32[], Int32[], UInt8[], Int32[1], Int32[1], Int32[], Bool[],
+    UInt8[],
+    Int32[1], Int32[1], Int32[], Int32[], Int32[1], Int32[],
 )
 
 """
-Per-task numeric state for a `LeanLUPlan`: the LU values, a length-`2n` work vector that
-interleaves the two columns of a pair, and a length-`n` scratch vector. The work vector is
-all-zero between calls.
+Per-task numeric state for a `LeanLUPlan`: the off-diagonal values of L (unit diagonal not
+stored) and U, the pivots, a length-`2n` work vector that interleaves the
+two columns of a pair, and a length-`n` scratch vector. The work vector is all-zero between
+calls.
 """
 struct LeanLUValues
-    lu::Vector{Float64}
+    l::Vector{Float64}
+    u::Vector{Float64}
+    d::Vector{Float64}
     work::Vector{Float64}
     y::Vector{Float64}
 end
 
-LeanLUValues(plan::LeanLUPlan) = LeanLUValues(
-    zeros(length(plan.row)), zeros(2 * Int(plan.n)), zeros(Int(plan.n)),
-)
+function LeanLUValues(plan::LeanLUPlan)
+    n = Int(plan.n)
+    return LeanLUValues(
+        zeros(plan.lvp[end] - 1), zeros(plan.uvp[end] - 1), zeros(n),
+        zeros(2n), zeros(n),
+    )
+end
 
-_lean_nnz(plan::LeanLUPlan) = length(plan.row)
+function _check_values(vals::LeanLUValues, plan::LeanLUPlan)
+    (
+        length(vals.d) == plan.n && length(vals.l) == plan.lvp[end] - 1 &&
+        length(vals.u) == plan.uvp[end] - 1
+    ) || throw(DimensionMismatch("LeanLUValues was not built for this plan."))
+    return
+end
 
 function _int32_or_error(x::Integer, what::AbstractString)
     x <= typemax(Int32) || throw(OverflowError("lean LU: $what = $x exceeds Int32."))
@@ -126,7 +157,9 @@ function build_lean_plan(A::SparseMatrixCSC{Float64, <:Integer})
             common,
         )
         ok == 1 || klu_throw(common[], "klu_extract (lean plan)")
-        return _lean_plan_from_factors(n32, lp, li, up, ui, p, q, a_colptr, a_rowval, ax)
+        return _lean_plan_from_factors(
+            n32, lp, li, lx, up, ui, ux, p, q, a_colptr, a_rowval, ax,
+        )
     finally
         if num != C_NULL
             klu_free_numeric!(Ref(num), common)
@@ -135,41 +168,17 @@ function build_lean_plan(A::SparseMatrixCSC{Float64, <:Integer})
     end
 end
 
-# lp/li/up/ui/p/q are klu_extract's 0-based outputs.
+# lp/li/lx/up/ui/ux/p/q are klu_extract's 0-based outputs.
 function _lean_plan_from_factors(
-    n::Int32, lp, li, up, ui, p, q, a_colptr, a_rowval, ax,
+    n::Int32, lp, li, lx, up, ui, ux, p, q, a_colptr, a_rowval, ax,
 )
-    cp = Vector{Int32}(undef, n + 1)
-    cp[1] = 1
+    L, _ = _sorted_factor(Int(n), lp, li, lx)
+    U, _ = _sorted_factor(Int(n), up, ui, ux)
     for k in 1:n
-        nu = up[k + 1] - up[k] - 1
-        nl = lp[k + 1] - lp[k] - 1
-        cp[k + 1] = cp[k] + nu + 1 + nl
-    end
-    row = Vector{Int32}(undef, cp[n + 1] - 1)
-    dpos = Vector{Int32}(undef, n)
-    for k in 1:n
-        s = cp[k]
-        for t in (up[k] + 1):up[k + 1]
-            r = ui[t] + 1
-            if r != k
-                row[s] = r
-                s += 1
-            end
-        end
-        sort!(view(row, cp[k]:(s - 1)))
-        dpos[k] = s
-        row[s] = k
-        s += 1
-        for t in (lp[k] + 1):lp[k + 1]
-            r = li[t] + 1
-            if r != k
-                row[s] = r
-                s += 1
-            end
-        end
-        s == cp[k + 1] || error("lean LU: diagonal missing from L or U column $k.")
-        sort!(view(row, (dpos[k] + 1):(s - 1)))
+        lr = view(rowvals(L), nzrange(L, k))
+        ur = view(rowvals(U), nzrange(U, k))
+        (!isempty(lr) && !isempty(ur) && first(lr) == k && last(ur) == k) ||
+            error("lean LU: diagonal missing from L or U column $k.")
     end
 
     pinv = Vector{Int32}(undef, n)
@@ -182,93 +191,96 @@ function _lean_plan_from_factors(
     end
     inpat = falses(n)
     for k in 1:n
-        for s in cp[k]:(cp[k + 1] - 1)
-            inpat[row[s]] = true
-        end
+        inpat[view(rowvals(L), nzrange(L, k))] .= true
+        inpat[view(rowvals(U), nzrange(U, k))] .= true
         c = q[k] + 1
         for e in a_colptr[c]:(a_colptr[c + 1] - 1)
             inpat[a_row[e]] || error("lean LU: entry of A outside the L/U pattern.")
         end
-        for s in cp[k]:(cp[k + 1] - 1)
-            inpat[row[s]] = false
-        end
+        inpat[view(rowvals(L), nzrange(L, k))] .= false
+        inpat[view(rowvals(U), nzrange(U, k))] .= false
     end
 
-    ndep = 0
-    for k in 1:n
-        ndep += dpos[k] - cp[k]
-    end
-    dep_lb = Vector{Int32}(undef, ndep)
-    dep_le = Vector{Int32}(undef, ndep)
-    d = 1
-    for k in 1:n, s in cp[k]:(dpos[k] - 1)
-        j = row[s]
-        dep_lb[d] = dpos[j] + 1
-        dep_le[d] = cp[j + 1] - 1
-        d += 1
-    end
-
-    dep_pair, col_pair = _lean_pairs(n, ndep, cp, dpos, row)
-    pp = Vector{Int32}(p) .+ Int32(1)
-    qq = Vector{Int32}(q) .+ Int32(1)
-    draft = LeanLUPlan(
-        n, 0.0, pp, qq, cp, dpos, row, a_row, dep_lb, dep_le, dep_pair, col_pair,
-        a_colptr, a_rowval,
+    lrows(k) = view(rowvals(L), nzrange(L, k)[2:end])
+    urows(k) = view(rowvals(U), nzrange(U, k)[1:(end - 1)])
+    lkind, lptr, lvp, lrow = _paired_columns(n, lrows, _is_l_pair, SparseArrays.nnz(L) - n)
+    ukind, uptr, uvp, urow = _paired_columns(n, urows, _is_u_pair, SparseArrays.nnz(U) - n)
+    lquad = _nested_pairs(n, lkind, lptr, lrow)
+    make_plan(rcond0) = LeanLUPlan(
+        n, rcond0, Vector{Int32}(p) .+ Int32(1), Vector{Int32}(q) .+ Int32(1),
+        lkind, lptr, lvp, lrow, lquad, ukind, uptr, uvp, urow, a_row, a_colptr, a_rowval,
     )
+    draft = make_plan(0.0)
     rcond0 = lean_refactor!(LeanLUValues(draft), draft, ax)
     iszero(rcond0) && error("lean LU: zero or non-finite pivot in the build matrix.")
-    return LeanLUPlan(
-        n, rcond0, pp, qq, cp, dpos, row, a_row, dep_lb, dep_le, dep_pair, col_pair,
-        a_colptr, a_rowval,
-    )
+    return make_plan(rcond0)
 end
 
-# L rows must be sorted. Pairs are taken greedily from the left.
-function _lean_pairs(n::Int32, ndep::Int, cp, dpos, row)
-    l_extends(j) =
-        cp[j + 1] - dpos[j] == cp[j + 2] - dpos[j + 1] + 1 &&
-        row[dpos[j] + 1] == j + 1 &&
-        view(row, (dpos[j] + 2):(cp[j + 1] - 1)) ==
-        view(row, (dpos[j + 1] + 1):(cp[j + 2] - 1))
-    dep_pair = zeros(Bool, ndep)
-    d = 1
-    for k in 1:n
-        s = cp[k]
-        while s < dpos[k]
-            j = row[s]
-            if s + 1 < dpos[k] && row[s + 1] == j + 1 && l_extends(j)
-                dep_pair[d] = true
-                s += 2
-                d += 2
-            else
-                s += 1
-                d += 1
-            end
-        end
-    end
-    col_pair = zeros(Bool, n)
+# `a` and `b` are the sorted rows of columns `k` and `k + 1`.
+function _is_l_pair(a, b, k)
+    return length(a) == length(b) + 1 && a[1] == k + 1 && view(a, 2:length(a)) == b
+end
+function _is_u_pair(a, b, k)
+    return length(b) == length(a) + 1 && b[end] == k && view(b, 1:length(a)) == a
+end
+
+# Kinds, row pointers, value pointers and rows of one factor with `max_rows` off-diagonal
+# entries. Pairs are taken greedily from the left; the shorter column of a pair holds the rows
+# that both columns have.
+function _paired_columns(n::Int32, rows::R, is_pair::P, max_rows::Integer) where {R, P}
+    kind = zeros(UInt8, n)
+    ptr = Vector{Int32}(undef, n + 1)
+    vp = Vector{Int32}(undef, n + 1)
+    stored = sizehint!(Int32[], max_rows)
+    nv = 0
     k = 1
-    while k < n
-        a = cp[k]:(dpos[k] - 1)
-        b = cp[k + 1]:(dpos[k + 1] - 1)
-        if length(b) == length(a) + 1 && row[last(b)] == k &&
-           view(row, a) == view(row, first(b):(last(b) - 1))
-            col_pair[k] = true
+    while k <= n
+        ptr[k] = length(stored) + 1
+        vp[k] = nv + 1
+        if k < n && is_pair(rows(k), rows(k + 1), k)
+            kind[k] = 0x01
+            kind[k + 1] = 0x02
+            n_shared = min(length(rows(k)), length(rows(k + 1)))
+            if length(rows(k)) == n_shared
+                append!(stored, rows(k))
+            else
+                append!(stored, rows(k + 1))
+            end
+            nv += 1 + 2 * n_shared
+            ptr[k + 1] = length(stored) + 1
+            vp[k + 1] = nv + 1
             k += 2
         else
+            append!(stored, rows(k))
+            nv += length(rows(k))
             k += 1
         end
     end
-    return dep_pair, col_pair
+    ptr[n + 1] = length(stored) + 1
+    vp[n + 1] = nv + 1
+    return kind, ptr, vp, stored
+end
+
+function _nested_pairs(n::Int32, lkind, lptr, lrow)
+    lquad = zeros(Bool, n)
+    for j in 1:(n - 3)
+        (lkind[j] == 0x01 && lkind[j + 2] == 0x01) || continue
+        a = view(lrow, lptr[j]:(lptr[j + 1] - 1))
+        b = view(lrow, lptr[j + 2]:(lptr[j + 3] - 1))
+        lquad[j] =
+            length(a) == length(b) + 2 && a[1] == j + 2 && a[2] == j + 3 &&
+            view(a, 3:length(a)) == b
+    end
+    return lquad
 end
 
 """
     lean_refactor!(vals::LeanLUValues, plan::LeanLUPlan, nzval) -> Float64
 
 Numeric LU of the matrix with `plan`'s pattern and values `nzval` (in the matrix's CSC
-storage order) on the plan's frozen pivot order, into `vals.lu`. Returns
+storage order) on the plan's frozen pivot order, into `vals`. Returns
 min|pivot| / max|pivot|, or `0.0` when any pivot is zero or non-finite; in that case
-`vals.lu` must not be used. Allocation-free.
+`vals` must not be used for a solve. Allocation-free.
 """
 function lean_refactor!(
     vals::LeanLUValues,
@@ -280,88 +292,69 @@ function lean_refactor!(
             "nzval has $(length(nzval)) entries, plan $(length(plan.a_row)).",
         ),
     )
-    length(vals.lu) == _lean_nnz(plan) ||
-        throw(DimensionMismatch("LeanLUValues was not built for this plan."))
-    lu = vals.lu
+    _check_values(vals, plan)
     # x[2r - 1] holds row r of column k, x[2r] row r of column k + 1.
     x = vals.work
-    row = plan.row
-    cp = plan.cp
-    dpos = plan.dpos
-    a_row = plan.a_row
-    a_colptr = plan.a_colptr
-    q = plan.q
-    dep_lb = plan.dep_lb
-    dep_le = plan.dep_le
-    dep_pair = plan.dep_pair
-    col_pair = plan.col_pair
+    l = vals.l
+    u = vals.u
+    ukind = plan.ukind
+    uptr = plan.uptr
+    uvp = plan.uvp
+    urow = plan.urow
     n = Int(plan.n)
     pmin = Inf
     pmax = 0.0
     bad = false
-    d = 1
     k = 1
     @inbounds while k <= n
-        two = col_pair[k]
-        c = Int(q[k])
-        for e in Int(a_colptr[c]):(Int(a_colptr[c + 1]) - 1)
-            x[2 * a_row[e] - 1] += nzval[e]
-        end
-        if two
-            c = Int(q[k + 1])
-            for e in Int(a_colptr[c]):(Int(a_colptr[c + 1]) - 1)
-                x[2 * a_row[e]] += nzval[e]
+        rows = Int(uptr[k]):(Int(uptr[k + 1]) - 1)
+        v = Int(uvp[k])
+        _scatter_column!(x, plan, nzval, k, 1)
+        if ukind[k] == 0x00
+            _apply_columns!(Val(1), x, plan, l, rows)
+            for t in rows
+                i = 2 * Int(urow[t]) - 1
+                u[v] = x[i]
+                x[i] = 0.0
+                v += 1
             end
-        end
-        dp = Int(dpos[k])
-        s = Int(cp[k])
-        while s < dp
-            j = Int(row[s])
-            if dep_pair[d]
-                lo1 = Int(dep_lb[d + 1])
-                l = lu[dep_lb[d]]
-                off = Int(dep_lb[d]) + 1 - lo1
-                hi1 = Int(dep_le[d + 1])
-                a0 = x[2j - 1]
-                a1 = muladd(-a0, l, x[2j + 1])
-                x[2j + 1] = a1
-                if two
-                    b0 = x[2j]
-                    b1 = muladd(-b0, l, x[2j + 2])
-                    x[2j + 2] = b1
-                    _pair_update!(Val(2), x, row, lu, a0, b0, a1, b1, off, lo1, hi1)
-                else
-                    _pair_update!(Val(1), x, row, lu, a0, 0.0, a1, 0.0, off, lo1, hi1)
-                end
-                s += 2
-                d += 2
-            else
-                lo = Int(dep_lb[d])
-                hi = Int(dep_le[d])
-                if two
-                    _single_update!(Val(2), x, row, lu, x[2j - 1], x[2j], lo, hi)
-                else
-                    _single_update!(Val(1), x, row, lu, x[2j - 1], 0.0, lo, hi)
-                end
-                s += 1
-                d += 1
-            end
-        end
-        bad, pmin, pmax =
-            _pivot_stats(_finish_column!(lu, x, row, cp, dp, k, 1), bad, pmin, pmax)
-        if !two
+            piv = _finish_pivot!(vals, x, k, 1)
+            _finish_column!(l, x, plan, k, 1.0 / piv, 1)
+            bad, pmin, pmax = _pivot_stats(abs(piv), bad, pmin, pmax)
             k += 1
             continue
         end
-        # Column k + 1 shares the dependencies of column k, then depends on column k itself.
-        d += dp - Int(cp[k]) + 1
-        u = x[2k]
-        for t in (dp + 1):(Int(cp[k + 1]) - 1)
-            i = 2 * Int(row[t])
-            x[i] = muladd(-u, lu[t], x[i])
+        # Column k + 1 has the dependencies of column k, then depends on column k itself.
+        _scatter_column!(x, plan, nzval, k + 1, 0)
+        _apply_columns!(Val(2), x, plan, l, rows)
+        uk = x[2k]
+        x[2k] = 0.0
+        u[v] = uk
+        v += 1
+        for t in rows
+            i = 2 * Int(urow[t])
+            u[v] = x[i]
+            u[v + 1] = x[i - 1]
+            x[i] = 0.0
+            x[i - 1] = 0.0
+            v += 2
         end
-        a = _finish_column!(lu, x, row, cp, Int(dpos[k + 1]), k + 1, 0)
-        bad, pmin, pmax = _pivot_stats(a, bad, pmin, pmax)
+        piv = _finish_pivot!(vals, x, k, 1)
+        bad, pmin, pmax = _pivot_stats(abs(piv), bad, pmin, pmax)
+        if plan.lkind[k] == 0x01
+            piv = _finish_pair!(vals, x, plan, k, uk, 1.0 / piv)
+        else
+            _finish_column!(l, x, plan, k, 1.0 / piv, 1)
+            lo, hi, w, stride = _l_column(plan, k)
+            for t in lo:hi
+                i = 2 * Int(plan.lrow[t])
+                x[i] = muladd(-uk, l[w], x[i])
+                w += stride
+            end
+            piv = _finish_pivot!(vals, x, k + 1, 0)
+            _finish_column!(l, x, plan, k + 1, 1.0 / piv, 0)
+        end
+        bad, pmin, pmax = _pivot_stats(abs(piv), bad, pmin, pmax)
         k += 2
     end
     if bad
@@ -374,54 +367,213 @@ end
 @inline _pivot_stats(a, bad, pmin, pmax) =
     (bad | !(a > 0.0 && a < Inf), ifelse(a < pmin, a, pmin), ifelse(a > pmax, a, pmax))
 
-# Moves column `k` from `x[2r - odd]` into `lu`, zeroes it there, and returns |pivot|.
-@inline function _finish_column!(lu, x, row, cp, dp::Int, k::Int, odd::Int)
-    @inbounds for s in Int(cp[k]):(dp - 1)
-        i = 2 * Int(row[s]) - odd
-        lu[s] = x[i]
-        x[i] = 0.0
-    end
+@inline function _scatter_column!(x, plan::LeanLUPlan, nzval, k::Int, odd::Int)
     @inbounds begin
-        piv = x[2k - odd]
-        x[2k - odd] = 0.0
-        lu[dp] = piv
-        inv = 1.0 / piv
-        for s in (dp + 1):(Int(cp[k + 1]) - 1)
-            i = 2 * Int(row[s]) - odd
-            lu[s] = x[i] * inv
-            x[i] = 0.0
-        end
-    end
-    return abs(piv)
-end
-
-# The W target columns minus u * L(:, j) over slots lo:hi.
-@inline function _single_update!(::Val{W}, x, row, lu, a0, b0, lo::Int, hi::Int) where {W}
-    (iszero(a0) && iszero(b0)) && return
-    @inbounds for t in lo:hi
-        i = 2 * Int(row[t])
-        l0 = lu[t]
-        x[i - 1] = muladd(-a0, l0, x[i - 1])
-        if W == 2
-            x[i] = muladd(-b0, l0, x[i])
+        c = Int(plan.q[k])
+        for e in Int(plan.a_colptr[c]):(Int(plan.a_colptr[c + 1]) - 1)
+            x[2 * plan.a_row[e] - odd] += nzval[e]
         end
     end
     return
 end
 
-# The W target columns minus u0 * L(:, j) + u1 * L(:, j + 1) over the rows of L(:, j + 1),
-# slots lo1:hi1; the same rows of L(:, j) sit `off` slots away.
-@inline function _pair_update!(
-    ::Val{W}, x, row, lu, a0, b0, a1, b1, off::Int, lo1::Int, hi1::Int,
+# Row slots, first value slot and value stride of L(:, k), without row `k + 1` when `k` is the
+# first column of a pair.
+@inline function _l_column(plan::LeanLUPlan, k::Int)
+    @inbounds begin
+        kind = plan.lkind[k]
+        if kind == 0x02
+            j = k - 1
+            return Int(plan.lptr[j]), Int(plan.lptr[k]) - 1, Int(plan.lvp[j]) + 2, 2
+        elseif kind == 0x01
+            return Int(plan.lptr[k]), Int(plan.lptr[k + 1]) - 1, Int(plan.lvp[k]) + 1, 2
+        end
+        return Int(plan.lptr[k]), Int(plan.lptr[k + 1]) - 1, Int(plan.lvp[k]), 1
+    end
+end
+
+# Moves the pivot of column `k` from `x[2k - odd]` into `vals` and returns it.
+@inline function _finish_pivot!(vals::LeanLUValues, x, k::Int, odd::Int)
+    @inbounds begin
+        piv = x[2k - odd]
+        x[2k - odd] = 0.0
+        vals.d[k] = piv
+    end
+    return piv
+end
+
+# Moves L(:, k) from `x[2r - odd]` into `l`, scaled by `inv`, and zeroes it there.
+@inline function _finish_column!(l, x, plan::LeanLUPlan, k::Int, inv, odd::Int)
+    lrow = plan.lrow
+    @inbounds begin
+        if plan.lkind[k] == 0x01
+            i = 2 * (k + 1) - odd
+            l[plan.lvp[k]] = x[i] * inv
+            x[i] = 0.0
+        end
+        lo, hi, v, stride = _l_column(plan, k)
+        for t in lo:hi
+            i = 2 * Int(lrow[t]) - odd
+            l[v] = x[i] * inv
+            x[i] = 0.0
+            v += stride
+        end
+    end
+    return
+end
+
+# Finishes the L pair `k`, `k + 1` in one pass, with `uk` = U(k, k + 1) and
+# `inv0` = 1 / U(k, k). Returns the pivot of column `k + 1`.
+@inline function _finish_pair!(vals::LeanLUValues, x, plan::LeanLUPlan, k::Int, uk, inv0)
+    l = vals.l
+    lrow = plan.lrow
+    @inbounds begin
+        v = Int(plan.lvp[k])
+        l10 = x[2k + 1] * inv0
+        x[2k + 1] = 0.0
+        l[v] = l10
+        v += 1
+        x[2k + 2] = muladd(-uk, l10, x[2k + 2])
+        piv = _finish_pivot!(vals, x, k + 1, 0)
+        inv1 = 1.0 / piv
+        for t in Int(plan.lptr[k]):(Int(plan.lptr[k + 1]) - 1)
+            i = 2 * Int(lrow[t])
+            l0 = x[i - 1] * inv0
+            l[v] = l0
+            l[v + 1] = muladd(-uk, l0, x[i]) * inv1
+            x[i - 1] = 0.0
+            x[i] = 0.0
+            v += 2
+        end
+    end
+    return piv
+end
+
+# The W target columns minus the finished columns `urow[rows]` times their U entries.
+@inline function _apply_columns!(
+    ::Val{W}, x, plan::LeanLUPlan, l, rows::UnitRange{Int},
 ) where {W}
-    @inbounds for t in lo1:hi1
-        i = 2 * Int(row[t])
-        l0 = lu[t + off]
-        l1 = lu[t]
+    lkind = plan.lkind
+    lptr = plan.lptr
+    lvp = plan.lvp
+    lrow = plan.lrow
+    lquad = plan.lquad
+    urow = plan.urow
+    t = first(rows)
+    te = last(rows)
+    @inbounds while t <= te
+        j = Int(urow[t])
+        a0, b0 = _targets(Val(W), x, j)
+        if lkind[j] == 0x01 && t < te && urow[t + 1] == j + 1
+            v = Int(lvp[j])
+            a1, b1 = _eliminate!(Val(W), x, j + 1, ((a0, b0, l[v]),))
+            if lquad[j] && t + 2 < te && urow[t + 3] == j + 3
+                w = Int(lvp[j + 2])
+                a2, b2 = _eliminate!(
+                    Val(W), x, j + 2, ((a0, b0, l[v + 1]), (a1, b1, l[v + 2])),
+                )
+                a3, b3 = _eliminate!(
+                    Val(W), x, j + 3,
+                    ((a0, b0, l[v + 3]), (a1, b1, l[v + 4]), (a2, b2, l[w])),
+                )
+                _quad_update!(
+                    Val(W), x, lrow, l, (a0, a1, a2, a3), (b0, b1, b2, b3),
+                    Int(lptr[j + 2]), Int(lptr[j + 3]) - 1, v + 5, w + 1,
+                )
+                t += 4
+            else
+                _pair_update!(
+                    Val(W), x, lrow, l, a0, b0, a1, b1,
+                    Int(lptr[j]), Int(lptr[j + 1]) - 1, v + 1,
+                )
+                t += 2
+            end
+        else
+            if lkind[j] == 0x01
+                _eliminate!(Val(W), x, j + 1, ((a0, b0, l[lvp[j]]),))
+            end
+            _single_update!(Val(W), x, lrow, l, a0, b0, _l_column(plan, j)...)
+            t += 1
+        end
+    end
+    return
+end
+
+@inline function _targets(::Val{W}, x, r::Int) where {W}
+    @inbounds a = x[2r - 1]
+    if W == 2
+        @inbounds return a, x[2r]
+    end
+    return a, 0.0
+end
+
+# Row `r` of the W target columns minus the sum of `(a, b) * l` over `terms`, stored and returned.
+@inline function _eliminate!(::Val{W}, x, r::Int, terms::Tuple) where {W}
+    a, b = _targets(Val(W), x, r)
+    for (a0, b0, l0) in terms
+        a = muladd(-a0, l0, a)
+        b = muladd(-b0, l0, b)
+    end
+    @inbounds x[2r - 1] = a
+    if W == 2
+        @inbounds x[2r] = b
+    end
+    return a, b
+end
+
+# The W target columns minus one column of L.
+@inline function _single_update!(
+    ::Val{W}, x, lrow, l, a0, b0, lo::Int, hi::Int, v::Int, stride::Int,
+) where {W}
+    (iszero(a0) && iszero(b0)) && return
+    @inbounds for t in lo:hi
+        i = 2 * Int(lrow[t])
+        l0 = l[v]
+        x[i - 1] = muladd(-a0, l0, x[i - 1])
+        if W == 2
+            x[i] = muladd(-b0, l0, x[i])
+        end
+        v += stride
+    end
+    return
+end
+
+# The W target columns minus one pair of L.
+@inline function _pair_update!(
+    ::Val{W}, x, lrow, l, a0, b0, a1, b1, lo::Int, hi::Int, v::Int,
+) where {W}
+    @inbounds for t in lo:hi
+        i = 2 * Int(lrow[t])
+        l0 = l[v]
+        l1 = l[v + 1]
         x[i - 1] = muladd(-a1, l1, muladd(-a0, l0, x[i - 1]))
         if W == 2
             x[i] = muladd(-b1, l1, muladd(-b0, l0, x[i]))
         end
+        v += 2
+    end
+    return
+end
+
+# The W target columns minus two nested pairs of L, with values from slots `v` and `w`.
+@inline function _quad_update!(
+    ::Val{W}, x, lrow, l, a::NTuple{4, Float64}, b::NTuple{4, Float64},
+    lo::Int, hi::Int, v::Int, w::Int,
+) where {W}
+    @inbounds for t in lo:hi
+        i = 2 * Int(lrow[t])
+        l0 = l[v]
+        l1 = l[v + 1]
+        l2 = l[w]
+        l3 = l[w + 1]
+        x[i - 1] = muladd(
+            -a[4], l3, muladd(-a[3], l2, muladd(-a[2], l1, muladd(-a[1], l0, x[i - 1]))))
+        if W == 2
+            x[i] = muladd(
+                -b[4], l3, muladd(-b[3], l2, muladd(-b[2], l1, muladd(-b[1], l0, x[i]))))
+        end
+        v += 2
+        w += 2
     end
     return
 end
@@ -435,37 +587,88 @@ Allocation-free.
 function lean_solve!(b::AbstractVector{Float64}, plan::LeanLUPlan, vals::LeanLUValues)
     n = Int(plan.n)
     length(b) == n || throw(DimensionMismatch("length(b) = $(length(b)), n = $n"))
-    lu = vals.lu
+    _check_values(vals, plan)
     y = vals.y
-    row = plan.row
-    cp = plan.cp
-    dpos = plan.dpos
     p = plan.p
     q = plan.q
-    @inbounds begin
-        for k in 1:n
-            y[k] = b[p[k]]
-        end
-        for k in 1:n
-            yk = y[k]
-            iszero(yk) && continue
-            for s in (dpos[k] + 1):(cp[k + 1] - 1)
-                y[row[s]] -= lu[s] * yk
-            end
-        end
-        for k in n:-1:1
-            zk = y[k] / lu[dpos[k]]
-            y[k] = zk
-            iszero(zk) && continue
-            for s in cp[k]:(dpos[k] - 1)
-                y[row[s]] -= lu[s] * zk
-            end
-        end
-        for k in 1:n
-            b[q[k]] = y[k]
-        end
+    @inbounds for k in 1:n
+        y[k] = b[p[k]]
+    end
+    _lean_forward!(y, plan, vals.l)
+    _lean_backward!(y, plan, vals.u, vals.d)
+    @inbounds for k in 1:n
+        b[q[k]] = y[k]
     end
     return b
+end
+
+function _lean_forward!(y::Vector{Float64}, plan::LeanLUPlan, l::Vector{Float64})
+    kind = plan.lkind
+    ptr = plan.lptr
+    vp = plan.lvp
+    row = plan.lrow
+    n = Int(plan.n)
+    k = 1
+    @inbounds while k <= n
+        rows = Int(ptr[k]):(Int(ptr[k + 1]) - 1)
+        v = Int(vp[k])
+        y0 = y[k]
+        if kind[k] == 0x01
+            y1 = muladd(-l[v], y0, y[k + 1])
+            y[k + 1] = y1
+            _subtract_pair!(y, row, l, y0, y1, rows, v + 1)
+            k += 2
+        else
+            _subtract_column!(y, row, l, y0, rows, v)
+            k += 1
+        end
+    end
+    return
+end
+
+function _lean_backward!(
+    y::Vector{Float64}, plan::LeanLUPlan, u::Vector{Float64}, d::Vector{Float64},
+)
+    kind = plan.ukind
+    ptr = plan.uptr
+    vp = plan.uvp
+    row = plan.urow
+    k = Int(plan.n)
+    @inbounds while k >= 1
+        y1 = y[k] / d[k]
+        y[k] = y1
+        if kind[k] == 0x02
+            j = k - 1
+            v = Int(vp[j])
+            y0 = muladd(-u[v], y1, y[j]) / d[j]
+            y[j] = y0
+            _subtract_pair!(y, row, u, y1, y0, Int(ptr[j]):(Int(ptr[k]) - 1), v + 1)
+            k -= 2
+        else
+            _subtract_column!(y, row, u, y1, Int(ptr[k]):(Int(ptr[k + 1]) - 1), Int(vp[k]))
+            k -= 1
+        end
+    end
+    return
+end
+
+@inline function _subtract_column!(y, row, val, a, rows::UnitRange{Int}, v::Int)
+    iszero(a) && return
+    @inbounds for t in rows
+        y[row[t]] = muladd(-val[v], a, y[row[t]])
+        v += 1
+    end
+    return
+end
+
+@inline function _subtract_pair!(y, row, val, a, b, rows::UnitRange{Int}, v::Int)
+    (iszero(a) && iszero(b)) && return
+    @inbounds for t in rows
+        r = row[t]
+        y[r] = muladd(-val[v + 1], b, muladd(-val[v], a, y[r]))
+        v += 2
+    end
+    return
 end
 
 # Placeholders for caches without a lean plan; never written (has_lean_plan is false).

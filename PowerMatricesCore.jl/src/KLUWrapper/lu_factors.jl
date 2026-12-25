@@ -391,51 +391,81 @@ function _check_warm_buffers(
     return nothing
 end
 
-# Lean column k: slots cp[k]:dpos[k] are U(:, k) with the pivot last. Slots
-# dpos[k]+1:cp[k+1]-1 are the strict L(:, k), already divided by the pivot.
+# U(:, k) gets the pivot last, L(:, k) the unit diagonal first. The lean values of a pair of
+# columns are interleaved (see `LeanLUPlan`).
 function _fill_lean_values!(
     f::SparseLUFactors,
     plan::LeanLUPlan,
-    lu::Vector{Float64},
+    vals::LeanLUValues,
 )::Nothing
     Lx = nonzeros(f.L)
     Ux = nonzeros(f.U)
     lcp = SparseArrays.getcolptr(f.L)
     ucp = SparseArrays.getcolptr(f.U)
-    cp = plan.cp
-    dpos = plan.dpos
-    @inbounds for k in 1:Int(plan.n)
-        copyto!(Ux, ucp[k], lu, cp[k], dpos[k] - cp[k] + 1)
-        Lx[lcp[k]] = 1.0
-        copyto!(Lx, lcp[k] + 1, lu, dpos[k] + 1, cp[k + 1] - dpos[k] - 1)
+    l = vals.l
+    u = vals.u
+    n = Int(plan.n)
+    @inbounds for k in 1:n
+        s = lcp[k]
+        Lx[s] = 1.0
+        if plan.lkind[k] == 0x01
+            s += 1
+            Lx[s] = l[plan.lvp[k]]
+        end
+        lo, hi, v, stride = _l_column(plan, k)
+        for i in 1:(hi - lo + 1)
+            Lx[s + i] = l[v + (i - 1) * stride]
+        end
+    end
+    k = 1
+    @inbounds while k <= n
+        s = ucp[k]
+        v = Int(plan.uvp[k])
+        m = Int(plan.uptr[k + 1]) - Int(plan.uptr[k])
+        Ux[s + m] = vals.d[k]
+        if plan.ukind[k] == 0x01
+            s1 = ucp[k + 1]
+            for i in 1:m
+                Ux[s1 + i - 1] = u[v + 2i - 1]
+                Ux[s + i - 1] = u[v + 2i]
+            end
+            Ux[s1 + m] = u[v]
+            Ux[s1 + m + 1] = vals.d[k + 1]
+            k += 2
+        else
+            copyto!(Ux, s, u, v, m)
+            k += 1
+        end
     end
     return nothing
 end
 
-function _lean_factors(plan::LeanLUPlan, lu::Vector{Float64})::SparseLUFactors
+function _lean_factors(plan::LeanLUPlan, vals::LeanLUValues)::SparseLUFactors
     n = Int(plan.n)
-    cp = plan.cp
-    dpos = plan.dpos
-    row = plan.row
-    ucp = Vector{Int}(undef, n + 1)
-    lcp = Vector{Int}(undef, n + 1)
-    ucp[1] = 1
-    lcp[1] = 1
+    ucp = ones(Int, n + 1)
+    lcp = ones(Int, n + 1)
+    urow = sizehint!(Int[], length(vals.u) + n)
+    lrow = sizehint!(Int[], length(vals.l) + n)
     for k in 1:n
-        ucp[k + 1] = ucp[k] + dpos[k] - cp[k] + 1
-        lcp[k + 1] = lcp[k] + cp[k + 1] - dpos[k]
-    end
-    urow = Vector{Int}(undef, ucp[n + 1] - 1)
-    lrow = Vector{Int}(undef, lcp[n + 1] - 1)
-    for k in 1:n
-        copyto!(urow, ucp[k], row, cp[k], dpos[k] - cp[k] + 1)
-        lrow[lcp[k]] = k
-        copyto!(lrow, lcp[k] + 1, row, dpos[k] + 1, cp[k + 1] - dpos[k] - 1)
+        push!(lrow, k)
+        if plan.lkind[k] == 0x01
+            push!(lrow, k + 1)
+        end
+        lo, hi = _l_column(plan, k)
+        append!(lrow, view(plan.lrow, lo:hi))
+        lcp[k + 1] = length(lrow) + 1
+        j = k - (plan.ukind[k] == 0x02)
+        append!(urow, view(plan.urow, plan.uptr[j]:(plan.uptr[j + 1] - 1)))
+        if j < k
+            push!(urow, j)
+        end
+        push!(urow, k)
+        ucp[k + 1] = length(urow) + 1
     end
     L = SparseMatrixCSC(n, n, lcp, lrow, Vector{Float64}(undef, length(lrow)))
     U = SparseMatrixCSC(n, n, ucp, urow, Vector{Float64}(undef, length(urow)))
     f = SparseLUFactors(L, U, Int.(plan.p), Int.(plan.q), ones(n))
-    _fill_lean_values!(f, plan, lu)
+    _fill_lean_values!(f, plan, vals)
     return f
 end
 
@@ -444,19 +474,19 @@ function _extract_lean!(
     cache::KLULinSolveCache{Float64},
 )::SparseLUFactors
     plan = cache.lean_plan
-    lu = cache.lean_vals.lu
+    vals = cache.lean_vals
     if ex.cache_ref.value === cache && ex.lean_plan === plan
         n = Int(plan.n)
         _check_buffer_len(
             "ex.factors L and U nonzeros",
             length(nonzeros(ex.factors.L)) + length(nonzeros(ex.factors.U)),
-            length(lu) + n,
+            length(vals.l) + length(vals.u) + 2n,
         )
         _check_buffer_len("ex.factors.Rs", length(ex.factors.Rs), n)
-        _fill_lean_values!(ex.factors, plan, lu)
+        _fill_lean_values!(ex.factors, plan, vals)
         return ex.factors
     end
-    factors = _lean_factors(plan, lu)
+    factors = _lean_factors(plan, vals)
     # Empty Rs makes a SelectedRowsSolve on the replaced factors throw.
     empty!(ex.factors.Rs)
     ex.factors = factors
