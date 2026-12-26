@@ -104,16 +104,49 @@ function _int32_or_error(x::Integer, what::AbstractString)
 end
 
 """
-    build_lean_plan(A::SparseMatrixCSC{Float64}) -> LeanLUPlan
+    amd_order(A::SparseMatrixCSC) -> Vector{Int32}
 
-Factor `A` once with KLU (BTF off, default AMD ordering and partial pivoting), freeze the
+The fill-reducing AMD order of the pattern of `A + A'`: the order that KLU uses with BTF off.
+"""
+function amd_order(A::SparseMatrixCSC)
+    n = size(A, 1)
+    n == size(A, 2) || throw(DimensionMismatch("matrix must be square; got $(size(A))"))
+    n32 = _int32_or_error(n, "n")
+    _int32_or_error(SparseArrays.nnz(A), "nnz(A)")
+    ap = Vector{Int32}(getcolptr(A)) .- Int32(1)
+    ai = Vector{Int32}(rowvals(A)) .- Int32(1)
+    order = Vector{Int32}(undef, n)
+    status = GC.@preserve ap ai order _amd_order(
+        n32, pointer(ap), pointer(ai), pointer(order))
+    status in (AMD_OK, AMD_OK_BUT_JUMBLED) ||
+        error("amd_order failed with status $status.")
+    return order .+ Int32(1)
+end
+
+"""
+    build_lean_plan(A::SparseMatrixCSC{Float64}) -> LeanLUPlan
+    build_lean_plan(A::SparseMatrixCSC{Float64}, order::AbstractVector{<:Integer}) -> LeanLUPlan
+
+Factor `A` once with KLU (BTF off, partial pivoting that prefers the diagonal), freeze the
 resulting pivot order and L/U pattern, and free the KLU handles. Errors if KLU fails, the
 factorization is not a single block, or the reference pivots of `A` are zero or
 non-finite.
+
+Column `order[k]` of `A` is eliminated at step `k`. The default is [`amd_order`](@ref). The
+order decides the fill, and the columns that form pairs. A column whose diagonal is zero for some
+values must come after the columns that fill its diagonal. The row of such a column must be zero
+off its diagonal in `A`. If not, KLU can use the row as the pivot of another column, and the plan
+then rejects other values.
 """
-function build_lean_plan(A::SparseMatrixCSC{Float64, <:Integer})
+build_lean_plan(A::SparseMatrixCSC{Float64, <:Integer}) = build_lean_plan(A, amd_order(A))
+
+function build_lean_plan(
+    A::SparseMatrixCSC{Float64, <:Integer}, order::AbstractVector{<:Integer},
+)
     n = size(A, 1)
     n == size(A, 2) || throw(DimensionMismatch("matrix must be square; got $(size(A))"))
+    length(order) == n && isperm(order) ||
+        throw(ArgumentError("order must be a permutation of 1:$n."))
     n32 = _int32_or_error(n, "n")
     _int32_or_error(SparseArrays.nnz(A), "nnz(A)")
     a_colptr = Vector{Int32}(getcolptr(A))
@@ -125,8 +158,10 @@ function build_lean_plan(A::SparseMatrixCSC{Float64, <:Integer})
     common = Ref(KluCommon())
     klu_defaults!(common)
     common[].btf = Cint(0)
-    sym = GC.@preserve ap ai klu_analyze(n32, pointer(ap), pointer(ai), common)
-    sym == C_NULL && klu_throw(common[], "klu_analyze (lean plan)")
+    pq = Vector{Int32}(order) .- Int32(1)
+    sym = GC.@preserve ap ai pq klu_analyze_given(
+        n32, pointer(ap), pointer(ai), pointer(pq), pointer(pq), common)
+    sym == C_NULL && klu_throw(common[], "klu_analyze_given (lean plan)")
     num = NumericPtr32(C_NULL)
     try
         num = GC.@preserve ap ai ax klu_factor(

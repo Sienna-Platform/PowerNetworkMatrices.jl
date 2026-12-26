@@ -11,7 +11,7 @@
 # process), and a free touches only the handle it releases.
 
 import LinearAlgebra
-import SuiteSparse_jll: libklu
+import SuiteSparse_jll: libamd, libklu
 
 # ---------------------------------------------------------------------------
 # Status codes and shared error helper
@@ -414,6 +414,34 @@ function klu_analyze(
         SymbolicPtr32,
         (Cint, Ptr{Cint}, Ptr{Cint}, Ptr{KluCommon}),
         n, ap, ai, common,
+    )
+end
+
+function klu_analyze_given(
+    n::Cint,
+    ap::Ptr{Cint},
+    ai::Ptr{Cint},
+    p::Ptr{Cint},
+    q::Ptr{Cint},
+    common::Ref{KluCommon},
+)
+    return @klu_lock ccall(
+        (:klu_analyze_given, libklu),
+        SymbolicPtr32,
+        (Cint, Ptr{Cint}, Ptr{Cint}, Ptr{Cint}, Ptr{Cint}, Ptr{KluCommon}),
+        n, ap, ai, p, q, common,
+    )
+end
+
+const AMD_OK = Cint(0)
+const AMD_OK_BUT_JUMBLED = Cint(1)
+
+function _amd_order(n::Cint, ap::Ptr{Cint}, ai::Ptr{Cint}, p::Ptr{Cint})
+    return @klu_lock ccall(
+        (:amd_order, libamd),
+        Cint,
+        (Cint, Ptr{Cint}, Ptr{Cint}, Ptr{Cint}, Ptr{Cdouble}, Ptr{Cdouble}),
+        n, ap, ai, p, C_NULL, C_NULL,
     )
 end
 
