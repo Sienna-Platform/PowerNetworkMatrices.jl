@@ -69,3 +69,66 @@ end
     @test_throws DimensionMismatch KW.lean_refactor!(vals, plan, ones(100))
     @test_throws DimensionMismatch KW.lean_solve!(ones(100), plan, vals)
 end
+
+# `A` with one bordered equation for each of `states`. A fixed row is `x[m + i] = b`. A free row reads
+# its state, and its diagonal is zero. Both have the same stored entries.
+function _bordered_matrix(A, states, free::Bool)
+    m, k = size(A, 1), length(states)
+    B = SparseArrays.sparse(states, 1:k, fill(1.0, k), m, k)
+    C = SparseArrays.sparse(1:k, states, fill(Float64(free), k), k, m)
+    D = SparseArrays.sparse(1:k, 1:k, fill(Float64(!free), k), k, k)
+    return SparseArrays.hvcat((2, 2), A, B, C, D)
+end
+
+@testset "lean LU: a given order" begin
+    KW = PMC.KLUWrapper
+    rng = Random.MersenneTwister(11)
+    A = _bus_pair_matrix(rng, 150)
+    n = size(A, 1)
+    @test KW.build_lean_plan(A).q == KW.amd_order(A)
+    order = Random.randperm(rng, n)
+    plan = KW.build_lean_plan(A, order)
+    @test plan.q == plan.p == order
+    vals = KW.LeanLUValues(plan)
+    @test KW.lean_refactor!(vals, plan, SparseArrays.nonzeros(A)) > 0.0
+    b = randn(rng, n)
+    @test A * KW.lean_solve!(copy(b), plan, vals) ≈ b rtol = 1e-8
+    for bad in (1:(n - 1), fill(1, n), 0:(n - 1))
+        @test_throws ArgumentError KW.build_lean_plan(A, bad)
+    end
+end
+
+@testset "lean LU: bordered equations with a zero diagonal" begin
+    KW = PMC.KLUWrapper
+    rng = Random.MersenneTwister(11)
+    states = [20, 81, 140, 233]
+    A = _bus_pair_matrix(rng, 150)
+    fixed = _bordered_matrix(A, states, false)
+    free = _bordered_matrix(A, states, true)
+    @test fixed.colptr == free.colptr && fixed.rowval == free.rowval
+    m, n = size(A, 1), size(fixed, 1)
+    bordered_last = [KW.amd_order(A); (m + 1):n]
+    @test KW.build_lean_plan(fixed, bordered_last).p[(m + 1):n] == (m + 1):n
+
+    # With the default order, the cache rejects the free values and factors with KLU.
+    for (order, rejects) in ((bordered_last, 0), (KW.amd_order(fixed), 1))
+        cache = KW.KLULinSolveCache(fixed)
+        KW.symbolic_factor!(cache, fixed)
+        KW.set_lean_plan!(cache, KW.build_lean_plan(fixed, order))
+        for M in (fixed, free)
+            KW.numeric_refactor!(cache, M)
+            b = randn(rng, n)
+            @test M * KW.solve!(cache, copy(b)) ≈ b rtol = 1e-8
+        end
+        @test KW.lean_counts(cache).rejects == rejects
+        @test KW.lean_active(cache) == iszero(rejects)
+    end
+
+    # On free values, KLU can take a bordered row as an early pivot. The fixed row is zero there.
+    small = SparseArrays.sparse([1e-5 1.0 1.0; 0.5 1.0 0.0; 0.9 0.0 1.0])
+    early = KW.build_lean_plan(small, 1:3)
+    @test early.p[end] != 3
+    SparseArrays.nonzeros(small)[3] = 0.0
+    @test iszero(
+        KW.lean_refactor!(KW.LeanLUValues(early), early, SparseArrays.nonzeros(small)))
+end
