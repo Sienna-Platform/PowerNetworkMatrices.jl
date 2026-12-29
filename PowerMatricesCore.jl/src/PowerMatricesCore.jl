@@ -12,11 +12,7 @@ import LinearAlgebra
 import LinearAlgebra: ldiv!, mul!, I, dot
 using PrecompileTools: @setup_workload, @compile_workload
 
-"""Supertype of the cached sparse-factorization backends (`KLULinSolveCache`,
-`AAFactorCache`, and `PardisoLinSolveCache`).
-Defined ahead of the wrapper submodules so their cache structs can subtype it."""
-abstract type LinearSolverCache end
-
+include("linear_solver_cache.jl")
 include("definitions.jl")
 include("KLUWrapper/KLUWrapper.jl")
 import .KLUWrapper:
@@ -27,12 +23,8 @@ import .KLUWrapper:
     numeric_refactor!,
     full_factor!,
     full_refactor!,
-    solve!,
-    tsolve!,
     solve_sparse!,
-    solve_sparse,
-    condest!,
-    is_factored
+    solve_sparse
 
 include("AccelerateWrapper/AccelerateWrapper.jl")
 import .AccelerateWrapper: AAFactorCache, aa_factorize

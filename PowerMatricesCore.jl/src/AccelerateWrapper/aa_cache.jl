@@ -1,3 +1,6 @@
+# One lock for the library: concurrent libSparse calls have crashed.
+const _ACCELERATE_LOCK = ReentrantLock()
+
 """
 A cached libSparse linear solver for repeated solves against the same sparse
 matrix structure. `numeric_refactor!` and `solve!` allocate nothing once the
@@ -43,6 +46,15 @@ mutable struct AAFactorCache{T <: Union{Float64, ComplexF64}} <: LinearSolverCac
     # like ABA (~4× faster multi-RHS solve, residual still O(1e-13)). Set via
     # the `scaling` kwarg of `AAFactorCache` / `aa_factorize`.
     scaling::SparseScaling_t
+    # Task inside a method; see `_with_owner`.
+    owner::Threads.Atomic{UInt}
+end
+
+# Run a libSparse operation: one task for each cache, and one call in the library.
+function _in_library(f, cache::AAFactorCache)
+    return _with_owner(cache) do
+        return @lock _ACCELERATE_LOCK f()
+    end
 end
 
 @inline _dim(cache::AAFactorCache) = cache.n
@@ -106,6 +118,7 @@ function AAFactorCache(
         Int[],
         Float64[],
         scaling,
+        Threads.Atomic{UInt}(0),
     )
     _populate_pattern!(cache, A)
     finalizer(_finalize_aa_handles!, cache)
@@ -182,7 +195,7 @@ function _free_handles!(cache::AAFactorCache{T}) where {T}
     return nothing
 end
 
-Base.finalize(cache::AAFactorCache) = _free_handles!(cache)
+Base.finalize(cache::AAFactorCache) = _in_library(() -> _free_handles!(cache), cache)
 
 # Set at exit, before Julia runs the remaining finalizers, so a finalizer never frees a
 # handle that an unawaited task is still factoring or solving on; the OS reclaims it.
@@ -200,7 +213,16 @@ end
 
 function _finalize_aa_handles!(cache::AAFactorCache)
     _PROCESS_EXITING[] && return nothing
-    _free_handles!(cache)
+    # A finalizer must not wait for a lock: register again and free at a later collection.
+    if !trylock(_ACCELERATE_LOCK)
+        finalizer(_finalize_aa_handles!, cache)
+        return nothing
+    end
+    try
+        _free_handles!(cache)
+    finally
+        unlock(_ACCELERATE_LOCK)
+    end
     return nothing
 end
 
@@ -244,34 +266,38 @@ Free any cached symbolic/numeric factor, replace the structural arrays with
 the analysis.
 """
 function symbolic_factor!(cache::AAFactorCache{T}, A::SparseMatrixCSC{T, Int}) where {T}
-    n = cache.n
-    if size(A, 1) != n || size(A, 2) != n
-        throw(DimensionMismatch("Cannot factor: cache is $(n)×$(n) but A is $(size(A))."))
+    return _in_library(cache) do
+        n = cache.n
+        if size(A, 1) != n || size(A, 2) != n
+            throw(
+                DimensionMismatch("Cannot factor: cache is $(n)×$(n) but A is $(size(A))."),
+            )
+        end
+        _free_handles!(cache)
+        new_nnz = SparseArrays.nnz(A)
+        if new_nnz != cache.nnz
+            resize!(cache.rowIndices, new_nnz)
+            cache.nnz = new_nnz
+        end
+        if length(cache.columnStarts) != n + 1
+            resize!(cache.columnStarts, n + 1)
+        end
+        _populate_pattern!(cache, A)
+        sym = _sparse_symbolic_factor(
+            T,
+            SparseFactorizationLU,
+            _structure_view(cache),
+            SparseSymbolicFactorOptions(),
+        )
+        if sym.status != SparseStatusOk
+            # libSparse may have allocated C-side state before deciding to fail —
+            # release it before throwing so we don't leak per failed factor.
+            _sparse_cleanup_symbolic!(sym)
+            _libsparse_throw(sym.status, "symbolic factor")
+        end
+        cache.symbolic = sym
+        return cache
     end
-    _free_handles!(cache)
-    new_nnz = SparseArrays.nnz(A)
-    if new_nnz != cache.nnz
-        resize!(cache.rowIndices, new_nnz)
-        cache.nnz = new_nnz
-    end
-    if length(cache.columnStarts) != n + 1
-        resize!(cache.columnStarts, n + 1)
-    end
-    _populate_pattern!(cache, A)
-    sym = _sparse_symbolic_factor(
-        T,
-        SparseFactorizationLU,
-        _structure_view(cache),
-        SparseSymbolicFactorOptions(),
-    )
-    if sym.status != SparseStatusOk
-        # libSparse may have allocated C-side state before deciding to fail —
-        # release it before throwing so we don't leak per failed factor.
-        _sparse_cleanup_symbolic!(sym)
-        _libsparse_throw(sym.status, "symbolic factor")
-    end
-    cache.symbolic = sym
-    return cache
 end
 
 """
@@ -281,26 +307,28 @@ Refresh the numeric factor on top of the existing symbolic analysis. Errors
 if `symbolic_factor!` has not been called yet.
 """
 function numeric_refactor!(cache::AAFactorCache{T}, A::SparseMatrixCSC{T, Int}) where {T}
-    cache.symbolic.status == SparseStatusOk ||
-        error("AAFactorCache: call symbolic_factor! before numeric_refactor!.")
-    cache.check_pattern && _check_pattern_match(cache, A, "numeric_refactor")
-    _populate_values!(cache, A)
-    if cache.numeric.status == SparseStatusOk
-        _sparse_cleanup_factor!(T, cache.numeric)
-        cache.numeric = _null_factorization()
+    return _in_library(cache) do
+        cache.symbolic.status == SparseStatusOk ||
+            error("AAFactorCache: call symbolic_factor! before numeric_refactor!.")
+        cache.check_pattern && _check_pattern_match(cache, A, "numeric_refactor")
+        _populate_values!(cache, A)
+        if cache.numeric.status == SparseStatusOk
+            _sparse_cleanup_factor!(T, cache.numeric)
+            cache.numeric = _null_factorization()
+        end
+        num = _sparse_numeric_factor(
+            cache.symbolic,
+            _matrix_view(cache),
+            SparseNumericFactorOptions(cache.scaling),
+        )
+        if num.status != SparseStatusOk
+            # Same rationale as in symbolic_factor!: release before throwing.
+            _sparse_cleanup_factor!(T, num)
+            _libsparse_throw(num.status, "numeric factor")
+        end
+        cache.numeric = num
+        return cache
     end
-    num = _sparse_numeric_factor(
-        cache.symbolic,
-        _matrix_view(cache),
-        SparseNumericFactorOptions(cache.scaling),
-    )
-    if num.status != SparseStatusOk
-        # Same rationale as in symbolic_factor!: release before throwing.
-        _sparse_cleanup_factor!(T, num)
-        _libsparse_throw(num.status, "numeric factor")
-    end
-    cache.numeric = num
-    return cache
 end
 
 """

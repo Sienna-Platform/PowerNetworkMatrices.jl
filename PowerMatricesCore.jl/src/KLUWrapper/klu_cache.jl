@@ -88,27 +88,6 @@ mutable struct KLULinSolveCache{
     value_epoch::Int
 end
 
-# Returns true when this call took ownership and must release it, false on
-# re-entry by the owning task. A different task inside the cache is a bug.
-function _acquire!(c::KLULinSolveCache)
-    me = UInt(pointer_from_objref(current_task()))
-    prev = Threads.atomic_cas!(c.owner, UInt(0), me)
-    iszero(prev) && return true
-    prev == me && return false
-    error(
-        "KLULinSolveCache (n=$(size(c, 1))) used by two tasks at once; caches are not shareable.",
-    )
-end
-
-@inline function _with_owner(f, c::KLULinSolveCache)
-    taken = _acquire!(c)
-    try
-        return f()
-    finally
-        taken && (c.owner[] = UInt(0))
-    end
-end
-
 @inline _dim(cache::KLULinSolveCache{Tv, Ti}) where {Tv, Ti} =
     Ti(length(cache.colptr) - 1)
 

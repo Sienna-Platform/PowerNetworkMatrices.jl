@@ -1,6 +1,4 @@
-# One function name per factor operation for every cache backend. KLU and MKLPardiso already
-# extend the `KLUWrapper` functions. These methods add `AAFactorCache` to them.
-# `AAFactorCache` has no transpose solve, so `tsolve!` is KLU-only.
+# The old factorization names. They stay until the callers use `LinearSolverCache`.
 
 symbolic_factor!(c::AAFactorCache, A::SparseArrays.SparseMatrixCSC) =
     AccelerateWrapper.symbolic_factor!(c, A)
@@ -8,8 +6,6 @@ numeric_refactor!(c::AAFactorCache, A::SparseArrays.SparseMatrixCSC) =
     AccelerateWrapper.numeric_refactor!(c, A)
 full_factor!(c::AAFactorCache, A::SparseArrays.SparseMatrixCSC) =
     AccelerateWrapper.full_factor!(c, A)
-solve!(c::AAFactorCache, b::StridedVecOrMat) = AccelerateWrapper.solve!(c, b)
-is_factored(c::AAFactorCache) = AccelerateWrapper.is_factored(c)
 
 """
     make_linear_solver_cache(backend::LinearSolverType, A; snapshot_values = true, single_block = false)

@@ -24,7 +24,8 @@ module AccelerateWrapper
 import SparseArrays
 import SparseArrays: SparseMatrixCSC, getcolptr, rowvals, nonzeros, nzrange
 import LinearAlgebra
-import ..LinearSolverCache
+import ..LinearSolverCache, .._with_owner
+import ..solve!, ..is_factored
 
 export AAFactorCache,
     aa_factorize,
@@ -59,7 +60,6 @@ else
     numeric_refactor!(args...) = _unavailable()
     full_factor!(args...) = _unavailable()
     full_refactor!(args...) = _unavailable()
-    solve!(args...) = _unavailable()
     solve_sparse!(args...; kwargs...) = _unavailable()
     solve_sparse(args...; kwargs...) = _unavailable()
     is_factored(::AAFactorCache) = false

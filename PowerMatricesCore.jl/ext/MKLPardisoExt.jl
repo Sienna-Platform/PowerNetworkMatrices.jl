@@ -105,6 +105,7 @@ function PMC._make_pardiso_cache(
     Pardiso.fix_iparm!(ps, :N)
     cache = PMC.PardisoLinSolveCache{T}(
         ps, A, Int[], Int[], false, T[], Matrix{T}(undef, 0, 0),
+        Threads.Atomic{UInt}(0),
     )
     return cache
 end
@@ -121,35 +122,39 @@ function PMC.symbolic_factor!(
     cache::PMC.PardisoLinSolveCache{T},
     A::SparseMatrixCSC{T},
 ) where {T}
-    cache.is_factored = false
-    cache.A = A
-    empty!(cache.colptr)
-    empty!(cache.rowval)
-    Pardiso.set_phase!(cache.ps, Pardiso.ANALYSIS)
-    Pardiso.pardiso(cache.ps, cache.A, T[])
-    cache.colptr = Vector{Int}(getcolptr(A))
-    cache.rowval = Vector{Int}(rowvals(A))
-    return cache
+    return PMC._in_pardiso(cache) do
+        cache.is_factored = false
+        cache.A = A
+        empty!(cache.colptr)
+        empty!(cache.rowval)
+        Pardiso.set_phase!(cache.ps, Pardiso.ANALYSIS)
+        Pardiso.pardiso(cache.ps, cache.A, T[])
+        cache.colptr = Vector{Int}(getcolptr(A))
+        cache.rowval = Vector{Int}(rowvals(A))
+        return cache
+    end
 end
 
 function PMC.numeric_refactor!(
     cache::PMC.PardisoLinSolveCache{T},
     A::SparseMatrixCSC{T},
 ) where {T}
-    if !_same_pattern(cache, A)
-        throw(
-            ArgumentError(
-                "Cannot numeric_refactor!: the matrix has a different sparsity pattern " *
-                "than the last symbolic_factor!. Call full_factor! instead.",
-            ),
-        )
+    return PMC._in_pardiso(cache) do
+        if !_same_pattern(cache, A)
+            throw(
+                ArgumentError(
+                    "Cannot numeric_refactor!: the matrix has a different sparsity pattern " *
+                    "than the last symbolic_factor!. Call full_factor! instead.",
+                ),
+            )
+        end
+        cache.is_factored = false
+        cache.A = A
+        Pardiso.set_phase!(cache.ps, Pardiso.NUM_FACT)
+        Pardiso.pardiso(cache.ps, cache.A, T[])
+        cache.is_factored = true
+        return cache
     end
-    cache.is_factored = false
-    cache.A = A
-    Pardiso.set_phase!(cache.ps, Pardiso.NUM_FACT)
-    Pardiso.pardiso(cache.ps, cache.A, T[])
-    cache.is_factored = true
-    return cache
 end
 
 function PMC.full_factor!(
@@ -163,25 +168,29 @@ end
 # Pardiso solves out of place. The scratch buffers only avoid an allocation of the
 # output. Pardiso.jl converts the index arrays on each call.
 function PMC.solve!(cache::PMC.PardisoLinSolveCache{T}, b::StridedVector{T}) where {T}
-    cache.is_factored || error("PardisoLinSolveCache: call full_factor! before solve!.")
-    Pardiso.set_phase!(cache.ps, Pardiso.SOLVE_ITERATIVE_REFINE)
-    if length(cache.scratch) != length(b)
-        resize!(cache.scratch, length(b))
+    return PMC._in_pardiso(cache) do
+        cache.is_factored || error("PardisoLinSolveCache: call full_factor! before solve!.")
+        Pardiso.set_phase!(cache.ps, Pardiso.SOLVE_ITERATIVE_REFINE)
+        if length(cache.scratch) != length(b)
+            resize!(cache.scratch, length(b))
+        end
+        Pardiso.pardiso(cache.ps, cache.scratch, cache.A, b)
+        copyto!(b, cache.scratch)
+        return b
     end
-    Pardiso.pardiso(cache.ps, cache.scratch, cache.A, b)
-    copyto!(b, cache.scratch)
-    return b
 end
 
 function PMC.solve!(cache::PMC.PardisoLinSolveCache{T}, B::StridedMatrix{T}) where {T}
-    cache.is_factored || error("PardisoLinSolveCache: call full_factor! before solve!.")
-    Pardiso.set_phase!(cache.ps, Pardiso.SOLVE_ITERATIVE_REFINE)
-    if size(cache.scratch_mat) != size(B)
-        cache.scratch_mat = Matrix{T}(undef, size(B))
+    return PMC._in_pardiso(cache) do
+        cache.is_factored || error("PardisoLinSolveCache: call full_factor! before solve!.")
+        Pardiso.set_phase!(cache.ps, Pardiso.SOLVE_ITERATIVE_REFINE)
+        if size(cache.scratch_mat) != size(B)
+            cache.scratch_mat = Matrix{T}(undef, size(B))
+        end
+        Pardiso.pardiso(cache.ps, cache.scratch_mat, cache.A, B)
+        copyto!(B, cache.scratch_mat)
+        return B
     end
-    Pardiso.pardiso(cache.ps, cache.scratch_mat, cache.A, B)
-    copyto!(B, cache.scratch_mat)
-    return B
 end
 
 # `SOLVE_ITERATIVE_REFINE` refines in the solve phase, so `A`, `tol` and `max_iters` are unused.

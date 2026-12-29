@@ -23,6 +23,18 @@ mutable struct PardisoLinSolveCache{T <: Union{Float64, ComplexF64}} <: LinearSo
     is_factored::Bool
     scratch::Vector{T}
     scratch_mat::Matrix{T}
+    # Task inside a method; see `_with_owner`.
+    owner::Threads.Atomic{UInt}
+end
+
+# One lock for the library.
+const _PARDISO_LOCK = ReentrantLock()
+
+# Run an MKL Pardiso operation: one task for each cache, and one call in the library.
+function _in_pardiso(f, cache::PardisoLinSolveCache)
+    return _with_owner(cache) do
+        return @lock _PARDISO_LOCK f()
+    end
 end
 
 """
