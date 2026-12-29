@@ -444,10 +444,7 @@ end
             sys,
             Line(; input_basis = u"CU",
                 name = name,
-                available = true,
-                
-                
-                arc = arc,
+                available = true, arc = arc,
                 r = 0.0,
                 x = x,
                 b = (from = 0.0, to = 0.0),
@@ -512,10 +509,7 @@ end
     PSY.add_component!(sys, zi_arc)
     zi_line = PSY.Line(; input_basis = u"CU",
         name = "zi_line",
-        available = true,
-        
-        
-        arc = zi_arc,
+        available = true, arc = zi_arc,
         r = 0.0,
         x = 1.0e-5,
         b = (from = 0.0, to = 0.0),
@@ -670,10 +664,7 @@ end
         sys,
         Line(;
             name = "tie",
-            available = true,
-            
-            
-            arc = tie_arc,
+            available = true, arc = tie_arc,
             r = 0.0,
             x = 0.0,
             b = (from = 0.0, to = 0.0),
@@ -927,10 +918,7 @@ end
             sys,
             Line(; input_basis = u"CU",
                 name = name,
-                available = true,
-                
-                
-                arc = arc,
+                available = true, arc = arc,
                 r = 0.0,
                 x = x,
                 b = (from = 0.0, to = 0.0),
@@ -986,10 +974,7 @@ end
             sys,
             Line(; input_basis = u"CU",
                 name = name,
-                available = true,
-                
-                
-                arc = arc,
+                available = true, arc = arc,
                 r = 0.0,
                 x = x,
                 b = (from = b_from, to = 0.0),
@@ -1056,10 +1041,7 @@ end
             sys,
             Line(; input_basis = u"CU",
                 name = name,
-                available = true,
-                
-                
-                arc = arc,
+                available = true, arc = arc,
                 r = 0.0,
                 x = x,
                 b = (from = 0.0, to = 0.0),
@@ -1082,10 +1064,7 @@ end
                 arc = arc,
                 tap = 1.05,
                 alpha = 0.15,
-                available = true,
-                
-                
-                rating = 1.0,
+                available = true, rating = 1.0,
                 base_power = 100.0,
                 base_voltage_primary = 230.0,
                 r = 0.0,
@@ -1438,7 +1417,7 @@ end
     arc = Arc(; from = buses[1], to = buses[2])
     add_component!(sys, arc)
     line = Line(; input_basis = u"CU",
-        name = "L1", available = true, 
+        name = "L1", available = true,
         arc = arc, r = 0.0, x = 0.1,
         b = (from = 0.0, to = 0.0), rating = 1.0,
         angle_limits = (min = -1.5, max = 1.5),
@@ -1448,7 +1427,7 @@ end
         name = "PST1",
         circuit = PSY.TransformerCircuit(; input_basis = u"CU",
             arc = arc, tap = 1.0, alpha = 0.0,
-            available = true, 
+            available = true,
             rating = 1.0, base_power = 100.0, base_voltage_primary = 230.0,
             r = 0.0, x = 0.2,
         ),
@@ -1466,7 +1445,7 @@ end
         name = PSY.get_name(line),
         circuit = PSY.TransformerCircuit(; input_basis = u"CU",
             arc = arc, tap = 1.0, alpha = 0.0,
-            available = true, 
+            available = true,
             rating = 1.0, base_power = 100.0, base_voltage_primary = 230.0,
             r = 0.0, x = 0.2,
         ),
@@ -1740,8 +1719,6 @@ end
         PSY.GenericArcImpedance(; input_basis = u"CU",
             name = "GAI_junction_to_stub",
             available = true,
-            
-            
             operational_flow_limit = (
                 from_to = (min = -100.0, max = 100.0),
                 to_from = (min = -100.0, max = 100.0),
@@ -2000,6 +1977,17 @@ end
         FixedForcedOutage(; outage_status = 1.0),
     )
     @test _retained_arcs(VirtualMODF(sys)) == Set([(2, 3)])
+end
+
+@testset "Retained zero-impedance arcs: get_reduction does not write its input" begin
+    sys = _c_sys14_with_jumper_chain()
+    ybus = Ybus(sys; irreducible_components = bus_number_selector(Set([2, 4])))
+    empty!(_retained_arcs(ybus))
+    reduction = ZeroImpedanceBranchReduction()
+    query = PNM.get_reduction(ybus, sys, reduction)
+    @test isempty(_retained_arcs(ybus))
+    @test PNM.get_retained_zero_impedance_arcs(query) == Set([(2, 4)])
+    @test _retained_arcs(PNM.build_reduced_ybus(ybus, sys, reduction)) == Set([(2, 4)])
 end
 
 @testset "Retained zero-impedance arcs: mixed parallel groups" begin

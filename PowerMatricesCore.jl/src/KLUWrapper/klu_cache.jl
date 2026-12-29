@@ -1,4 +1,4 @@
-import SparseArrays: SparseMatrixCSC, getcolptr, rowvals, nonzeros
+import SparseArrays: SparseMatrixCSC, getcolptr, rowvals, nonzeros, nzrange
 
 """
     KLULinSolveCache{Tv, Ti}
@@ -515,7 +515,8 @@ function _finalize_klu_handles!(cache::KLULinSolveCache)
     return nothing
 end
 
-Base.finalize(cache::KLULinSolveCache) = _free_klu_handles!(cache)
+Base.finalize(cache::KLULinSolveCache) =
+    _with_owner(() -> _free_klu_handles!(cache), cache)
 
 function _check_matrix(cache::KLULinSolveCache, A::SparseMatrixCSC, op::AbstractString)
     return _check_pattern(cache.colptr, cache.rowval, A, op)
@@ -713,6 +714,29 @@ function _new_pivots!(F::KLULinSolveCache{Tv, Ti}, nzval::Vector{Tv}) where {Tv,
     F.baseline = r
     F.factor_epoch += 1
     F.factored = true
+    r < eps(Float64) && _probe_new_pivots!(F, nzval)
+    return nothing
+end
+
+# A singular matrix can have a small pivot that is not zero, and so can a regular matrix with a
+# wide scaling: a probe solve decides. Each entry of the known vector is divided by the largest
+# value of its column, so the column scaling does not change the result.
+function _probe_new_pivots!(F::KLULinSolveCache{Tv}, nzval::Vector{Tv}) where {Tv}
+    passed = false
+    try
+        n = Int(_dim(F))
+        A = SparseMatrixCSC(n, n, F.colptr .+ 1, F.rowval .+ 1, nzval)
+        scale = [maximum(abs, view(nzval, nzrange(A, j))) for j in 1:n]
+        v, x = _probe_buffers(Tv, n)
+        v ./= scale
+        passed = _probe_passes(F, A, v, x, Base.Fix1(getindex, scale))
+    finally
+        if !passed
+            F.factored = false
+            _drop_numeric!(F)
+        end
+    end
+    passed || throw(LinearAlgebra.SingularException(0))
     return nothing
 end
 

@@ -124,6 +124,17 @@ end
 
 # The Pardiso.jl solver object frees the MKL handle in its own finalizer.
 
+# The zero pivot error of MKL (-4) comes from the numeric factorization or from a solve.
+function _pardiso!(ps, args::Vararg{AbstractArray, N}) where {N}
+    try
+        Pardiso.pardiso(ps, args...)
+    catch e
+        e isa Pardiso.PardisoPosDefException || rethrow()
+        throw(LinearAlgebra.SingularException(0))
+    end
+    return nothing
+end
+
 function PMC._drop_factor!(cache::PMC.PardisoLinSolveCache)
     cache.is_factored = false
     return nothing
@@ -143,19 +154,19 @@ function PMC._numeric_factor!(
     A::SparseMatrixCSC{T},
 ) where {T}
     copyto!(nonzeros(cache.A), nonzeros(A))
-    if !cache.analyzed
-        Pardiso.set_phase!(cache.ps, Pardiso.ANALYSIS)
-        Pardiso.pardiso(cache.ps, cache.A, T[])
-        cache.analyzed = true
-    end
-    Pardiso.set_phase!(cache.ps, Pardiso.NUM_FACT)
+    analyze = !cache.analyzed
+    # Set before the call: MKL can hold memory after a failed analysis, which must be released.
+    cache.analyzed = true
     try
-        Pardiso.pardiso(cache.ps, cache.A, T[])
-    catch e
+        if analyze
+            Pardiso.set_phase!(cache.ps, Pardiso.ANALYSIS)
+            _pardiso!(cache.ps, cache.A, T[])
+        end
+        Pardiso.set_phase!(cache.ps, Pardiso.NUM_FACT)
+        _pardiso!(cache.ps, cache.A, T[])
+    catch
         PMC._drop_analysis!(cache)
-        # Zero pivot.
-        e isa Pardiso.PardisoPosDefException || rethrow()
-        throw(LinearAlgebra.SingularException(0))
+        rethrow()
     end
     cache.is_factored = true
     return nothing
@@ -170,7 +181,7 @@ function PMC.solve!(cache::PMC.PardisoLinSolveCache{T}, b::StridedVector{T}) whe
         if length(cache.scratch) != length(b)
             resize!(cache.scratch, length(b))
         end
-        Pardiso.pardiso(cache.ps, cache.scratch, cache.A, b)
+        _pardiso!(cache.ps, cache.scratch, cache.A, b)
         copyto!(b, cache.scratch)
         return b
     end
@@ -183,7 +194,7 @@ function PMC.solve!(cache::PMC.PardisoLinSolveCache{T}, B::StridedMatrix{T}) whe
         if size(cache.scratch_mat) != size(B)
             cache.scratch_mat = Matrix{T}(undef, size(B))
         end
-        Pardiso.pardiso(cache.ps, cache.scratch_mat, cache.A, B)
+        _pardiso!(cache.ps, cache.scratch_mat, cache.A, B)
         copyto!(B, cache.scratch_mat)
         return B
     end

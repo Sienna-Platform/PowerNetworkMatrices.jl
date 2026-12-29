@@ -193,8 +193,8 @@ function get_reduction(
     return _zero_impedance_merges(get_network_reduction_data(ybus), sys, reduction)
 end
 
-# Reads no Ybus values, so assembly can call it before stamping. Records in `nrd` each arc
-# with a zero-impedance branch that it does not merge.
+# Reads no Ybus values, so assembly can call it before stamping. It does not write `nrd`: the
+# result holds each arc with a zero-impedance branch that it does not merge.
 function _zero_impedance_merges(
     nrd::NetworkReductionData,
     sys::PSY.System,
@@ -229,7 +229,7 @@ function _zero_impedance_merges(
                 br, susceptance_threshold, min_x_eps, resistance_tolerance)
             # A zero-impedance jumper beside a transformer keeps the arc.
             if _is_transformer(br)
-                push!(nrd.retained_zero_impedance_arcs, arc_key)
+                push!(nr.retained_zero_impedance_arcs, arc_key)
                 continue
             end
             from_no = get(nr.reverse_bus_search_map, arc_key[1], arc_key[1])
@@ -249,7 +249,7 @@ function _zero_impedance_merges(
                     closed_switches,
                     min_x_eps,
                 )
-                push!(nrd.retained_zero_impedance_arcs, arc_key)
+                push!(nr.retained_zero_impedance_arcs, arc_key)
                 continue
             elseif _joins_hvdc_terminals(nr, hvdc_terminals, from_no, to_no)
                 throw(
@@ -277,6 +277,14 @@ function _zero_impedance_merges(
     iszero(mixed_groups) ||
         @warn "$mixed_groups group(s) of parallel branches mix zero-impedance and finite-impedance branches. The zero-impedance branch shorts its group."
     return nr
+end
+
+# Moves the retained arcs of `nr_new` to `nr`. A reduction that merges nothing is then empty,
+# and is not applied.
+function _take_retained_arcs!(nr::NetworkReductionData, nr_new::NetworkReductionData)
+    union!(nr.retained_zero_impedance_arcs, nr_new.retained_zero_impedance_arcs)
+    empty!(nr_new.retained_zero_impedance_arcs)
+    return
 end
 
 # A zero-impedance path between both terminals of a two-terminal HVDC line is invalid

@@ -177,6 +177,54 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         @test !PMC.is_factored(F)
     end
 
+    # Row 3 is the sum of rows 1 and 2, up to rounding: the rank is 2 and no pivot is zero.
+    @testset "a matrix that is singular within rounding" begin
+        M = [0.1 0.7 0.3; 0.5 0.2 0.9; 0.0 0.0 0.0]
+        M[3, :] = M[1, :] + M[2, :]
+        S = _ct_matrix(Tv, Ti, M)
+        A = _ct_matrix(Tv, Ti, M + LinearAlgebra.I)
+        b = _ct_rhs(A)
+        for hold in (false, true)
+            F = new_cache(A)
+            if hold
+                PMC.remember_order!(F, A)
+                PMC.factor!(F, A)
+            end
+            @test_throws LinearAlgebra.SingularException PMC.factor!(F, S)
+            @test !PMC.is_factored(F)
+            @test_throws ErrorException PMC.solve!(F, copy(b))
+            PMC.factor!(F, A)
+            @test _ct_residual(A, _ct_solve(F, b), b) < 1e-12
+        end
+    end
+
+    # A regular matrix whose pivot ratio is far below `eps`. The other backends reject a wide
+    # column scaling.
+    if reuses
+        @testset "wide column or row scaling" begin
+            B = [4.0 1 0; 1 3 1; 0 1 2]
+            x = [1.0, 2.0, 3.0]
+            for s in ([1.0, 1.0, 1e-20], [1e-20, 1.0, 1e-20]),
+                columns in (true, false), hold in (false, true)
+
+                D = LinearAlgebra.Diagonal(s)
+                if columns
+                    M, solution = B * D, x ./ s
+                else
+                    M, solution = D * B, x
+                end
+                A = _ct_matrix(Tv, Ti, M)
+                expected = Tv.(solution)
+                F = new_cache(A)
+                if hold
+                    PMC.remember_order!(F, A)
+                end
+                PMC.factor!(F, A)
+                @test PMC.solve!(F, A * expected) ≈ expected rtol = 1e-12
+            end
+        end
+    end
+
     @testset "NaN and Inf are an ArgumentError" begin
         A = _ct_small(Tv, Ti)
         for v in (NaN, Inf), hold in (false, true)

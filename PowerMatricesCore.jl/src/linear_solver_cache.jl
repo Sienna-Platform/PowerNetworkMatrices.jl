@@ -31,12 +31,17 @@ Factor `A`, which has the pattern of `F`:
     sequence.
   - `FRESH`: there were no pivots to test.
 
-Only KLU reuses pivots. Accelerate and MKL Pardiso always return `FRESH`, and test the factor
-with one solve.
+Only KLU reuses pivots. Accelerate and MKL Pardiso always return `FRESH`.
+
+`A` is singular when a pivot is exactly zero, or when a probe solve fails: `A x = A v` for a
+known `v` must return `v`. KLU probes only new pivots with a ratio below `eps(Float64)`.
+Accelerate and MKL Pardiso probe every factorization, so they also reject a regular matrix with
+a condition number above about 1e11 to 1e12. A matrix near singular can still pass: a caller
+that needs an accuracy checks the residual.
 
 Throws `DimensionMismatch` or `ArgumentError` for another size or pattern, and the present
 factor stays. Throws `ArgumentError` for a `NaN` or `Inf` in `A`, and `SingularException`
-when new pivots also fail; `F` then has no factor. After a `SingularException` the next call
+when `A` is singular; `F` then has no factor. After a `SingularException` the next call
 tests the held order again (`REUSED` or `REPLACED`), or selects new pivots (`FRESH`) when
 there is no held order for the sequence.
 """
@@ -51,7 +56,7 @@ columns in `last_columns` are eliminated last, in that order; the other columns 
 
 Only a `Float64` KLU cache holds an order. The others only check the arguments. Throws
 `ArgumentError` for an index out of range or a duplicate in `last_columns`, and
-`SingularException` when `A` is singular; the earlier held order then stays.
+`SingularException` when a pivot of `A` is exactly zero; the earlier held order then stays.
 """
 function remember_order! end
 
@@ -288,21 +293,27 @@ const SINGULAR_PROBE_RTOL = 1e-6
 _probe_buffers(::Type{T}, n::Int) where {T} = (T.((1:n) ./ n), Vector{T}(undef, n))
 
 # Some libraries return finite values for a singular matrix. Solve `A x = A v` for a known `v`
-# and compare.
-function _probe_passes(F::PivotingCache{T}, A::SparseArrays.SparseMatrixCSC{T}) where {T}
-    v, x = F.probe_v, F.probe_x
+# and compare. `weight(i)` is the weight of entry `i` of the error. `x` is a buffer.
+function _probe_passes(
+    F::LinearSolverCache,
+    A::SparseArrays.SparseMatrixCSC,
+    v::Vector,
+    x::Vector,
+    weight::W,
+) where {W}
     mul!(x, A, v)
     solve!(F, x)
     all(isfinite, x) || return false
-    err = sqrt(sum(i -> abs2(x[i] - v[i]), eachindex(v)))
-    return err <= SINGULAR_PROBE_RTOL * LinearAlgebra.norm(v)
+    err = sqrt(sum(i -> abs2(weight(i) * (x[i] - v[i])), eachindex(v)))
+    scale = sqrt(sum(i -> abs2(weight(i) * v[i]), eachindex(v)))
+    return err <= SINGULAR_PROBE_RTOL * scale
 end
 
 # A backend for which a failed probe is not an error overrides this.
 function _check_factor(F::PivotingCache, A)
     passed = false
     try
-        passed = _probe_passes(F, A)
+        passed = _probe_passes(F, A, F.probe_v, F.probe_x, Returns(true))
     finally
         # Also when the probe solve throws: no factor stays.
         passed || _drop_analysis!(F)

@@ -56,6 +56,14 @@ After a `SingularException`, `F` has no KLU pivots. The next `factor!` tests the
 again, and returns `REUSED` or `REPLACED`. Without a held order for the sequence, it returns
 `FRESH`.
 
+A matrix is singular when a pivot is exactly zero, or when a probe solve fails. The probe solves
+`A * x = A * v` for a known `v` and compares `x` with `v`. KLU probes only new pivots with a
+ratio below `eps(Float64)`. Apple Accelerate and MKL Pardiso probe every factorization.
+
+On Apple Accelerate and MKL Pardiso, the probe also rejects a regular matrix whose condition
+number is above about 1e11 to 1e12. A matrix that is near singular can still pass. When you need
+a given accuracy, check the residual.
+
 The pivot test compares the smallest pivot with the largest one. It rejects a ratio far below
 the ratio of the factorization that selected the pivots, or below `eps(Float64)`. It is not a
 bound on the error of a solution. Use [`solve_w_refinement`](@ref) when the matrix is ill-conditioned.

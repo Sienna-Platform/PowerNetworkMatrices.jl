@@ -1049,6 +1049,7 @@ function _build_ybus(
         arc_admittance_from_to,
         arc_admittance_to_from,
     )
+    _take_retained_arcs!(nr, zero_impedance_merges)
     if !isempty(zero_impedance_merges)
         ybus = _apply_reduction(ybus, zero_impedance_merges)
     end
@@ -1208,6 +1209,7 @@ function build_reduced_ybus(
         get_reductions(get_network_reduction_data(ybus)),
     )
     network_reduction_data = get_reduction(ybus, sys, network_reduction)
+    _take_retained_arcs!(get_network_reduction_data(ybus), network_reduction_data)
     isempty(network_reduction_data) && return ybus
     return _apply_reduction(ybus, network_reduction_data)
 end

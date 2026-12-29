@@ -513,3 +513,20 @@ end
     )
     @test_throws ArgumentError PMC.factor!(c, A_diff)
 end
+
+@testset "finalize of a cache that another task uses is an error" begin
+    A = SparseArrays.sparse([2.0 1.0; 1.0 2.0])
+    F = klu_factored(A)
+    inside, leave = Channel{Nothing}(1), Channel{Nothing}(1)
+    holder = Threads.@spawn PMC._with_owner(F) do
+        put!(inside, nothing)
+        take!(leave)
+    end
+    take!(inside)
+    @test_throws ErrorException finalize(F)
+    put!(leave, nothing)
+    wait(holder)
+    @test PMC.is_factored(F)
+    finalize(F)
+    @test !PMC.is_factored(F)
+end

@@ -21,6 +21,7 @@ import LinearAlgebra
 import ..LinearSolverCache, ..Pivoting, ..KLUSolver, .._with_owner
 import .._check_finite, .._check_last_columns, .._check_sequence!
 import .._check_pattern, .._PROCESS_EXITING
+import .._probe_buffers, .._probe_passes
 import ..factor!, ..remember_order!, ..start_sequence!, ..worker_cache
 import ..solve!, ..solve_sparse!, ..tsolve!, ..condest!, ..is_factored
 import SparseArrays
