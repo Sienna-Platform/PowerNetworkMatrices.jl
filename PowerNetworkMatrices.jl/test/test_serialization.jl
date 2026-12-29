@@ -853,6 +853,7 @@ const RTS_NR = PNM.get_network_reduction_data(RTS_VMODF)
                 :removed_arc_to_surviving_bus, :boundary_bus_to_removed_arcs,
                 :irreducible_buses, :bus_reduction_map, :reverse_bus_search_map,
                 :removed_arc_reduction, :removed_arc_composite, :reduction_codes,
+                :retained_zero_impedance_arcs,
             )
                 @test getfield(nr_restored, field) == getfield(nr, field)
             end
@@ -3308,7 +3309,7 @@ end
     PSY.set_available!(out, false)
     # Ybus skips an available breaker that is open.
     breaker = PSY.DiscreteControlledACBranch(; input_basis = u"CU",
-        name = "open_breaker", available = true, 
+        name = "open_breaker", available = true,
         arc = PSY.get_arc(twin), r = 0.0, x = 0.01,
         rating = 1.0, branch_status = PSY.DiscreteControlledBranchStatus.OPEN,
     )

@@ -14,12 +14,12 @@ end
     rng = Random.MersenneTwister(_AA_TEST_SEED)
     Y = _complex_ybus_block()
     n = size(Y, 1)
-    cache = PNM.AccelerateWrapper.aa_factorize(Y)
+    cache = aa_factored(Y)
     @test typeof(cache) == PNM.AAFactorCache{ComplexF64}
     @test eltype(cache) == ComplexF64
     @test PNM.AccelerateWrapper.is_factored(cache)
 
-    klu = PNM.klu_factorize(Y)
+    klu = klu_factored(Y)
     b = randn(rng, ComplexF64, n)
     x_klu = copy(b)
     PNM.solve!(klu, x_klu)
@@ -34,13 +34,13 @@ end
     @test isapprox(Y * X, B; rtol = 1e-10)
 end
 
-@testset "AccelerateWrapper: complex numeric_refactor! keeps the analysis" begin
+@testset "AccelerateWrapper: complex factor! keeps the analysis" begin
     PNM._has_apple_accelerate_backend() || return
     Y = _complex_ybus_block()
-    cache = PNM.AccelerateWrapper.aa_factorize(Y)
+    cache = aa_factored(Y)
     Y2 = copy(Y)
     SparseArrays.nonzeros(Y2) .*= (1.0 + 0.5im)
-    PNM.AccelerateWrapper.numeric_refactor!(cache, Y2)
+    PNM.factor!(cache, Y2)
     b = ones(ComplexF64, size(Y, 1))
     x = copy(b)
     PNM.AccelerateWrapper.solve!(cache, x)
@@ -49,33 +49,27 @@ end
     Y3 = copy(Y)
     SparseArrays.nonzeros(Y3)[1] = 0
     SparseArrays.dropzeros!(Y3)
-    @test_throws ArgumentError PNM.AccelerateWrapper.numeric_refactor!(cache, Y3)
+    @test_throws ArgumentError PNM.factor!(cache, Y3)
 end
 
-@testset "AAFactorCache: generic factor functions and factorization_ok" begin
+@testset "AAFactorCache: factor! tests the factor with a probe" begin
     PNM._has_apple_accelerate_backend() || return
     for Y in (_random_unsymmetric(30), _complex_ybus_block())
         T = eltype(Y)
-        cache = PNM.make_linear_solver_cache(PNM.AppleAccelerateLUSolver(), Y)
+        cache = PNM.LinearSolverCache(PNM.AppleAccelerateLUSolver(), Y)
         @test cache isa PNM.AAFactorCache{T}
-        PNM.full_factor!(cache, Y)
+        @test PNM.factor!(cache, Y) == PNM.Pivoting.FRESH
         @test PNM.is_factored(cache)
-        PNM.numeric_refactor!(cache, Y)
+        PNM.factor!(cache, Y)
         b = ones(T, size(Y, 1))
         x = copy(b)
         PNM.solve!(cache, x)
         @test isapprox(Y * x, b; rtol = 1e-9)
-        @test PNM.factorization_ok(cache, Y)
     end
 
     # The probe sees a singular matrix that libSparse factors without an error.
     L = _floating_complex_ring(4)
-    flagged = try
-        cache = PNM.make_linear_solver_cache(PNM.AppleAccelerateLUSolver(), L)
-        PNM.full_factor!(cache, L)
-        !PNM.factorization_ok(cache, L)
-    catch e
-        e isa LinearAlgebra.SingularException
-    end
-    @test flagged
+    cache = PNM.LinearSolverCache(PNM.AppleAccelerateLUSolver(), L)
+    @test_throws LinearAlgebra.SingularException PNM.factor!(cache, L)
+    @test !PNM.is_factored(cache)
 end

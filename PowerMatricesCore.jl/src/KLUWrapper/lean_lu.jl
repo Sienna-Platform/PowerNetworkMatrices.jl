@@ -4,13 +4,13 @@
 # pivot order but pays for KLU's generality on every call: packed storage interleaving
 # indices and values, per-call row scaling and permutation of A, and the BTF block loop.
 # The lean kernel runs the same algorithm on flat Int32 CSC storage with a precomputed
-# A -> LU scatter. A polar Jacobian orders each bus's two state columns next to each other
-# with the same L pattern, so the kernel factors such columns two at a time and applies each
-# pair of earlier columns in one pass: each L value and row index is read once for up to
-# four updates. Two nested pairs are applied in one pass too. L and U are stored apart, with the
-# values of a pair interleaved, so the refactor and each solve pass read only the values that
-# they use. KLU still does everything that needs pivoting: the analysis, the one
-# factor that defines the plan, and every fallback when a lean refactor is rejected.
+# A -> LU scatter. A matrix with two unknowns for each node orders the two columns of a node
+# next to each other with the same L pattern, so the kernel factors such columns two at a time
+# and applies each pair of earlier columns in one pass: each L value and row index is read once
+# for up to four updates. Two nested pairs are applied in one pass too. L and U are stored
+# apart, with the values of a pair interleaved, so the refactor and each solve pass read only
+# the values that they use. KLU still does everything that needs pivoting: the analysis, the
+# one factor that defines the plan, and every fallback when a lean refactor is rejected.
 # The plan holds no C handles and is never written after it is built, so one plan can be
 # shared by any number of tasks, each owning its own `LeanLUValues`.
 
@@ -104,11 +104,11 @@ function _int32_or_error(x::Integer, what::AbstractString)
 end
 
 """
-    amd_order(A::SparseMatrixCSC) -> Vector{Int32}
+    _amd_column_order(A::SparseMatrixCSC) -> Vector{Int32}
 
 The fill-reducing AMD order of the pattern of `A + A'`: the order that KLU uses with BTF off.
 """
-function amd_order(A::SparseMatrixCSC)
+function _amd_column_order(A::SparseMatrixCSC)
     n = size(A, 1)
     n == size(A, 2) || throw(DimensionMismatch("matrix must be square; got $(size(A))"))
     n32 = _int32_or_error(n, "n")
@@ -119,34 +119,32 @@ function amd_order(A::SparseMatrixCSC)
     status = GC.@preserve ap ai order _amd_order(
         n32, pointer(ap), pointer(ai), pointer(order))
     status in (AMD_OK, AMD_OK_BUT_JUMBLED) ||
-        error("amd_order failed with status $status.")
+        error("AMD failed with status $status.")
     return order .+ Int32(1)
 end
 
 """
-    build_lean_plan(A::SparseMatrixCSC{Float64}) -> LeanLUPlan
-    build_lean_plan(A::SparseMatrixCSC{Float64}, order::AbstractVector{<:Integer}) -> LeanLUPlan
+    _build_lean_plan(A::SparseMatrixCSC{Float64}, last_columns = Int[]) -> LeanLUPlan
 
 Factor `A` once with KLU (BTF off, partial pivoting that prefers the diagonal), freeze the
-resulting pivot order and L/U pattern, and free the KLU handles. Errors if KLU fails, the
-factorization is not a single block, or the reference pivots of `A` are zero or
-non-finite.
+resulting pivot order and L/U pattern, and free the KLU handles. Throws
+`SingularException` if `A` is singular.
 
-Column `order[k]` of `A` is eliminated at step `k`. The default is [`amd_order`](@ref). The
-order decides the fill, and the columns that form pairs. A column whose diagonal is zero for some
-values must come after the columns that fill its diagonal. The row of such a column must be zero
-off its diagonal in `A`. If not, KLU can use the row as the pivot of another column, and the plan
-then rejects other values.
+The columns in `last_columns` are eliminated last, in that order. The others come first, in
+the order of [`_amd_column_order`](@ref). The order decides the fill, and the columns that form
+pairs. A column whose diagonal is zero for some values must come after the columns that
+fill its diagonal. The row of such a column must be zero off its diagonal in `A`. If not,
+KLU can use the row as the pivot of another column, and the plan then rejects other values.
 """
-build_lean_plan(A::SparseMatrixCSC{Float64, <:Integer}) = build_lean_plan(A, amd_order(A))
-
-function build_lean_plan(
-    A::SparseMatrixCSC{Float64, <:Integer}, order::AbstractVector{<:Integer},
+function _build_lean_plan(
+    A::SparseMatrixCSC{Float64, <:Integer},
+    last_columns::AbstractVector{<:Integer} = Int[],
 )
     n = size(A, 1)
     n == size(A, 2) || throw(DimensionMismatch("matrix must be square; got $(size(A))"))
-    length(order) == n && isperm(order) ||
-        throw(ArgumentError("order must be a permutation of 1:$n."))
+    is_last = _check_last_columns(n, last_columns)
+    order = filter!(c -> !is_last[c], _amd_column_order(A))
+    append!(order, last_columns)
     n32 = _int32_or_error(n, "n")
     _int32_or_error(SparseArrays.nnz(A), "nnz(A)")
     a_colptr = Vector{Int32}(getcolptr(A))
@@ -247,7 +245,7 @@ function _lean_plan_from_factors(
     )
     draft = make_plan(0.0)
     rcond0 = lean_refactor!(LeanLUValues(draft), draft, ax)
-    iszero(rcond0) && error("lean LU: zero or non-finite pivot in the build matrix.")
+    iszero(rcond0) && throw(LinearAlgebra.SingularException(0))
     return make_plan(rcond0)
 end
 
@@ -637,6 +635,110 @@ function lean_solve!(b::AbstractVector{Float64}, plan::LeanLUPlan, vals::LeanLUV
     return b
 end
 
+"""
+    lean_tsolve!(b, plan::LeanLUPlan, vals::LeanLUValues) -> b
+
+Solve `Aᵀ x = b` in place with the factors of the last accepted `lean_refactor!`: first
+with `Uᵀ`, then with `Lᵀ`. Allocation-free.
+"""
+function lean_tsolve!(b::AbstractVector{Float64}, plan::LeanLUPlan, vals::LeanLUValues)
+    n = Int(plan.n)
+    length(b) == n || throw(DimensionMismatch("length(b) = $(length(b)), n = $n"))
+    _check_values(vals, plan)
+    y = vals.y
+    p = plan.p
+    q = plan.q
+    @inbounds for k in 1:n
+        y[k] = b[q[k]]
+    end
+    _lean_forward_transposed!(y, plan, vals.u, vals.d)
+    _lean_backward_transposed!(y, plan, vals.l)
+    @inbounds for k in 1:n
+        b[p[k]] = y[k]
+    end
+    return b
+end
+
+function _lean_forward_transposed!(
+    y::Vector{Float64}, plan::LeanLUPlan, u::Vector{Float64}, d::Vector{Float64},
+)
+    kind = plan.ukind
+    ptr = plan.uptr
+    vp = plan.uvp
+    row = plan.urow
+    n = Int(plan.n)
+    k = 1
+    @inbounds while k <= n
+        rows = Int(ptr[k]):(Int(ptr[k + 1]) - 1)
+        v = Int(vp[k])
+        if kind[k] == 0x01
+            uk = u[v]
+            v += 1
+            s0 = 0.0
+            s1 = 0.0
+            for t in rows
+                z = y[row[t]]
+                s1 = muladd(u[v], z, s1)
+                s0 = muladd(u[v + 1], z, s0)
+                v += 2
+            end
+            y0 = (y[k] - s0) / d[k]
+            y[k] = y0
+            y[k + 1] = (y[k + 1] - muladd(uk, y0, s1)) / d[k + 1]
+            k += 2
+        else
+            s = 0.0
+            for t in rows
+                s = muladd(u[v], y[row[t]], s)
+                v += 1
+            end
+            y[k] = (y[k] - s) / d[k]
+            k += 1
+        end
+    end
+    return
+end
+
+function _lean_backward_transposed!(
+    y::Vector{Float64}, plan::LeanLUPlan, l::Vector{Float64},
+)
+    kind = plan.lkind
+    ptr = plan.lptr
+    vp = plan.lvp
+    row = plan.lrow
+    k = Int(plan.n)
+    @inbounds while k >= 1
+        if kind[k] == 0x02
+            j = k - 1
+            v = Int(vp[j])
+            lk = l[v]
+            v += 1
+            s0 = 0.0
+            s1 = 0.0
+            for t in Int(ptr[j]):(Int(ptr[k]) - 1)
+                w = y[row[t]]
+                s0 = muladd(l[v], w, s0)
+                s1 = muladd(l[v + 1], w, s1)
+                v += 2
+            end
+            y1 = y[k] - s1
+            y[k] = y1
+            y[j] -= muladd(lk, y1, s0)
+            k -= 2
+        else
+            v = Int(vp[k])
+            s = 0.0
+            for t in Int(ptr[k]):(Int(ptr[k + 1]) - 1)
+                s = muladd(l[v], y[row[t]], s)
+                v += 1
+            end
+            y[k] -= s
+            k -= 1
+        end
+    end
+    return
+end
+
 function _lean_forward!(y::Vector{Float64}, plan::LeanLUPlan, l::Vector{Float64})
     kind = plan.lkind
     ptr = plan.lptr
@@ -706,6 +808,6 @@ end
     return
 end
 
-# Placeholders for caches without a lean plan; never written (has_lean_plan is false).
+# Placeholders for caches without a static order; never written.
 const _NO_LEAN_PLAN = LeanLUPlan()
 const _NO_LEAN_VALUES = LeanLUValues(_NO_LEAN_PLAN)

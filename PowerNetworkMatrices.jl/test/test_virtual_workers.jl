@@ -46,13 +46,13 @@ end
     @test_throws ErrorException VirtualPTDF(vptdf, other)
 end
 
-@testset "worker_core on Apple Accelerate shares the parent's lock and factorization" begin
+@testset "worker_core on Apple Accelerate owns its factorization" begin
     if PNM._has_apple_accelerate_backend()
         sys = _workers_sys14()
         vptdf = VirtualPTDF(sys; linear_solver = "AppleAccelerate")
         w = PNM.worker_core(vptdf)
-        @test w.solver_lock === PNM.get_core(vptdf).solver_lock
-        @test w.K === PNM.get_core(vptdf).K
+        @test w.solver_lock !== PNM.get_core(vptdf).solver_lock
+        @test w.K !== PNM.get_core(vptdf).K
         vptdf_w = VirtualPTDF(vptdf, w)
         for arc in PNM.get_arc_axis(vptdf)
             @test vptdf_w[arc, :] ≈ vptdf[arc, :] atol = 1e-10
@@ -212,10 +212,7 @@ end
     twin = PSY.Line(;
         input_basis = u"CU",
         name = "Line1_twin",
-        available = true,
-        
-        
-        arc = PSY.get_arc(line1),
+        available = true, arc = PSY.get_arc(line1),
         r = 0.031,
         x = 0.173,
         b = (from = 0.0, to = 0.0),

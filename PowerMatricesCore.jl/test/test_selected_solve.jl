@@ -217,7 +217,7 @@ end
     Ai = SparseArrays.SparseMatrixCSC{Float64, Ti}(fx.A)
     Bi = SparseArrays.SparseMatrixCSC{Float64, Ti}(fx.B)
     c = PMC.KLUWrapper.KLULinSolveCache(Ai; btf = false)
-    PMC.KLUWrapper.full_factor!(c, Ai)
+    fresh_factor!(c, Ai)
     ex = PMC.KLUWrapper.LUFactorExtractor{Ti}()
     f = PMC.KLUWrapper.extract_lu_factors!(ex, c)
     s = PMC.KLUWrapper.SelectedRowsSolve(f, fx.rows)
@@ -227,7 +227,7 @@ end
     A2 = copy(Ai)
     SparseArrays.nonzeros(A2) .*=
         1 .+ 1e-3 .* randn(Random.MersenneTwister(8), SparseArrays.nnz(A2))
-    @test PMC.KLUWrapper.checked_refactor!(c, A2)
+    @test PMC.factor!(c, A2) == PMC.Pivoting.REUSED
     @test PMC.KLUWrapper.extract_lu_factors!(ex, c) === f
     PMC.KLUWrapper.selected_tsolve!(X, s, Bi, ws)
     @test _matches_dense_reference(X, A2, Bi, fx.rows)
@@ -236,12 +236,12 @@ end
     A3 = _ss_full_sparse_3x3([1e-12 2 1; 8 1 1; 1 1 4], Ti)
     B3 = SparseArrays.sparse(Ti[1, 3], Ti[1, 2], [2.0, -3.0], 3, 2)
     c3 = PMC.KLUWrapper.KLULinSolveCache(A1; btf = false)
-    PMC.KLUWrapper.full_factor!(c3, A1)
+    fresh_factor!(c3, A1)
     ex3 = PMC.KLUWrapper.LUFactorExtractor{Ti}()
     f1 = PMC.KLUWrapper.extract_lu_factors!(ex3, c3)
     s1 = PMC.KLUWrapper.SelectedRowsSolve(f1, [1, 3])
     ws1 = PMC.KLUWrapper.SelectedRowsWorkspace(s1)
-    @test !PMC.KLUWrapper.checked_refactor!(c3, A3)
+    @test PMC.factor!(c3, A3) == PMC.Pivoting.REPLACED
     f3 = PMC.KLUWrapper.extract_lu_factors!(ex3, c3)
     @test f3 !== f1
     @test_throws "replaced s.f" PMC.KLUWrapper.selected_tsolve!(

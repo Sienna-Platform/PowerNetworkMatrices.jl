@@ -68,16 +68,20 @@ function _is_zero_impedance_arc(
 )
     # Transformer-bearing arcs are excluded from zero-impedance bus merging.
     _is_transformer(parallel_br) && return false
-    return any(
-        _is_zero_impedance_branch(
-            br,
-            susceptance_threshold,
-            min_x_eps,
-            resistance_tolerance,
-        )
-        for br in parallel_br
-    )
+    return _has_zero_impedance_member(
+        parallel_br, susceptance_threshold, min_x_eps, resistance_tolerance)
 end
+
+# Also true for a zero-impedance jumper beside a transformer, which keeps the arc.
+_has_zero_impedance_member(br::PSY.ACTransmission, args::Vararg{Float64, 3}) =
+    _is_zero_impedance_arc(br, args...)
+_has_zero_impedance_member(bp::AbstractBranchesParallel, args::Vararg{Float64, 3}) =
+    any(br -> _is_zero_impedance_arc(br, args...), bp)
+
+# For an arc with a zero-impedance member only.
+_mixes_impedances(::PSY.ACTransmission, ::Vararg{Float64, 3}) = false
+_mixes_impedances(bp::AbstractBranchesParallel, args::Vararg{Float64, 3}) =
+    any(br -> !_is_zero_impedance_arc(br, args...), bp)
 
 # The power flow types a merged bus from its survivor alone, so a merge keeps the end
 # that controls the most: REF over PV over PQ.
@@ -189,7 +193,8 @@ function get_reduction(
     return _zero_impedance_merges(get_network_reduction_data(ybus), sys, reduction)
 end
 
-# Reads no Ybus values, so assembly can call it before stamping.
+# Reads no Ybus values, so assembly can call it before stamping. It does not write `nrd`: the
+# result holds each arc with a zero-impedance branch that it does not merge.
 function _zero_impedance_merges(
     nrd::NetworkReductionData,
     sys::PSY.System,
@@ -211,14 +216,22 @@ function _zero_impedance_merges(
     # so a branch's merge eligibility is judged against the admittance it contributed.
     min_x_eps = get_minimum_retained_impedance(reduction)
     resistance_tolerance = get_resistance_tolerance(reduction)
+    mixed_groups = 0
     # ZIBR is the first reduction applied, so only the direct and parallel branch maps
     # are populated; series/3W arcs do not exist yet (3W arcs are transformers anyway).
     # Iterating the maps gives the merge granularity directly (one entry per arc) and
     # lets us examine each branch, matching PSS(e), instead of the summed Ybus entry.
     for branch_map in (get_direct_branch_map(nrd), get_parallel_branch_map(nrd))
         for (arc_key, br) in branch_map
-            _is_zero_impedance_arc(
+            _has_zero_impedance_member(
                 br, susceptance_threshold, min_x_eps, resistance_tolerance) || continue
+            mixed_groups += _mixes_impedances(
+                br, susceptance_threshold, min_x_eps, resistance_tolerance)
+            # A zero-impedance jumper beside a transformer keeps the arc.
+            if _is_transformer(br)
+                push!(nr.retained_zero_impedance_arcs, arc_key)
+                continue
+            end
             from_no = get(nr.reverse_bus_search_map, arc_key[1], arc_key[1])
             to_no = get(nr.reverse_bus_search_map, arc_key[2], arc_key[2])
             from_irred = from_no ∈ exempt
@@ -236,6 +249,7 @@ function _zero_impedance_merges(
                     closed_switches,
                     min_x_eps,
                 )
+                push!(nr.retained_zero_impedance_arcs, arc_key)
                 continue
             elseif _joins_hvdc_terminals(nr, hvdc_terminals, from_no, to_no)
                 throw(
@@ -260,7 +274,17 @@ function _zero_impedance_merges(
         end
     end
     nr.merged_bus_pairs = copy(nr.reverse_bus_search_map)
+    iszero(mixed_groups) ||
+        @warn "$mixed_groups group(s) of parallel branches mix zero-impedance and finite-impedance branches. The zero-impedance branch shorts its group."
     return nr
+end
+
+# Moves the retained arcs of `nr_new` to `nr`. A reduction that merges nothing is then empty,
+# and is not applied.
+function _take_retained_arcs!(nr::NetworkReductionData, nr_new::NetworkReductionData)
+    union!(nr.retained_zero_impedance_arcs, nr_new.retained_zero_impedance_arcs)
+    empty!(nr_new.retained_zero_impedance_arcs)
+    return
 end
 
 # A zero-impedance path between both terminals of a two-terminal HVDC line is invalid

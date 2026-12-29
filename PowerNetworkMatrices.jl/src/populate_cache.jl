@@ -8,27 +8,11 @@
 #
 # `populate_cache` amortizes that cost: it gathers the requested rows, builds a
 # single sparse RHS matrix of the corresponding `BA` columns, and solves them
-# all in one batched call via the backend's `solve_sparse!` (KLU or Apple
-# Accelerate). A batched solve reuses the factorization's working set across
-# columns and issues one libklu/libSparse call per block of 64 instead of one
-# per row, which is markedly faster on large systems. The resulting rows are
+# all in one batched call to `solve_sparse!`. A batched solve reuses the
+# factorization's working set across columns and, on KLU and Apple Accelerate,
+# issues one library call per block of 64 instead of one per row, which is
+# markedly faster on large systems. The resulting rows are
 # pinned in the row cache so later `getindex` calls are pure cache hits.
-
-# --- Backend dispatch: batched (multi-RHS) sparse solve --------------------
-
-# KLU's `solve_sparse!` is imported unqualified into PNM; Apple Accelerate's is
-# reached through the `AccelerateWrapper` module (mirrors `ptdf_calculations.jl`).
-_solve_multi_rhs!(
-    K::KLULinSolveCache{Float64},
-    B::SparseArrays.SparseMatrixCSC{Float64, Int},
-    out::Matrix{Float64},
-) = solve_sparse!(K, B, out)
-
-_solve_multi_rhs!(
-    K::AAFactorCache,
-    B::SparseArrays.SparseMatrixCSC{Float64, Int},
-    out::Matrix{Float64},
-) = AccelerateWrapper.solve_sparse!(K, B, out)
 
 """
     _solve_arc_columns(core, arc_rows) -> Matrix{Float64}
@@ -41,7 +25,7 @@ function _solve_arc_columns(core::VirtualFactorCore, arc_rows::Vector{Int})
     valid_ix = core.valid_ix
     B = core.BA[valid_ix, arc_rows]
     out = Matrix{Float64}(undef, length(valid_ix), length(arc_rows))
-    _solve_multi_rhs!(core.K, B, out)
+    solve_sparse!(core.K, B, out)
     return out
 end
 

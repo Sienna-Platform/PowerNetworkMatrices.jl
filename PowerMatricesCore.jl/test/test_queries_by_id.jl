@@ -537,6 +537,8 @@ end
             merged_from = [99],
             merged_to = [98],
             irreducible_buses = Int[],
+            retained_from = Int[],
+            retained_to = Int[],
         )
         arc_ax = [(1, 2), (1, 3), (2, 3), (2, 4), (3, 5), (4, 5)]
         HDF5.h5open(path, "r+") do f

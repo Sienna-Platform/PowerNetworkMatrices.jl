@@ -444,10 +444,7 @@ end
             sys,
             Line(; input_basis = u"CU",
                 name = name,
-                available = true,
-                
-                
-                arc = arc,
+                available = true, arc = arc,
                 r = 0.0,
                 x = x,
                 b = (from = 0.0, to = 0.0),
@@ -512,10 +509,7 @@ end
     PSY.add_component!(sys, zi_arc)
     zi_line = PSY.Line(; input_basis = u"CU",
         name = "zi_line",
-        available = true,
-        
-        
-        arc = zi_arc,
+        available = true, arc = zi_arc,
         r = 0.0,
         x = 1.0e-5,
         b = (from = 0.0, to = 0.0),
@@ -670,10 +664,7 @@ end
         sys,
         Line(;
             name = "tie",
-            available = true,
-            
-            
-            arc = tie_arc,
+            available = true, arc = tie_arc,
             r = 0.0,
             x = 0.0,
             b = (from = 0.0, to = 0.0),
@@ -927,10 +918,7 @@ end
             sys,
             Line(; input_basis = u"CU",
                 name = name,
-                available = true,
-                
-                
-                arc = arc,
+                available = true, arc = arc,
                 r = 0.0,
                 x = x,
                 b = (from = 0.0, to = 0.0),
@@ -986,10 +974,7 @@ end
             sys,
             Line(; input_basis = u"CU",
                 name = name,
-                available = true,
-                
-                
-                arc = arc,
+                available = true, arc = arc,
                 r = 0.0,
                 x = x,
                 b = (from = b_from, to = 0.0),
@@ -1056,10 +1041,7 @@ end
             sys,
             Line(; input_basis = u"CU",
                 name = name,
-                available = true,
-                
-                
-                arc = arc,
+                available = true, arc = arc,
                 r = 0.0,
                 x = x,
                 b = (from = 0.0, to = 0.0),
@@ -1082,10 +1064,7 @@ end
                 arc = arc,
                 tap = 1.05,
                 alpha = 0.15,
-                available = true,
-                
-                
-                rating = 1.0,
+                available = true, rating = 1.0,
                 base_power = 100.0,
                 base_voltage_primary = 230.0,
                 r = 0.0,
@@ -1438,7 +1417,7 @@ end
     arc = Arc(; from = buses[1], to = buses[2])
     add_component!(sys, arc)
     line = Line(; input_basis = u"CU",
-        name = "L1", available = true, 
+        name = "L1", available = true,
         arc = arc, r = 0.0, x = 0.1,
         b = (from = 0.0, to = 0.0), rating = 1.0,
         angle_limits = (min = -1.5, max = 1.5),
@@ -1448,7 +1427,7 @@ end
         name = "PST1",
         circuit = PSY.TransformerCircuit(; input_basis = u"CU",
             arc = arc, tap = 1.0, alpha = 0.0,
-            available = true, 
+            available = true,
             rating = 1.0, base_power = 100.0, base_voltage_primary = 230.0,
             r = 0.0, x = 0.2,
         ),
@@ -1466,7 +1445,7 @@ end
         name = PSY.get_name(line),
         circuit = PSY.TransformerCircuit(; input_basis = u"CU",
             arc = arc, tap = 1.0, alpha = 0.0,
-            available = true, 
+            available = true,
             rating = 1.0, base_power = 100.0, base_voltage_primary = 230.0,
             r = 0.0, x = 0.2,
         ),
@@ -1740,8 +1719,6 @@ end
         PSY.GenericArcImpedance(; input_basis = u"CU",
             name = "GAI_junction_to_stub",
             available = true,
-            
-            
             operational_flow_limit = (
                 from_to = (min = -100.0, max = 100.0),
                 to_from = (min = -100.0, max = 100.0),
@@ -1936,4 +1913,93 @@ end
     @test_throws r"not on the reduced arc axis or has an endpoint outside" PNM._validate_arc_subnetwork_axis(
         axes2, moved, arc_ax2,
     )
+end
+
+_retained_arcs(mat) = PNM.get_retained_zero_impedance_arcs(get_network_reduction_data(mat))
+
+# c_sys14 with the chain of jumpers 2 - 3 - 4 (Line3, Line6). Line4 also joins 2 and 4.
+function _c_sys14_with_jumper_chain()
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    for name in ("Line3", "Line6")
+        line = get_component(Line, sys, name)
+        set_r!(line, 0.0u"SU")
+        set_x!(line, 0.0u"SU")
+    end
+    return sys
+end
+
+@testset "Retained zero-impedance arcs" begin
+    sys = _c_sys14_with_jumper_chain()
+    @test isempty(_retained_arcs(Ybus(sys)))
+
+    # Only the ends of the chain are protected: bus 3 merges and one arc stays. That arc
+    # also carries the finite Line4, so it is a mixed parallel group.
+    selector = bus_number_selector(Set([2, 4]))
+    ybus = Ybus(sys; irreducible_components = selector)
+    @test 3 ∉ PNM.get_bus_axis(ybus)
+    @test _retained_arcs(ybus) == Set([(2, 4)])
+    @test _retained_arcs(ybus) ⊆ PNM.get_arc_axis(get_network_reduction_data(ybus))
+    for mat in (
+        IncidenceMatrix(ybus),
+        BA_Matrix(ybus),
+        PTDF(sys;
+            irreducible_components = selector),
+    )
+        @test _retained_arcs(mat) == Set([(2, 4)])
+    end
+    reduced = Ybus(
+        sys;
+        irreducible_components = selector,
+        network_reductions = NetworkReduction[RadialReduction()],
+    )
+    @test _retained_arcs(reduced) == Set([(2, 4)])
+
+    # The other sources of protected buses: an AC branch, and static injectors.
+    ybus_branch = Ybus(sys; irreducible_components = make_selector(Line, "Line3"))
+    @test _retained_arcs(ybus_branch) == Set([(2, 3)])
+    ybus_injector = Ybus(
+        sys;
+        irreducible_components = make_selector(
+            make_selector(PowerLoad, "Bus3"),
+            make_selector(PowerLoad, "Bus4"),
+        ),
+    )
+    @test _retained_arcs(ybus_injector) == Set([(3, 4)])
+
+    vptdf = VirtualPTDF(sys; irreducible_components = selector)
+    path = joinpath(mktempdir(), "ptdf.h5")
+    to_hdf5(vptdf, path, sys; outages = false)
+    @test _retained_arcs(from_hdf5(VirtualPTDF, path)) == Set([(2, 4)])
+
+    add_supplemental_attribute!(
+        sys,
+        get_component(Line, sys, "Line3"),
+        FixedForcedOutage(; outage_status = 1.0),
+    )
+    @test _retained_arcs(VirtualMODF(sys)) == Set([(2, 3)])
+end
+
+@testset "Retained zero-impedance arcs: get_reduction does not write its input" begin
+    sys = _c_sys14_with_jumper_chain()
+    ybus = Ybus(sys; irreducible_components = bus_number_selector(Set([2, 4])))
+    empty!(_retained_arcs(ybus))
+    reduction = ZeroImpedanceBranchReduction()
+    query = PNM.get_reduction(ybus, sys, reduction)
+    @test isempty(_retained_arcs(ybus))
+    @test PNM.get_retained_zero_impedance_arcs(query) == Set([(2, 4)])
+    @test _retained_arcs(PNM.build_reduced_ybus(ybus, sys, reduction)) == Set([(2, 4)])
+end
+
+@testset "Retained zero-impedance arcs: mixed parallel groups" begin
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    line = get_component(Line, sys, "Line1")  # 1 - 2
+    _add_test_line!(sys, "jumper", get_arc(line), 0.0, 0.0)
+    @test_logs (:warn, r"^1 group\(s\) of parallel branches") match_mode = :any Ybus(sys)
+    @test isempty(_retained_arcs(Ybus(sys)))
+
+    # A jumper beside a transformer is never merged.
+    arc = get_arc(line)
+    _add_shifter!(sys, arc, 0.1; alpha = 0.0)
+    @test _retained_arcs(Ybus(sys)) ==
+          Set([(get_number(get_from(arc)), get_number(get_to(arc)))])
 end

@@ -113,14 +113,14 @@ end
 @testset "virtual AutoTolerance: bus-count gate" begin
     # Below the gate -> no-op (exact rows), so small systems are never sparsified.
     small = _synthetic_aba(64)
-    cache_s = PMC.klu_factorize(small)
+    cache_s = klu_factored(small)
     cut_s = PMC._resolve_virtual_cutoff(PMC.AutoTolerance(), cache_s, small, [1.0])
     @test cut_s isa PMC.AbsoluteCutoff
     @test PMC.cutoff_value(cut_s) == eps()
 
     # At/above the gate -> relative cutoff driven by data precision.
     big = _synthetic_aba(PMC.AUTO_TOLERANCE_BUS_LIMIT)
-    cache_b = PMC.klu_factorize(big)
+    cache_b = klu_factored(big)
     cut_b = PMC._resolve_virtual_cutoff(
         PMC.AutoTolerance(; data_precision = 1e-3),
         cache_b,

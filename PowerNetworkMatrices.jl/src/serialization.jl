@@ -135,6 +135,7 @@ function _reduction_records(nr::NetworkReductionData)::_ReductionRecords
         (bus, arc) for (bus, arcs) in nr.boundary_bus_to_removed_arcs for arc in arcs
     ])
     merged = sort!(collect(nr.merged_bus_pairs))
+    retained = sort!(collect(nr.retained_zero_impedance_arcs))
     return (
         applied = copy(nr.reduction_codes),
         removed_arc_from = first.(removed),
@@ -152,6 +153,8 @@ function _reduction_records(nr::NetworkReductionData)::_ReductionRecords
         merged_from = first.(merged),
         merged_to = last.(merged),
         irreducible_buses = sort!(collect(nr.irreducible_buses)),
+        retained_from = first.(retained),
+        retained_to = last.(retained),
     )
 end
 

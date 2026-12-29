@@ -6,8 +6,8 @@ const SPARSE_RHS_DEFAULT_BLOCK = 64
 Solve `A · X = B` for a `SparseMatrixCSC` right-hand side, writing the result
 into `out`. Empty columns of `B` are not solved — `out`'s corresponding
 columns are filled with zeros. Non-empty columns within each chunk of `block`
-consecutive RHS columns are packed into a dense scratch and solved in a
-single libklu call. `out` may be any `AbstractMatrix{Tv}` with shape
+consecutive RHS columns are packed into a dense scratch and solved
+together. `out` may be any `AbstractMatrix{Tv}` with shape
 `(cache.n, size(B,2))`, including a view into a larger matrix. For an
 allocating variant, see `solve_sparse`.
 
@@ -27,7 +27,6 @@ function solve_sparse!(
 ) where {Tv, Ti, Tb <: Number}
     return _with_owner(cache) do
         is_factored(cache) || error("KLULinSolveCache: not factored yet.")
-        _require_klu_numeric(cache, "solve_sparse!")
         block >= 1 || throw(ArgumentError("block must be >= 1; got $(block)"))
         n = _dim(cache)
         size(B, 1) == Int(n) || throw(DimensionMismatch(
@@ -72,23 +71,7 @@ function solve_sparse!(
             end
 
             if npack > 0
-                # Retry-on-KLU_INVALID is inlined here (rather than factored into a
-                # helper) to keep the inner-loop closure from capturing the per-chunk
-                # `npack`, which would force Julia to box it.
-                ok = _solve_call(
-                    Tv, Ti, cache.symbolic, cache.numeric, n, npack,
-                    pointer(scratch), cache.common,
-                )
-                if ok == 0 && cache.common[].status == KLU_INVALID
-                    @warn "klu_solve (sparse RHS) returned KLU_INVALID; freeing numeric handle and re-factoring" cache_id =
-                        objectid(cache)
-                    _recover_factorization!(cache)
-                    ok = _solve_call(
-                        Tv, Ti, cache.symbolic, cache.numeric, n, npack,
-                        pointer(scratch), cache.common,
-                    )
-                end
-                ok == 0 && klu_throw(cache.common[], "klu_solve (sparse RHS)")
+                _dense_solve!(cache, view(scratch, :, 1:npack))
 
                 for k in 1:npack
                     copyto!(view(out, :, col_map[k]), view(scratch, :, k))

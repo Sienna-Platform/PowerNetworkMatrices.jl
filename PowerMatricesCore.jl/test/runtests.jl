@@ -1,3 +1,10 @@
+# MKL Pardiso runs on x86_64 Linux and Windows. Its contract tests need the package.
+@static if (Sys.ARCH === :x86_64 || Sys.ARCH === :i686) && !Sys.isapple()
+    import Pkg
+    Pkg.add("Pardiso")
+    using Pardiso
+end
+
 using Test
 using PowerMatricesCore
 import PowerMatricesCore as PMC

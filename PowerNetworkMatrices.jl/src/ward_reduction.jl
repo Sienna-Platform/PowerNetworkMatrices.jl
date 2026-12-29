@@ -79,7 +79,8 @@ function get_ward_reduction(
         @error "no boundary buses found; cannot make bus_reduction_map based on impedance based criteria. mapping all external buses to the first reference bus ($first_ref_study_bus)"
         bus_reduction_map_index[first_ref_study_bus] = Set(external_buses)
     else
-        K = klu_factorize(subnetwork_data)
+        K = LinearSolverCache(KLUSolver(), subnetwork_data)
+        factor!(K, subnetwork_data)
         n_boundary = length(boundary_buses)
         E = SparseArrays.sparse(
             boundary_bus_indices,
@@ -117,7 +118,8 @@ function get_ward_reduction(
     ]
 
     # Eq. (2.16) from https://core.ac.uk/download/pdf/79564835.pdf.
-    y_ee_cache = klu_factorize(y_ee)
+    y_ee_cache = LinearSolverCache(KLUSolver(), y_ee)
+    factor!(y_ee_cache, y_ee)
     y_eq = y_be * solve_sparse(y_ee_cache, y_eb)
     _check_ward_equivalent_symmetry(y_eq, boundary_buses)
     #Loop upper diagonal of Yeq

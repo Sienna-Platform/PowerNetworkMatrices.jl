@@ -134,7 +134,7 @@ No dependency on the system data after construction.
 - `is_islanding::Bool`: Whether a fully outaged three-winding transformer isolates a real
   terminal bus. It is `false` for every other modification, including one that opens arcs and
   cuts buses off the network. To test whether an outage splits the network, use
-  [`is_islanding`](@ref) on its contingency, which reads the Woodbury factors.
+  `PowerMatricesCore.is_islanding` on its contingency, which reads the Woodbury factors.
 
 Modification vectors are converted to tuples at construction time to guarantee
 immutability. This is required because `NetworkModification` is used as a `Dict`

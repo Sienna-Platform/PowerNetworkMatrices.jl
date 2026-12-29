@@ -28,7 +28,10 @@
                 # The full PTDF matrix solves every column at once.
                 out = zeros(length(bus_ax), length(arc_ax))
                 AccelerateWrapper.solve_sparse!(
-                    aa_factorize(calculate_ABA_matrix(core.A, core.BA, Set([1]))),
+                    _create_factorization(
+                        AppleAccelerateLUSolver(),
+                        calculate_ABA_matrix(core.A, core.BA, Set([1])),
+                    ),
                     core.BA[core.valid_ix, :],
                     view(out, core.valid_ix, :),
                 )

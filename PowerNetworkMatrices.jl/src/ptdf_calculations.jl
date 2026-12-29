@@ -66,7 +66,7 @@ function _buildptdf_from_matrices(
     ref_bus_positions::Set{Int},
     dist_slack::Vector{Float64},
     ::MKLPardisoSolver)
-    _has_mkl_pardiso_ext() || error(_mkl_pardiso_install_error())
+    linear_solver_backend(MKLPardisoSolver())
     return _calculate_PTDF_matrix_MKLPardiso(A, BA, ref_bus_positions, dist_slack)
 end
 
@@ -76,14 +76,14 @@ function _buildptdf_from_matrices(
     ref_bus_positions::Set{Int},
     dist_slack::Vector{Float64},
     ::AppleAccelerateLUSolver)
-    _has_apple_accelerate_backend() || error(_apple_accelerate_unavailable_error())
+    linear_solver_backend(AppleAccelerateLUSolver())
     return _calculate_PTDF_matrix_AppleAccelerate(A, BA, ref_bus_positions, dist_slack)
 end
 
 """
 Function for internal use only.
 
-Computes the PTDF matrix by factorizing ABA with `factorize` and solving for the BA columns
+Computes the PTDF matrix by factorizing ABA on `backend` and solving for the BA columns
 with `solve_columns!` (KLU or AppleAccelerate).
 
 # Arguments
@@ -95,14 +95,14 @@ with `solve_columns!` (KLU or AppleAccelerate).
         vector containing the indexes of the reference slack buses.
 - `dist_slack::Vector{Float64}`:
         vector containing the weights for the distributed slacks.
-- `factorize`, `solve_columns!`: sparse factorization and in-place solve of the chosen backend.
+- `backend`, `solve_columns!`: linear solver backend and its solve for a sparse right side.
 """
 function _calculate_PTDF_matrix_sparse(
     A::SparseArrays.SparseMatrixCSC{Int8, Int},
     BA::SparseArrays.SparseMatrixCSC{Float64, Int},
     ref_bus_positions::Set{Int},
     dist_slack::Vector{Float64},
-    factorize,
+    backend::LinearSolverType,
     solve_columns!)
     linecount = size(BA, 2)
     buscount = size(BA, 1)
@@ -119,7 +119,7 @@ function _calculate_PTDF_matrix_sparse(
     )
 
     ABA = calculate_ABA_matrix(A, BA, ref_bus_positions)
-    cache = factorize(ABA)
+    cache = _create_factorization(backend, ABA)
     valid_ix = setdiff(1:buscount, ref_bus_positions)
     PTDFm_t = zeros(buscount, linecount)
     solve_columns!(cache, BA[valid_ix, :], view(PTDFm_t, valid_ix, :))
@@ -137,7 +137,7 @@ function _calculate_PTDF_matrix_KLU(
     ref_bus_positions::Set{Int},
     dist_slack::Vector{Float64})
     return _calculate_PTDF_matrix_sparse(
-        A, BA, ref_bus_positions, dist_slack, klu_factorize, solve_sparse!)
+        A, BA, ref_bus_positions, dist_slack, KLUSolver(), solve_sparse!)
 end
 
 """
@@ -212,7 +212,7 @@ end
     )
         return _calculate_PTDF_matrix_sparse(
             A, BA, ref_bus_positions, dist_slack,
-            AccelerateWrapper.aa_factorize, AccelerateWrapper.solve_sparse!)
+            AppleAccelerateLUSolver(), AccelerateWrapper.solve_sparse!)
     end
 end
 

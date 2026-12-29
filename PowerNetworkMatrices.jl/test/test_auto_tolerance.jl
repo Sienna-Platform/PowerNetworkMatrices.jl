@@ -12,13 +12,13 @@ const NO_OP_BUILD_ATOL = 1e-10
     ref = Set(PNM.get_ref_bus_position(BA))
     ABA = PNM.calculate_ABA_matrix(A.data, BA.data, ref)
 
-    klu_cache = PNM.klu_factorize(ABA)
+    klu_cache = klu_factored(ABA)
     kappa_klu = PNM._condition_estimate(klu_cache, ABA)
     @test isfinite(kappa_klu) && kappa_klu > 1.0
     @test (@inferred PNM._condition_estimate(klu_cache, ABA)) isa Float64
 
     if PNM._has_apple_accelerate_backend()
-        aa_cache = PNM.AccelerateWrapper.aa_factorize(ABA)
+        aa_cache = aa_factored(ABA)
         kappa_aa = PNM._condition_estimate(aa_cache, ABA)
         @test 0.5 <= kappa_aa / kappa_klu <= 2.0
     end

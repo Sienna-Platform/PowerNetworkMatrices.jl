@@ -7,12 +7,12 @@ Public = true
 
 ## Names from PowerMatricesCore
 
-`PowerNetworkMatrices` re-exports these names from `PowerMatricesCore`.
+The linear solver names are in [Linear solvers](@ref linear_solver_api). `PowerNetworkMatrices`
+re-exports these other names:
 
 ```@autodocs
 Modules = [PowerMatricesCore]
 Filter = t -> t in (
-    PowerMatricesCore.LinearSolverCache,
     PowerMatricesCore.AutoTolerance,
     PowerMatricesCore.discover_data_precision,
     PowerMatricesCore.ArcModification,
@@ -48,6 +48,39 @@ Filter = t -> t in (
     PowerMatricesCore.BRANCH_REDUCTION_ZERO_IMPEDANCE,
     PowerMatricesCore.BRANCH_REDUCTION_WARD,
     PowerMatricesCore.BRANCH_REDUCTION_NOT_IN_NETWORK,
+)
+```
+
+## [Linear solvers](@id linear_solver_api)
+
+[Reuse a Sparse Factorization](@ref) gives the contract and examples. `PNM.solve!` and
+`PNM.is_factored` are public but not exported, because other packages export a `solve!`.
+
+```@autodocs
+Modules = [PowerMatricesCore, PowerMatricesCore.Pivoting]
+Filter = t -> t in (
+    PowerMatricesCore.LinearSolverCache,
+    PowerMatricesCore.LinearSolverType,
+    PowerMatricesCore.linear_solver_backend,
+    PowerMatricesCore.Pivoting,
+    PowerMatricesCore.Pivoting.Value,
+    PowerMatricesCore.factor!,
+    PowerMatricesCore.remember_order!,
+    PowerMatricesCore.start_sequence!,
+    PowerMatricesCore.worker_cache,
+    PowerMatricesCore.solve!,
+    PowerMatricesCore.is_factored,
+    PowerMatricesCore.tsolve!,
+    PowerMatricesCore.condest!,
+    PowerMatricesCore.solve_w_refinement,
+    PowerMatricesCore.HalfSolves,
+    PowerMatricesCore.HalfAccumulator,
+    PowerMatricesCore.supports_half_solves,
+    PowerMatricesCore.half_solve_blocks,
+    PowerMatricesCore.half_solve_order,
+    PowerMatricesCore.left_solve!,
+    PowerMatricesCore.right_solve!,
+    PowerMatricesCore.reload!,
 )
 ```
 

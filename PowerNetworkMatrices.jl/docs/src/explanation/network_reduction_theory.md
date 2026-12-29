@@ -190,6 +190,52 @@ The angle is a weighted average of its neighbors, so eliminating it and creating
   - Bus has significant shunt elements
   - Studying protection or relay settings
 
+## Zero-Impedance Branch Reduction
+
+`ZeroImpedanceBranchReduction` runs first in each `Ybus` build. It merges the two buses of a
+non-transformer branch that has `abs(r) <= resistance_tolerance` and
+`abs(y) >= susceptance_threshold`. A branch with `r == x == 0` takes the reactance
+`minimum_retained_impedance` (1e-6 pu by default).
+
+### Retained arcs
+
+The reduction does not merge two buses that a caller protects. The branch between them stays
+as an arc. [`get_retained_zero_impedance_arcs`](@ref) returns these arcs:
+
+```julia
+ybus = Ybus(sys; irreducible_components = selector)
+get_retained_zero_impedance_arcs(get_network_reduction_data(ybus))
+```
+
+### The reactance of a retained arc
+
+A retained arc adds the admittance `1/x` to the diagonal of its two buses. The `Ybus` stores
+`ComplexF32` values. A stored diagonal `Y` has an error of up to `eps(Float32(abs(Y)))/2`:
+
+| `x` (pu) | `1/x` (pu) | Error bound, one arc at a bus | Error bound, two arcs at a bus |
+| --------:| ----------:| -----------------------------:| ------------------------------:|
+| 1e-6     | 1e6        | 0.03125 pu                    | 0.0625 pu                      |
+| 1e-4     | 1e4        | 0.00049 pu                    | 0.00098 pu                     |
+
+An AC power flow sees this error as a false power injection at a voltage of 1 pu. At a system
+base of 100 MVA, 0.0625 pu is 6.25 MVA.
+
+A larger reactance has a cost. A retained arc with reactance `x`, in parallel with a path of
+reactance `xp`, carries the share `xp/(xp + x)` of their total flow. The ideal share is 1.
+For `xp = 1e-3`, the share is 0.999 with `x = 1e-6` and 0.909 with `x = 1e-4`. The DC
+matrices use `Float64`, so the smaller value costs them no accuracy. For this reason, the
+default is 1e-6.
+
+For an AC solution with retained arcs, set a larger value. It must not exceed
+`1/susceptance_threshold`, else a branch with `r == x == 0` does not merge:
+
+```julia
+reduction = ZeroImpedanceBranchReduction(; minimum_retained_impedance = 1e-4)
+ybus = Ybus(sys; network_reductions = NetworkReduction[reduction])
+```
+
+The value applies to each branch with `r == x == 0`, which includes transformers.
+
 ## Combining Reductions
 
 Multiple reductions can be applied sequentially. In these cases, the order of the reduction matters as after each reduction, new candidate buses may appear. In general, it is recommended that radial reduction is applied before degree two reduction as applying radial reduction first may expose new degree two buses.
