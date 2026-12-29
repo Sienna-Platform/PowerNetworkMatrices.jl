@@ -721,6 +721,32 @@ function klu_z_free_numeric!(
     )
 end
 
+function klu_z_rcond(
+    symbolic::SymbolicPtr32,
+    numeric::NumericPtr32,
+    common::Ref{KluCommon},
+)
+    return @klu_lock ccall(
+        (:klu_z_rcond, libklu),
+        Cint,
+        (SymbolicPtr32, NumericPtr32, Ptr{KluCommon}),
+        symbolic, numeric, common,
+    )
+end
+
+function klu_zl_rcond(
+    symbolic::SymbolicPtr,
+    numeric::NumericPtr,
+    common::Ref{KluLCommon},
+)
+    return @klu_lock ccall(
+        (:klu_zl_rcond, libklu),
+        Cint,
+        (SymbolicPtr, NumericPtr, Ptr{KluLCommon}),
+        symbolic, numeric, common,
+    )
+end
+
 # ---------------------------------------------------------------------------
 # Leading fields of `klu_symbolic` / `klu_numeric` (`klu_l_*` when Ti = Int64), read with
 # `unsafe_load`; the layout must match upstream `klu.h`.

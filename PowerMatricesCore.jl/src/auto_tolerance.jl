@@ -213,8 +213,8 @@ end
 # infer as Any.
 _condition_estimate(
     cache::KLULinSolveCache{Float64, Int},
-    ::SparseArrays.SparseMatrixCSC{Float64, Int},
-)::Float64 = condest!(cache)
+    aba::SparseArrays.SparseMatrixCSC{Float64, Int},
+)::Float64 = condest!(cache, aba)
 
 function _condition_estimate(
     cache::AAFactorCache,

@@ -227,7 +227,7 @@ end
     A2 = copy(Ai)
     SparseArrays.nonzeros(A2) .*=
         1 .+ 1e-3 .* randn(Random.MersenneTwister(8), SparseArrays.nnz(A2))
-    @test PMC.KLUWrapper.checked_refactor!(c, A2)
+    @test PMC.factor!(c, A2) == PMC.Pivoting.REUSED
     @test PMC.KLUWrapper.extract_lu_factors!(ex, c) === f
     PMC.KLUWrapper.selected_tsolve!(X, s, Bi, ws)
     @test _matches_dense_reference(X, A2, Bi, fx.rows)
@@ -241,7 +241,7 @@ end
     f1 = PMC.KLUWrapper.extract_lu_factors!(ex3, c3)
     s1 = PMC.KLUWrapper.SelectedRowsSolve(f1, [1, 3])
     ws1 = PMC.KLUWrapper.SelectedRowsWorkspace(s1)
-    @test !PMC.KLUWrapper.checked_refactor!(c3, A3)
+    @test PMC.factor!(c3, A3) == PMC.Pivoting.REPLACED
     f3 = PMC.KLUWrapper.extract_lu_factors!(ex3, c3)
     @test f3 !== f1
     @test_throws "replaced s.f" PMC.KLUWrapper.selected_tsolve!(

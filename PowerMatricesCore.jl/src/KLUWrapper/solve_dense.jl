@@ -25,7 +25,7 @@ function solve!(
         n = _check_solve_args(cache, B)
         nrhs = size(B, 2)
         nrhs == 0 && return B
-        cache.lean_active && return _lean_solve_columns!(cache, B)
+        cache.source == _STATIC_FACTOR && return _static_solve!(cache, B)
         ok = _solve_call(
             Tv, Ti, cache.symbolic, cache.numeric, n, nrhs, pointer(B), cache.common,
         )
@@ -34,12 +34,12 @@ function solve!(
     end
 end
 
-_lean_solve_columns!(cache::KLULinSolveCache, B::StridedVector) =
-    lean_solve!(B, cache.lean_plan, cache.lean_vals)
+_static_solve!(cache::KLULinSolveCache, B::StridedVector) =
+    lean_solve!(B, cache.active, cache.vals)
 
-function _lean_solve_columns!(cache::KLULinSolveCache, B::StridedMatrix)
+function _static_solve!(cache::KLULinSolveCache, B::StridedMatrix)
     for j in axes(B, 2)
-        lean_solve!(view(B, :, j), cache.lean_plan, cache.lean_vals)
+        lean_solve!(view(B, :, j), cache.active, cache.vals)
     end
     return B
 end

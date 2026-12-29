@@ -35,10 +35,8 @@ end
 
 function _hs_lean(A)
     c = PMC.make_linear_solver_cache(PMC.KLUSolver(), A; single_block = true)
-    PMC.symbolic_factor!(c, A)
-    PMC.KLUWrapper.set_lean_plan!(c, PMC.KLUWrapper.build_lean_plan(A))
-    PMC.numeric_refactor!(c, A)
-    @assert PMC.KLUWrapper.lean_active(c)
+    PMC.remember_order!(c, A)
+    @assert PMC.factor!(c, A) == PMC.Pivoting.REUSED
     return c
 end
 
@@ -156,7 +154,7 @@ end
     @test_throws ArgumentError dot(l, 3, s)
     @test dot(l, 3, r, 3) ≈ B[:, 3]' * (Matrix(A2) \ Vector(B[:, 3]))
 
-    PMC.KLUWrapper.drop_numeric!(c)
+    PMC.start_sequence!(c)
     @test_throws ArgumentError dot(l, 3, r, 3)
     @test_throws ArgumentError PMC.reload!(h)
     @test_throws ArgumentError PMC.HalfSolves(c)

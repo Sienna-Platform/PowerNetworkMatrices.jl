@@ -36,7 +36,7 @@ end
     A = SparseArrays.sparse([1, 2, 1, 2], [1, 1, 2, 2], [2.0, 1.0, 1.0, 2.0])
     cache = PNM.klu_factorize(A)
     A0 = copy(A)
-    A0.nzval[1] = 0.0
+    A0.nzval .= 1.0
     @test_throws PNM.LinearAlgebra.SingularException PNM.numeric_refactor!(cache, A0)
     @test iszero(cache.owner[])
 end

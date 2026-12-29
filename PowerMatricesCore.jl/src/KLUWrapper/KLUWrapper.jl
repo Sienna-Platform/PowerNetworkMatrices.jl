@@ -18,7 +18,8 @@ the package.
 module KLUWrapper
 
 import LinearAlgebra
-import ..LinearSolverCache, .._with_owner
+import ..LinearSolverCache, ..Pivoting, ..KLUSolver, .._with_owner
+import ..factor!, ..remember_order!, ..start_sequence!, ..worker_cache
 import ..solve!, ..tsolve!, ..condest!, ..is_factored
 import SparseArrays
 import SparseArrays: SparseMatrixCSC, getcolptr, rowvals, nonzeros, nzrange

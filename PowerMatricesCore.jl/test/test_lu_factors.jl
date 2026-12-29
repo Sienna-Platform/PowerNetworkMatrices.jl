@@ -58,9 +58,8 @@ function _lu_lean_cache(
     btf = false,
 ) where {Ti}
     c = PMC.KLUWrapper.KLULinSolveCache(A; btf = btf)
-    PMC.KLUWrapper.full_factor!(c, A)
-    PMC.KLUWrapper.set_lean_plan!(c, PMC.KLUWrapper.build_lean_plan(A))
-    PMC.KLUWrapper.numeric_refactor!(c, A)
+    PMC.remember_order!(c, A)
+    PMC.factor!(c, A)
     return c
 end
 
@@ -253,7 +252,7 @@ end
         A2 = copy(A)
         SparseArrays.nonzeros(A2) .*=
             1 .+ 1e-3 .* randn(Random.MersenneTwister(8), SparseArrays.nnz(A2))
-        @test PMC.KLUWrapper.checked_refactor!(c, A2)
+        @test PMC.factor!(c, A2) == PMC.Pivoting.REUSED
         f2 = Test.@inferred PMC.KLUWrapper.extract_lu_factors!(ex, c)
         @test f2 === f
         @test f2.p == p0
@@ -278,7 +277,7 @@ end
         ex = PMC.KLUWrapper.LUFactorExtractor{Ti}()
         f = PMC.KLUWrapper.extract_lu_factors!(ex, c)
         @test f.p == [1, 2, 3]
-        @test !PMC.KLUWrapper.checked_refactor!(c, A3)
+        @test PMC.factor!(c, A3) == PMC.Pivoting.REPLACED
         @test PMC.KLUWrapper.factor_epoch(c) == 2
         f3 = PMC.KLUWrapper.extract_lu_factors!(ex, c)
         @test f3 !== f
@@ -286,7 +285,7 @@ end
         @test _lu_err(f3, A3) < 1e-12
     end
 
-    @testset "rebuild after a new pattern" begin
+    @testset "rebuild for another cache and pattern" begin
         A = _lu_test_matrix(200, Ti, 7)
         B = SparseArrays.SparseMatrixCSC{Float64, Ti}(
             SparseArrays.sprand(Random.MersenneTwister(21), 200, 200, 0.06) +
@@ -296,15 +295,15 @@ end
         PMC.KLUWrapper.full_factor!(c, A)
         ex = PMC.KLUWrapper.LUFactorExtractor{Ti}()
         fA = PMC.KLUWrapper.extract_lu_factors!(ex, c)
-        PMC.KLUWrapper.symbolic_factor!(c, B)
-        PMC.KLUWrapper.numeric_refactor!(c, B)
-        fB = PMC.KLUWrapper.extract_lu_factors!(ex, c)
+        cB = PMC.KLUWrapper.KLULinSolveCache(B; btf = false)
+        PMC.KLUWrapper.full_factor!(cB, B)
+        fB = PMC.KLUWrapper.extract_lu_factors!(ex, cB)
         @test fB !== fA
         @test SparseArrays.nnz(fB.L) != SparseArrays.nnz(fA.L)
         @test _lu_err(fB, B) < 1e-12
     end
 
-    @testset "errors, dropped numeric recovery, lean guard, and cache identity" begin
+    @testset "errors, dropped numeric recovery, static order, and cache identity" begin
         A = _lu_test_matrix(200, Ti, 7)
         c = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
         PMC.KLUWrapper.full_factor!(c, A)
@@ -393,7 +392,7 @@ end
         rs_before = copy(f.Rs)
         epoch0 = PMC.KLUWrapper.factor_epoch(c)
         A10 = 10.0 * A
-        @test PMC.KLUWrapper.checked_refactor!(c, A10)
+        @test PMC.factor!(c, A10) == PMC.Pivoting.REUSED
         @test PMC.KLUWrapper.factor_epoch(c) == epoch0
         pop!(SparseArrays.nonzeros(f.L))
         @test_throws DimensionMismatch PMC.KLUWrapper.extract_lu_factors!(ex, c)
@@ -434,33 +433,33 @@ end
         A2 = copy(A)
         SparseArrays.nonzeros(A2) .*=
             1 .+ 1e-3 .* randn(Random.MersenneTwister(19), SparseArrays.nnz(A2))
-        @test PMC.KLUWrapper.checked_refactor!(c, A2)
+        @test PMC.factor!(c, A2) == PMC.Pivoting.REUSED
         f3 = Test.@inferred PMC.KLUWrapper.extract_lu_factors!(ex, c)
         @test f3 === f
         @test _lu_err(f3, A2) < 1e-12
         @test iszero(_lu_measure_extract_alloc(ex, c))
     end
 
-    @testset "lean-active extraction" begin
+    @testset "static-order extraction" begin
         KW = PMC.KLUWrapper
         n = 200
         A = _lu_test_matrix(n, Ti, 7)
         c = _lu_lean_cache(A)
-        @test KW.lean_active(c)
+        @test c.source == KW._STATIC_FACTOR
         ex = KW.LUFactorExtractor{Ti}()
         f = KW.extract_lu_factors!(ex, c)
         @test _lu_err(f, A) < 1e-12
         @test all(isone, f.Rs)
         _lu_check_structure(f, n)
-        @test f.p == Int.(c.lean_plan.p)
-        @test f.q == Int.(c.lean_plan.q)
+        @test f.p == Int.(c.active.p)
+        @test f.q == Int.(c.active.q)
 
         # Warm refresh after a lean refactor with new values keeps the object.
         A2 = copy(A)
         SparseArrays.nonzeros(A2) .*=
             1 .+ 1e-3 .* randn(Random.MersenneTwister(19), SparseArrays.nnz(A2))
         KW.numeric_refactor!(c, A2)
-        @test KW.lean_active(c)
+        @test c.source == KW._STATIC_FACTOR
         f2 = KW.extract_lu_factors!(ex, c)
         @test f2 === f
         @test _lu_err(f2, A2) < 1e-12
@@ -476,7 +475,7 @@ end
         Xref = (transpose(Matrix(A2)) \ Matrix(B))[rows, :]
         @test maximum(abs, X - Xref) <= 1e-10 * maximum(abs, Xref)
 
-        # A new lean plan changes the pivot order: cold miss, old solve throws.
+        # An exchange changes the pivot order: cold miss, old solve throws.
         D = SparseArrays.SparseMatrixCSC{Float64, Ti}(
             SparseArrays.sparse([4.0 1 0.5 0.2; 1 5 0.3 0.1; 0.5 0.3 6 1; 0.2 0.1 1 7]),
         )
@@ -487,11 +486,10 @@ end
         wsd = KW.SelectedRowsWorkspace(sd)
         Bd = SparseArrays.sparse(Float64[1 0; 0 1; 0 0; 0 0])
         Xd = zeros(2, 2)
-        plan = cd.lean_plan
-        KW.swap_lean_columns!(cd, plan, [(1, 2)])
-        @test cd.lean_plan !== plan
-        KW.numeric_refactor!(cd, D)
-        @test KW.lean_active(cd)
+        plan = cd.active
+        PMC.start_sequence!(cd; exchange = [(1, 2)])
+        @test cd.active.q != plan.q
+        @test PMC.factor!(cd, D) == PMC.Pivoting.REUSED
         fd2 = KW.extract_lu_factors!(exd, cd)
         @test fd2 !== fd
         @test fd2.q != fd.q
@@ -500,22 +498,19 @@ end
         @test_throws DimensionMismatch KW.selected_tsolve!(Xd, sd, Bd, wsd)
         @test iszero(_lu_measure_extract_alloc(exd, cd))
 
-        # Lean reject, then KLU factor: the source switches to KLU.
+        # A rejected static order: the source switches to KLU.
         Dbad = copy(D)
         SparseArrays.nonzeros(Dbad)[1:4] .= 1e-12
-        KW.numeric_refactor!(cd, Dbad)
-        @test !KW.lean_active(cd)
+        @test PMC.factor!(cd, Dbad) == PMC.Pivoting.REPLACED
         Dk = D
-        KW.pause_lean!(cd, true)
         KW.numeric_refactor!(cd, Dk)
-        @test !KW.lean_active(cd)
+        @test cd.source == KW._KLU_FACTOR
         fk = KW.extract_lu_factors!(exd, cd)
         @test fk !== fd2
         @test _lu_err(fk, Dk) < 1e-12
         @test exd.lean_plan === PMC.KLUWrapper._NO_LEAN_PLAN
-        KW.pause_lean!(cd, false)
-        KW.numeric_refactor!(cd, Dk)
-        @test KW.lean_active(cd)
+        PMC.start_sequence!(cd)
+        @test PMC.factor!(cd, Dk) == PMC.Pivoting.REUSED
         fl = KW.extract_lu_factors!(exd, cd)
         @test fl !== fk
         @test all(isone, fl.Rs)
@@ -523,7 +518,7 @@ end
 
         # A btf = true cache with an active lean plan still extracts.
         cb = _lu_lean_cache(A; btf = true)
-        @test KW.lean_active(cb)
+        @test cb.source == KW._STATIC_FACTOR
         fb = KW.extract_lu_factors!(KW.LUFactorExtractor{Ti}(), cb)
         @test _lu_err(fb, A) < 1e-12
 
@@ -535,15 +530,14 @@ end
         @test _lu_err(KW.extract_lu_factors!(ex2b, c2b), A2b) < 1e-12
         A2bad = copy(A2b)
         SparseArrays.nonzeros(A2bad)[1] = 1e-14
-        KW.numeric_refactor!(c2b, A2bad)
-        @test !KW.lean_active(c2b)
+        @test PMC.factor!(c2b, A2bad) == PMC.Pivoting.REPLACED
         @test_throws ArgumentError KW.extract_lu_factors!(ex2b, c2b)
 
         # No factorization at all throws with context.
         ce = KW.KLULinSolveCache(A; btf = false)
-        KW.set_lean_plan!(ce, KW.build_lean_plan(A))
+        PMC.remember_order!(ce, A)
         @test_throws ArgumentError KW.extract_lu_factors!(KW.LUFactorExtractor{Ti}(), ce)
-        KW.drop_numeric!(c)
+        PMC.start_sequence!(c)
         @test_throws ArgumentError KW.extract_lu_factors!(ex, c)
     end
 end

@@ -72,22 +72,10 @@ function solve_sparse!(
             end
 
             if npack > 0
-                # Retry-on-KLU_INVALID is inlined here (rather than factored into a
-                # helper) to keep the inner-loop closure from capturing the per-chunk
-                # `npack`, which would force Julia to box it.
                 ok = _solve_call(
                     Tv, Ti, cache.symbolic, cache.numeric, n, npack,
                     pointer(scratch), cache.common,
                 )
-                if ok == 0 && cache.common[].status == KLU_INVALID
-                    @warn "klu_solve (sparse RHS) returned KLU_INVALID; freeing numeric handle and re-factoring" cache_id =
-                        objectid(cache)
-                    _recover_factorization!(cache)
-                    ok = _solve_call(
-                        Tv, Ti, cache.symbolic, cache.numeric, n, npack,
-                        pointer(scratch), cache.common,
-                    )
-                end
                 ok == 0 && klu_throw(cache.common[], "klu_solve (sparse RHS)")
 
                 for k in 1:npack

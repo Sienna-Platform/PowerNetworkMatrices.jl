@@ -123,30 +123,42 @@ function amd_order(A::SparseMatrixCSC)
     return order .+ Int32(1)
 end
 
+# `seen[c]` is true for the columns in `last_columns`.
+function _check_last_columns(n::Int, last_columns::AbstractVector{<:Integer})
+    seen = falses(n)
+    for c in last_columns
+        (1 <= c <= n && !seen[c]) || throw(
+            ArgumentError(
+                "last_columns: $c is a duplicate or outside 1:$n.",
+            ),
+        )
+        seen[c] = true
+    end
+    return seen
+end
+
 """
-    build_lean_plan(A::SparseMatrixCSC{Float64}) -> LeanLUPlan
-    build_lean_plan(A::SparseMatrixCSC{Float64}, order::AbstractVector{<:Integer}) -> LeanLUPlan
+    build_lean_plan(A::SparseMatrixCSC{Float64}, last_columns = Int[]) -> LeanLUPlan
 
 Factor `A` once with KLU (BTF off, partial pivoting that prefers the diagonal), freeze the
-resulting pivot order and L/U pattern, and free the KLU handles. Errors if KLU fails, the
-factorization is not a single block, or the reference pivots of `A` are zero or
-non-finite.
+resulting pivot order and L/U pattern, and free the KLU handles. Throws
+`SingularException` if `A` is singular.
 
-Column `order[k]` of `A` is eliminated at step `k`. The default is [`amd_order`](@ref). The
-order decides the fill, and the columns that form pairs. A column whose diagonal is zero for some
-values must come after the columns that fill its diagonal. The row of such a column must be zero
-off its diagonal in `A`. If not, KLU can use the row as the pivot of another column, and the plan
-then rejects other values.
+The columns in `last_columns` are eliminated last, in that order. The others come first, in
+the order of [`amd_order`](@ref). The order decides the fill, and the columns that form
+pairs. A column whose diagonal is zero for some values must come after the columns that
+fill its diagonal. The row of such a column must be zero off its diagonal in `A`. If not,
+KLU can use the row as the pivot of another column, and the plan then rejects other values.
 """
-build_lean_plan(A::SparseMatrixCSC{Float64, <:Integer}) = build_lean_plan(A, amd_order(A))
-
 function build_lean_plan(
-    A::SparseMatrixCSC{Float64, <:Integer}, order::AbstractVector{<:Integer},
+    A::SparseMatrixCSC{Float64, <:Integer},
+    last_columns::AbstractVector{<:Integer} = Int[],
 )
     n = size(A, 1)
     n == size(A, 2) || throw(DimensionMismatch("matrix must be square; got $(size(A))"))
-    length(order) == n && isperm(order) ||
-        throw(ArgumentError("order must be a permutation of 1:$n."))
+    is_last = _check_last_columns(n, last_columns)
+    order = filter!(c -> !is_last[c], amd_order(A))
+    append!(order, last_columns)
     n32 = _int32_or_error(n, "n")
     _int32_or_error(SparseArrays.nnz(A), "nnz(A)")
     a_colptr = Vector{Int32}(getcolptr(A))
@@ -247,7 +259,7 @@ function _lean_plan_from_factors(
     )
     draft = make_plan(0.0)
     rcond0 = lean_refactor!(LeanLUValues(draft), draft, ax)
-    iszero(rcond0) && error("lean LU: zero or non-finite pivot in the build matrix.")
+    iszero(rcond0) && throw(LinearAlgebra.SingularException(0))
     return make_plan(rcond0)
 end
 
@@ -706,6 +718,6 @@ end
     return
 end
 
-# Placeholders for caches without a lean plan; never written (has_lean_plan is false).
+# Placeholders for caches without a static order; never written.
 const _NO_LEAN_PLAN = LeanLUPlan()
 const _NO_LEAN_VALUES = LeanLUValues(_NO_LEAN_PLAN)

@@ -1,0 +1,406 @@
+# The contract of `LinearSolverCache`, for one backend and one element and index type.
+# `test_linear_solver_contract.jl` runs it for each backend that it can.
+
+import LinearAlgebra
+import LinearAlgebra: norm
+import Random
+import SparseArrays
+import SparseArrays: SparseMatrixCSC, nonzeros
+
+# What a backend keeps between two calls of `factor!`.
+_ct_reuses_pivots(::PMC.KLUSolver) = true
+_ct_has_static_order(::PMC.KLUSolver, ::Type{Float64}) = true
+_ct_has_static_order(::PMC.LinearSolverType, ::Type) = false
+
+_ct_matrix(::Type{Tv}, ::Type{Ti}, M) where {Tv, Ti} =
+    SparseMatrixCSC{Tv, Ti}(SparseArrays.sparse(Tv.(M)))
+
+# The 2 x 2 matrix `[1 1; 1 2]` with entry (1, 1) set to `v`, on the same pattern.
+function _ct_small(::Type{Tv}, ::Type{Ti}, v = 1) where {Tv, Ti}
+    A = _ct_matrix(Tv, Ti, [1 1; 1 2])
+    nonzeros(A)[1] = v
+    return A
+end
+
+# Two states for each node of a random graph, with full 2 x 2 blocks.
+function _ct_block_matrix(rng, ::Type{Tv}, ::Type{Ti}, n_node::Int) where {Tv, Ti}
+    G = SparseArrays.sprand(rng, n_node, n_node, 3 / n_node)
+    pattern = SparseArrays.kron(G + G' + LinearAlgebra.I, ones(2, 2))
+    A = SparseMatrixCSC{Tv, Ti}(pattern)
+    nonzeros(A) .= randn(rng, Tv, SparseArrays.nnz(A))
+    return A + SparseMatrixCSC{Tv, Ti}(8 * LinearAlgebra.I, 2n_node, 2n_node)
+end
+
+function _ct_perturbed(rng, A, scale = 0.1)
+    B = copy(A)
+    nonzeros(B) .*= 1 .+ scale .* (rand(rng, SparseArrays.nnz(B)) .- 0.5)
+    return B
+end
+
+# `A` with one bordered equation for each of `states`. A fixed row is `x[m + i] = b`. A free row
+# reads its state, and its diagonal is zero. Both have the same stored entries.
+function _ct_bordered(::Type{Tv}, ::Type{Ti}, A, states, free::Bool) where {Tv, Ti}
+    m, k = size(A, 1), length(states)
+    B = SparseArrays.sparse(states, 1:k, fill(one(Tv), k), m, k)
+    C = SparseArrays.sparse(1:k, states, fill(Tv(free), k), k, m)
+    D = SparseArrays.sparse(1:k, 1:k, fill(Tv(!free), k), k, k)
+    return SparseMatrixCSC{Tv, Ti}(SparseArrays.hvcat((2, 2), A, B, C, D))
+end
+
+# Columns 1 and 2 exchange their roles between `pv` and `ref`. The static order of `pv` puts an
+# exact zero of `ref` on a pivot. All entries are stored, so the columns have the same pattern.
+function _ct_exchange_matrices(::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
+    pv = [0.0 10.0 1.0 -10.0; -1.0 2.0 -3.0 1.0; 0.0 -10.0 2.0 12.0; 0.0 -2.0 9.0 -1.0]
+    ref = copy(pv)
+    ref[:, 1] = [-1.0, 0.0, 0.0, 0.0]
+    ref[:, 2] = [0.0, -1.0, 0.0, 0.0]
+    dense(M) = SparseMatrixCSC{Tv, Ti}(
+        SparseArrays.sparse(repeat(1:4, 4), repeat(1:4; inner = 4), Tv.(vec(M)), 4, 4),
+    )
+    return dense(pv), dense(ref)
+end
+
+_ct_residual(A, x, b) = norm(A * x - b) / norm(b)
+_ct_rhs(A) = A * ones(eltype(A), size(A, 1))
+
+function _ct_solve(F, b)
+    return PMC.solve!(F, copy(b))
+end
+
+_ct_factor_alloc(F, A) = @allocated PMC.factor!(F, A)
+_ct_solve_alloc(F, x) = @allocated PMC.solve!(F, x)
+_ct_start_alloc(F, exchange) = @allocated PMC.start_sequence!(F; exchange = exchange)
+
+# One sequence for each matrix, so the result of a matrix does not depend on its task.
+function _ct_run(workers, matrices, exchanges, b; delay_seed)
+    n_task = length(workers)
+    out = Vector{typeof(b)}(undef, length(matrices))
+    used = Vector{PMC.Pivoting.Value}(undef, length(matrices))
+    @sync for t in 1:n_task
+        Threads.@spawn begin
+            rng = Random.MersenneTwister(delay_seed + t)
+            F = workers[t]
+            for i in t:n_task:length(matrices)
+                sleep(rand(rng) / 1000)
+                PMC.start_sequence!(F; exchange = exchanges[i])
+                used[i] = PMC.factor!(F, matrices[i])
+                out[i] = PMC.solve!(F, copy(b))
+            end
+        end
+    end
+    return out, used
+end
+
+function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
+    new_cache(A) = PMC.LinearSolverCache(backend, A)
+    static = _ct_has_static_order(backend, Tv)
+    reuses = _ct_reuses_pivots(backend)
+
+    @testset "solve! without a factor is an error" begin
+        A = _ct_small(Tv, Ti)
+        F = new_cache(A)
+        b = _ct_rhs(A)
+        @test !PMC.is_factored(F)
+        @test_throws ErrorException PMC.solve!(F, copy(b))
+        @test PMC.factor!(F, A) == PMC.Pivoting.FRESH
+        @test PMC.is_factored(F)
+        @test PMC.remember_order!(F, A) === F
+        @test_throws ErrorException PMC.solve!(F, copy(b))
+        PMC.factor!(F, A)
+        @test PMC.start_sequence!(F) === F
+        @test_throws ErrorException PMC.solve!(F, copy(b))
+    end
+
+    # Brief tests 1 and 2: a bad kept order, with a small pivot and with an exact zero.
+    @testset "a kept order that fails is replaced (pivot $v)" for v in (1e-17, 0.0)
+        A0, A1 = _ct_small(Tv, Ti), _ct_small(Tv, Ti, v)
+        b = _ct_rhs(A1)
+        for hold in (false, true)
+            F = new_cache(A0)
+            if hold
+                PMC.remember_order!(F, A0)
+            end
+            PMC.factor!(F, A0)
+            used = PMC.factor!(F, A1)
+            if reuses
+                @test used == PMC.Pivoting.REPLACED
+            end
+            @test _ct_residual(A1, _ct_solve(F, b), b) < 1e-12
+        end
+    end
+
+    @testset "a singular matrix" begin
+        A = _ct_small(Tv, Ti)
+        S = _ct_matrix(Tv, Ti, [1 1; 1 1])
+        b = _ct_rhs(A)
+        for hold in (false, true)
+            F = new_cache(A)
+            if hold
+                PMC.remember_order!(F, A)
+            end
+            PMC.factor!(F, A)
+            @test_throws LinearAlgebra.SingularException PMC.factor!(F, S)
+            @test !PMC.is_factored(F)
+            @test_throws ErrorException PMC.solve!(F, copy(b))
+            @test PMC.factor!(F, A) == PMC.Pivoting.FRESH
+            @test _ct_residual(A, _ct_solve(F, b), b) < 1e-12
+        end
+        F = new_cache(S)
+        @test_throws LinearAlgebra.SingularException PMC.factor!(F, S)
+        @test !PMC.is_factored(F)
+    end
+
+    @testset "NaN and Inf are an ArgumentError before new pivots" begin
+        A = _ct_small(Tv, Ti)
+        for v in (NaN, Inf), hold in (false, true)
+            bad = _ct_small(Tv, Ti, v)
+            F = new_cache(A)
+            if hold
+                PMC.remember_order!(F, A)
+                PMC.factor!(F, A)
+            end
+            @test_throws ArgumentError PMC.factor!(F, bad)
+            @test !PMC.is_factored(F)
+            @test PMC.factor!(F, A) == PMC.Pivoting.FRESH
+        end
+    end
+
+    @testset "after REPLACED the next factor! keeps the new pivots" begin
+        A0, A1 = _ct_small(Tv, Ti), _ct_small(Tv, Ti, 0.0)
+        A2 = _ct_small(Tv, Ti, 0.01)
+        b = _ct_rhs(A2)
+        F = new_cache(A0)
+        PMC.remember_order!(F, A0)
+        PMC.factor!(F, A1)
+        used = PMC.factor!(F, A2)
+        x = _ct_solve(F, b)
+        G = new_cache(A0)
+        PMC.factor!(G, A1)
+        PMC.factor!(G, A2)
+        @test x == _ct_solve(G, b)
+        if reuses
+            @test used == PMC.Pivoting.REUSED
+        end
+    end
+
+    # Brief test 5.
+    @testset "start_sequence!(fresh = true) equals a new object" begin
+        rng = Random.MersenneTwister(3)
+        A = _ct_block_matrix(rng, Tv, Ti, 40)
+        b = randn(rng, Tv, size(A, 1))
+        F = new_cache(A)
+        PMC.remember_order!(F, A)
+        PMC.factor!(F, A)
+        PMC.start_sequence!(F; exchange = ((1, 2),))
+        PMC.factor!(F, _ct_perturbed(rng, A, 1.0))
+        zeroed = copy(A)
+        nonzeros(zeroed) .= 0
+        @test_throws LinearAlgebra.SingularException PMC.factor!(F, zeroed)
+        M = _ct_perturbed(rng, A)
+        @test PMC.start_sequence!(F; fresh = true) === F
+        @test PMC.factor!(F, M) == PMC.Pivoting.FRESH
+        G = new_cache(A)
+        PMC.factor!(G, M)
+        @test _ct_solve(F, b) == _ct_solve(G, b)
+    end
+
+    # Brief test 6.
+    @testset "last_columns" begin
+        rng = Random.MersenneTwister(11)
+        states = [20, 81, 140, 233]
+        A = _ct_block_matrix(rng, Tv, Ti, 150)
+        fixed = _ct_bordered(Tv, Ti, A, states, false)
+        free = _ct_bordered(Tv, Ti, A, states, true)
+        m, n = size(A, 1), size(fixed, 1)
+        complete = Random.randperm(rng, n)
+        F = new_cache(fixed)
+        for cols in ([3, 1], complete, (m + 1):n)
+            @test PMC.remember_order!(F, fixed; last_columns = cols) === F
+        end
+        for bad in ([1, 1], [0], [n + 1])
+            @test_throws ArgumentError PMC.remember_order!(F, fixed; last_columns = bad)
+        end
+        b = randn(rng, Tv, n)
+        for M in (fixed, free)
+            used = PMC.factor!(F, M)
+            @test _ct_residual(M, _ct_solve(F, b), b) < 1e-8
+            if static
+                @test used == PMC.Pivoting.REUSED
+            end
+        end
+    end
+
+    # Brief test 7: two periods, in which two columns exchange their roles and back.
+    @testset "exchange" begin
+        A0, A1 = _ct_exchange_matrices(Tv, Ti)
+        b = Tv[1, 2, 3, 4]
+        F = new_cache(A0)
+        PMC.remember_order!(F, A0)
+        period(M; kwargs...) = begin
+            PMC.start_sequence!(F; kwargs...)
+            used = PMC.factor!(F, M)
+            return used, _ct_solve(F, b)
+        end
+        _, x0 = period(A0)
+        used, x1 = period(A1; exchange = ((1, 2),))
+        without, y1 = period(A1)
+        _, x0_again = period(A0)
+        @test _ct_residual(A1, x1, b) < 1e-12
+        @test _ct_residual(A1, y1, b) < 1e-12
+        @test x0_again == x0
+        if static
+            @test used == PMC.Pivoting.REUSED
+            @test without == PMC.Pivoting.REPLACED
+        end
+        @test x1 ≈ y1 rtol = 1e-12
+
+        for bad in (((1, 2), (2, 3)), ((1, 1),), ((0, 1),), ((1, 5),))
+            @test_throws ArgumentError PMC.start_sequence!(F; exchange = bad)
+        end
+        @test_throws ArgumentError PMC.start_sequence!(
+            F; exchange = ((1, 2),), fresh = true,
+        )
+        # A pair whose columns differ in pattern stays in place.
+        sparse_pv = SparseArrays.dropzeros(A0)
+        G = new_cache(sparse_pv)
+        PMC.remember_order!(G, sparse_pv)
+        PMC.factor!(G, sparse_pv)
+        kept = _ct_solve(G, b)
+        PMC.start_sequence!(G; exchange = ((1, 2),))
+        PMC.factor!(G, sparse_pv)
+        @test _ct_solve(G, b) == kept
+    end
+
+    @testset "remember_order! on a singular matrix keeps the earlier order" begin
+        rng = Random.MersenneTwister(4)
+        A = _ct_block_matrix(rng, Tv, Ti, 40)
+        S = copy(A)
+        nonzeros(S) .= 0
+        b = randn(rng, Tv, size(A, 1))
+        F = new_cache(A)
+        PMC.remember_order!(F, A; last_columns = [2, 1])
+        PMC.factor!(F, A)
+        x = _ct_solve(F, b)
+        if static
+            @test_throws LinearAlgebra.SingularException PMC.remember_order!(F, S)
+            @test _ct_solve(F, b) == x
+        end
+        PMC.start_sequence!(F)
+        used = PMC.factor!(F, A)
+        if static
+            @test used == PMC.Pivoting.REUSED
+            @test _ct_solve(F, b) == x
+        end
+    end
+
+    # Brief test 9.
+    @testset "workers do not depend on the number of tasks" begin
+        rng = Random.MersenneTwister(9)
+        A = _ct_block_matrix(rng, Tv, Ti, 64)
+        b = randn(rng, Tv, size(A, 1))
+        matrices = map(1:64) do i
+            M = _ct_perturbed(rng, A)
+            if iszero(i % 7)
+                # A collapsed pivot somewhere, so that some sequences replace the order.
+                M[i, i] = 1e-14
+            end
+            return M
+        end
+        exchanges = [[(2i - 1, 2i)] for i in 1:64]
+        for i in 1:2:64
+            empty!(exchanges[i])
+        end
+        F = new_cache(A)
+        PMC.remember_order!(F, A)
+        workers = fetch.([Threads.@spawn PMC.worker_cache(F) for _ in 1:8])
+        @test all(w -> w isa typeof(F) && !PMC.is_factored(w), workers)
+        one_task, one_used = _ct_run(workers[1:1], matrices, exchanges, b; delay_seed = 1)
+        other = Threads.@spawn PMC.remember_order!(
+            F, A; last_columns = 1:size(A, 1),
+        )
+        for n_task in (2, 8)
+            out, used = _ct_run(workers[1:n_task], matrices, exchanges, b; delay_seed = 2)
+            @test out == one_task
+            @test used == one_used
+        end
+        wait(other)
+        @test all(i -> _ct_residual(matrices[i], one_task[i], b) < 1e-8, 1:64)
+    end
+
+    @testset "a second task inside one object is an error" begin
+        A = _ct_small(Tv, Ti)
+        F = new_cache(A)
+        PMC.factor!(F, A)
+        inside, leave = Channel{Nothing}(1), Channel{Nothing}(1)
+        holder = Threads.@spawn PMC._with_owner(F) do
+            put!(inside, nothing)
+            take!(leave)
+        end
+        take!(inside)
+        b = _ct_rhs(A)
+        @test_throws ErrorException PMC.factor!(F, A)
+        @test_throws ErrorException PMC.solve!(F, copy(b))
+        @test_throws ErrorException PMC.remember_order!(F, A)
+        @test_throws ErrorException PMC.start_sequence!(F)
+        # A worker takes no ownership of its parent.
+        @test PMC.worker_cache(F) isa typeof(F)
+        put!(leave, nothing)
+        wait(holder)
+        @test _ct_residual(A, _ct_solve(F, b), b) < 1e-12
+        @test_throws ErrorException deepcopy(F)
+    end
+
+    @testset "the factor does not read the matrix of the caller" begin
+        for hold in (false, true)
+            A = _ct_small(Tv, Ti)
+            b = _ct_rhs(A)
+            F = new_cache(A)
+            if hold
+                PMC.remember_order!(F, A)
+            end
+            PMC.factor!(F, A)
+            x = _ct_solve(F, b)
+            nonzeros(A) .*= 3
+            @test _ct_solve(F, b) == x
+        end
+    end
+
+    @testset "a different size or pattern keeps the present factor" begin
+        A = _ct_small(Tv, Ti)
+        b = _ct_rhs(A)
+        F = new_cache(A)
+        PMC.factor!(F, A)
+        x = _ct_solve(F, b)
+        other_pattern = _ct_matrix(Tv, Ti, [1 0; 1 2])
+        other_size = _ct_matrix(Tv, Ti, [1 1 0; 1 2 0; 0 0 1])
+        for f in (PMC.factor!, PMC.remember_order!)
+            @test_throws ArgumentError f(F, other_pattern)
+            @test_throws DimensionMismatch f(F, other_size)
+            @test _ct_solve(F, b) == x
+        end
+    end
+
+    @testset "warm calls do not allocate" begin
+        rng = Random.MersenneTwister(13)
+        A = _ct_block_matrix(rng, Tv, Ti, 40)
+        x = randn(rng, Tv, size(A, 1))
+        exchange = [(1, 2), (5, 6)]
+        for hold in (false, true)
+            F = new_cache(A)
+            if hold
+                PMC.remember_order!(F, A)
+            end
+            PMC.factor!(F, A)
+            @test PMC.factor!(F, A) == PMC.Pivoting.REUSED
+            _ct_factor_alloc(F, A)
+            _ct_solve_alloc(F, x)
+            @test iszero(_ct_factor_alloc(F, A))
+            @test iszero(_ct_solve_alloc(F, x))
+            PMC.start_sequence!(F; exchange = exchange)
+            _ct_start_alloc(F, exchange)
+            @test iszero(_ct_start_alloc(F, exchange))
+        end
+    end
+
+    return
+end

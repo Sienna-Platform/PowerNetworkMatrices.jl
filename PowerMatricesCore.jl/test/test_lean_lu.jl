@@ -93,7 +93,9 @@ end
     @test KW.lean_refactor!(vals, plan, SparseArrays.nonzeros(A)) > 0.0
     b = randn(rng, n)
     @test A * KW.lean_solve!(copy(b), plan, vals) ≈ b rtol = 1e-8
-    for bad in (1:(n - 1), fill(1, n), 0:(n - 1))
+    # A partial list is eliminated last, after the others.
+    @test KW.build_lean_plan(A, [3, 1]).q[(end - 1):end] == [3, 1]
+    for bad in (fill(1, n), 0:(n - 1), [n + 1])
         @test_throws ArgumentError KW.build_lean_plan(A, bad)
     end
 end
@@ -110,18 +112,19 @@ end
     bordered_last = [KW.amd_order(A); (m + 1):n]
     @test KW.build_lean_plan(fixed, bordered_last).p[(m + 1):n] == (m + 1):n
 
-    # With the default order, the cache rejects the free values and factors with KLU.
-    for (order, rejects) in ((bordered_last, 0), (KW.amd_order(fixed), 1))
-        cache = KW.KLULinSolveCache(fixed)
-        KW.symbolic_factor!(cache, fixed)
-        KW.set_lean_plan!(cache, KW.build_lean_plan(fixed, order))
-        for M in (fixed, free)
-            KW.numeric_refactor!(cache, M)
+    # With the default order, the cache rejects the free values and selects new pivots.
+    for (last_columns, used) in (
+        (bordered_last, PMC.Pivoting.REUSED),
+        (Int[], PMC.Pivoting.REPLACED),
+    )
+        cache = PMC.LinearSolverCache(PMC.KLUSolver(), fixed)
+        PMC.remember_order!(cache, fixed; last_columns = last_columns)
+        for (M, expected) in ((fixed, PMC.Pivoting.REUSED), (free, used))
+            PMC.start_sequence!(cache)
+            @test PMC.factor!(cache, M) == expected
             b = randn(rng, n)
-            @test M * KW.solve!(cache, copy(b)) ≈ b rtol = 1e-8
+            @test M * PMC.solve!(cache, copy(b)) ≈ b rtol = 1e-8
         end
-        @test KW.lean_counts(cache).rejects == rejects
-        @test KW.lean_active(cache) == iszero(rejects)
     end
 
     # On free values, KLU can take a bordered row as an early pivot. The fixed row is zero there.
@@ -131,4 +134,30 @@ end
     SparseArrays.nonzeros(small)[3] = 0.0
     @test iszero(
         KW.lean_refactor!(KW.LeanLUValues(early), early, SparseArrays.nonzeros(small)))
+end
+
+# The cache adds nothing to the numeric kernels: equal bit for bit, with and without an
+# exchange of the two columns of some nodes.
+@testset "lean LU: the cache gives the solutions of the kernels" begin
+    KW = PMC.KLUWrapper
+    rng = Random.MersenneTwister(5)
+    A = _bus_pair_matrix(rng, 150)
+    plan = KW.build_lean_plan(A)
+    exchange = [(2i - 1, 2i) for i in 1:7:150]
+    swapped = collect(1:size(A, 1))
+    for (a, b) in exchange
+        swapped[a], swapped[b] = b, a
+    end
+    exchanged_plan = KW._with_column_order(plan, Int32.(swapped[plan.q]))
+    F = PMC.LinearSolverCache(PMC.KLUSolver(), A)
+    PMC.remember_order!(F, A)
+    b = randn(rng, size(A, 1))
+    for (M, pairs, reference) in
+        ((A, (), plan), (A[:, swapped], exchange, exchanged_plan), (A, (), plan))
+        vals = KW.LeanLUValues(reference)
+        KW.lean_refactor!(vals, reference, SparseArrays.nonzeros(M))
+        PMC.start_sequence!(F; exchange = pairs)
+        @test PMC.factor!(F, M) == PMC.Pivoting.REUSED
+        @test PMC.solve!(F, copy(b)) == KW.lean_solve!(copy(b), reference, vals)
+    end
 end
