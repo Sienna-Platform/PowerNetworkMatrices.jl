@@ -19,7 +19,8 @@ A cache reuses pivots, and tests them in each [`factor!`](@ref):
   - else the pivots of the last `klu_factor` of the same sequence, through `klu_refactor`.
 
 A pivot ratio below `LEAN_REJECT_RATIO` times the ratio of the factorization that selected
-the pivots rejects them. The test is not a bound on the error of a solution.
+the pivots, or below `eps(Float64)`, rejects them. The test is not a bound on the error of a
+solution.
 """
 mutable struct KLULinSolveCache{
     Tv <: Union{Float64, ComplexF64},
@@ -773,6 +774,14 @@ function factor!(
     end
 end
 
+# The pivot test. `reference` is the ratio of the factorization that selected the pivots. A
+# nearly singular matrix gives a reference that accepts almost all pivots, so there is also an
+# absolute limit: below `eps(Float64)` the pivots differ by more than the precision of the
+# values. `false` for a `NaN` ratio.
+function _pivots_pass(ratio::Float64, reference::Float64)
+    return ratio >= max(LEAN_REJECT_RATIO * reference, eps(Float64))
+end
+
 _static_factor!(::KLULinSolveCache{ComplexF64}, nzval) = false
 
 function _static_factor!(F::KLULinSolveCache{Float64}, nzval::Vector{Float64})
@@ -781,7 +790,7 @@ function _static_factor!(F::KLULinSolveCache{Float64}, nzval::Vector{Float64})
         F.vals = LeanLUValues(plan)
     end
     ratio = lean_refactor!(F.vals, plan, nzval)
-    ratio >= LEAN_REJECT_RATIO * plan.rcond0 || return false
+    _pivots_pass(ratio, plan.rcond0) || return false
     F.source = _STATIC_FACTOR
     return true
 end
@@ -794,7 +803,7 @@ function _kept_factor!(F::KLULinSolveCache{Tv, Ti}, nzval::Vector{Tv}) where {Tv
     )
     isone(ok) || return false
     r = _rcond!(F)
-    (isfinite(r) && r >= LEAN_REJECT_RATIO * F.baseline) || return false
+    _pivots_pass(r, F.baseline) || return false
     F.source = _KLU_FACTOR
     return true
 end

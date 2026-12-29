@@ -142,6 +142,27 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         end
     end
 
+    # The order comes from a nearly singular matrix, so the relative limit of the pivot test
+    # accepts the small pivots of `bad`. The absolute limit rejects them.
+    @testset "an order from a nearly singular matrix" begin
+        near = _ct_small(Tv, Ti)
+        nonzeros(near)[end] = 1 + 4 * eps(Float64)
+        bad = _ct_small(Tv, Ti, 5e-9)
+        b = _ct_rhs(bad)
+        for hold in (false, true)
+            F = new_cache(near)
+            if hold
+                PMC.remember_order!(F, near)
+            end
+            PMC.factor!(F, near)
+            used = PMC.factor!(F, bad)
+            if reuses
+                @test used == PMC.Pivoting.REPLACED
+            end
+            @test _ct_residual(bad, _ct_solve(F, b), b) < 1e-12
+        end
+    end
+
     @testset "a singular matrix" begin
         A = _ct_small(Tv, Ti)
         S = _ct_matrix(Tv, Ti, [1 1; 1 1])
