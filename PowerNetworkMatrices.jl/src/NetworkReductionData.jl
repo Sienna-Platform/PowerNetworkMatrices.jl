@@ -174,7 +174,7 @@ holds at least one non-transformer branch that meets the criterion of
 This occurs when a caller protects both end buses (`irreducible_components`, a closed
 switch, a `VirtualMODF` outage), or when a transformer is in parallel with the branch.
 
-- Each element is a key of `get_arc_axis(nr)`, with the same orientation.
+- Each element is on the arc axis of the reduced matrix, with the same orientation.
 - The set is complete and final after the build and after each later reduction.
 - The set is empty when the reduction merged every zero-impedance branch.
 - A matrix that `from_hdf5` restored has the same set as the matrix that was written.

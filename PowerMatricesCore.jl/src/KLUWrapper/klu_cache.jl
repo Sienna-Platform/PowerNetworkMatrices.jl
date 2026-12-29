@@ -720,7 +720,8 @@ end
 
 # A singular matrix can have a small pivot that is not zero, and so can a regular matrix with a
 # wide scaling: a probe solve decides. Each entry of the known vector is divided by the largest
-# value of its column, so the column scaling does not change the result.
+# value of its column, so a scaling of the columns alone, or of the rows alone, does not change
+# the result. Both together can: an error is then better than a wrong solution.
 function _probe_new_pivots!(F::KLULinSolveCache{Tv}, nzval::Vector{Tv}) where {Tv}
     passed = false
     try
