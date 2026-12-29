@@ -649,6 +649,110 @@ function lean_solve!(b::AbstractVector{Float64}, plan::LeanLUPlan, vals::LeanLUV
     return b
 end
 
+"""
+    lean_tsolve!(b, plan::LeanLUPlan, vals::LeanLUValues) -> b
+
+Solve `Aᵀ x = b` in place with the factors of the last accepted `lean_refactor!`: first
+with `Uᵀ`, then with `Lᵀ`. Allocation-free.
+"""
+function lean_tsolve!(b::AbstractVector{Float64}, plan::LeanLUPlan, vals::LeanLUValues)
+    n = Int(plan.n)
+    length(b) == n || throw(DimensionMismatch("length(b) = $(length(b)), n = $n"))
+    _check_values(vals, plan)
+    y = vals.y
+    p = plan.p
+    q = plan.q
+    @inbounds for k in 1:n
+        y[k] = b[q[k]]
+    end
+    _lean_forward_transposed!(y, plan, vals.u, vals.d)
+    _lean_backward_transposed!(y, plan, vals.l)
+    @inbounds for k in 1:n
+        b[p[k]] = y[k]
+    end
+    return b
+end
+
+function _lean_forward_transposed!(
+    y::Vector{Float64}, plan::LeanLUPlan, u::Vector{Float64}, d::Vector{Float64},
+)
+    kind = plan.ukind
+    ptr = plan.uptr
+    vp = plan.uvp
+    row = plan.urow
+    n = Int(plan.n)
+    k = 1
+    @inbounds while k <= n
+        rows = Int(ptr[k]):(Int(ptr[k + 1]) - 1)
+        v = Int(vp[k])
+        if kind[k] == 0x01
+            uk = u[v]
+            v += 1
+            s0 = 0.0
+            s1 = 0.0
+            for t in rows
+                z = y[row[t]]
+                s1 = muladd(u[v], z, s1)
+                s0 = muladd(u[v + 1], z, s0)
+                v += 2
+            end
+            y0 = (y[k] - s0) / d[k]
+            y[k] = y0
+            y[k + 1] = (y[k + 1] - muladd(uk, y0, s1)) / d[k + 1]
+            k += 2
+        else
+            s = 0.0
+            for t in rows
+                s = muladd(u[v], y[row[t]], s)
+                v += 1
+            end
+            y[k] = (y[k] - s) / d[k]
+            k += 1
+        end
+    end
+    return
+end
+
+function _lean_backward_transposed!(
+    y::Vector{Float64}, plan::LeanLUPlan, l::Vector{Float64},
+)
+    kind = plan.lkind
+    ptr = plan.lptr
+    vp = plan.lvp
+    row = plan.lrow
+    k = Int(plan.n)
+    @inbounds while k >= 1
+        if kind[k] == 0x02
+            j = k - 1
+            v = Int(vp[j])
+            lk = l[v]
+            v += 1
+            s0 = 0.0
+            s1 = 0.0
+            for t in Int(ptr[j]):(Int(ptr[k]) - 1)
+                w = y[row[t]]
+                s0 = muladd(l[v], w, s0)
+                s1 = muladd(l[v + 1], w, s1)
+                v += 2
+            end
+            y1 = y[k] - s1
+            y[k] = y1
+            y[j] -= muladd(lk, y1, s0)
+            k -= 2
+        else
+            v = Int(vp[k])
+            s = 0.0
+            for t in Int(ptr[k]):(Int(ptr[k + 1]) - 1)
+                s = muladd(l[v], y[row[t]], s)
+                v += 1
+            end
+            y[k] -= s
+            k -= 1
+        end
+    end
+    return
+end
+
 function _lean_forward!(y::Vector{Float64}, plan::LeanLUPlan, l::Vector{Float64})
     kind = plan.lkind
     ptr = plan.lptr

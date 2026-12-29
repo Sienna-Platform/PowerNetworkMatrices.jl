@@ -49,7 +49,7 @@ end
 
 In-place solve `Aᵀ · X = B` (or `Aᴴ · X = B` when `conjugate=true` on the
 complex path). Same shape requirements as `solve!`. The `conjugate` keyword
-is ignored on the real path.
+is ignored on the real path. It reads static factors and KLU factors.
 """
 function tsolve!(
     cache::KLULinSolveCache{Tv, Ti},
@@ -58,9 +58,9 @@ function tsolve!(
 ) where {Tv, Ti}
     return _with_owner(cache) do
         n = _check_solve_args(cache, B)
-        _require_klu_numeric(cache, "tsolve!")
         nrhs = size(B, 2)
         nrhs == 0 && return B
+        cache.source == _STATIC_FACTOR && return _static_tsolve!(cache, B)
         ok = _tsolve_call(
             Tv, Ti, cache.symbolic, cache.numeric, n, nrhs, pointer(B), cache.common;
             conjugate = conjugate,
@@ -68,6 +68,16 @@ function tsolve!(
         ok == 0 && klu_throw(cache.common[], "klu_tsolve")
         return B
     end
+end
+
+_static_tsolve!(cache::KLULinSolveCache, B::StridedVector) =
+    lean_tsolve!(B, cache.active, cache.vals)
+
+function _static_tsolve!(cache::KLULinSolveCache, B::StridedMatrix)
+    for j in axes(B, 2)
+        lean_tsolve!(view(B, :, j), cache.active, cache.vals)
+    end
+    return B
 end
 
 """

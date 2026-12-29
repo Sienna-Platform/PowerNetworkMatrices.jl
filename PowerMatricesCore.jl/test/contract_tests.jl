@@ -60,6 +60,18 @@ function _ct_exchange_matrices(::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
     return dense(pv), dense(ref)
 end
 
+# `conjugate` has no effect on the real path.
+_ct_adjoint_solve(M, b) = adjoint(M) \ b
+
+# `klu_condest` is an estimate of the 1-norm condition number, from below.
+function _ct_check_condest(F, A::SparseMatrixCSC{Float64}, dense)
+    exact = LinearAlgebra.cond(dense, 1)
+    estimate = PMC.condest!(F, A)
+    @test 0.3 * exact <= estimate <= 1.01 * exact
+    return
+end
+_ct_check_condest(F, A, dense) = @test_throws ArgumentError PMC.condest!(F, A)
+
 _ct_residual(A, x, b) = norm(A * x - b) / norm(b)
 _ct_rhs(A) = A * ones(eltype(A), size(A, 1))
 
@@ -67,6 +79,7 @@ function _ct_solve(F, b)
     return PMC.solve!(F, copy(b))
 end
 
+_ct_tsolve_alloc(F, x) = @allocated PMC.tsolve!(F, x)
 _ct_factor_alloc(F, A) = @allocated PMC.factor!(F, A)
 _ct_solve_alloc(F, x) = @allocated PMC.solve!(F, x)
 _ct_start_alloc(F, exchange) = @allocated PMC.start_sequence!(F; exchange = exchange)
@@ -290,6 +303,35 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         if static
             @test used == PMC.Pivoting.REUSED
             @test _ct_solve(F, b) == x
+        end
+    end
+
+    # Brief test 12: a static factor and a KLU factor, against a dense reference.
+    @testset "tsolve! and condest!" begin
+        rng = Random.MersenneTwister(12)
+        A = _ct_block_matrix(rng, Tv, Ti, 40)
+        n = size(A, 1)
+        dense = Matrix(A)
+        B = randn(rng, Tv, n, 3)
+        for hold in (false, true)
+            F = new_cache(A)
+            if hold
+                PMC.remember_order!(F, A)
+            end
+            used = PMC.factor!(F, A)
+            if static && hold
+                @test used == PMC.Pivoting.REUSED
+            end
+            @test PMC.tsolve!(F, copy(B)) ≈ transpose(dense) \ B rtol = 1e-10
+            @test PMC.tsolve!(F, B[:, 1]) ≈ transpose(dense) \ B[:, 1] rtol = 1e-10
+            @test PMC.tsolve!(F, B[:, 1]; conjugate = true) ≈
+                  _ct_adjoint_solve(dense, B[:, 1]) rtol = 1e-10
+            x = B[:, 2]
+            _ct_tsolve_alloc(F, x)
+            @test iszero(_ct_tsolve_alloc(F, x))
+            before = _ct_solve(F, B[:, 3])
+            _ct_check_condest(F, A, dense)
+            @test _ct_solve(F, B[:, 3]) == before
         end
     end
 

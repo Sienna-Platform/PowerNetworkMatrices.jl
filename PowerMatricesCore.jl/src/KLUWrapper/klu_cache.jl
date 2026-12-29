@@ -852,6 +852,9 @@ factor_epoch(cache::KLULinSolveCache) = cache.factor_epoch
 
 The estimate of the 1-norm condition number from libklu's `klu_condest`. `A` must be the
 matrix of the last `factor!`. Cost is about two solves. `Float64` only.
+
+`klu_condest` cannot read a static factor. The call then factors `A` in a temporary cache,
+which it frees before it returns, and does not change `F`.
 """
 function condest!(
     cache::KLULinSolveCache{Float64, Ti},
@@ -859,9 +862,22 @@ function condest!(
 ) where {Ti}
     return _with_owner(cache) do
         is_factored(cache) || error("condest!: cache must be factored before condest.")
-        _require_klu_numeric(cache, "condest!")
         _check_matrix(cache, A, "condest!")
+        cache.source == _STATIC_FACTOR && return _temporary_condest(cache, A)
         return _condest!(cache, nonzeros(A))
+    end
+end
+
+function _temporary_condest(
+    cache::KLULinSolveCache{Float64, Ti},
+    A::SparseMatrixCSC{Float64, Ti},
+) where {Ti}
+    pivoted = _new_cache(Float64, cache.colptr, cache.rowval, _common(cache)[].btf)
+    try
+        factor!(pivoted, A)
+        return _condest!(pivoted, nonzeros(A))
+    finally
+        finalize(pivoted)
     end
 end
 

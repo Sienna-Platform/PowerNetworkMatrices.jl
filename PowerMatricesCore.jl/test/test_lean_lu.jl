@@ -34,6 +34,7 @@ end
             @test all(iszero, vals.work)
             b = randn(rng, n)
             @test M * KW.lean_solve!(copy(b), plan, vals) ≈ b rtol = 1e-10
+            @test transpose(M) * KW.lean_tsolve!(copy(b), plan, vals) ≈ b rtol = 1e-10
             f = KW._lean_factors(plan, vals)
             @test f.L * f.U ≈ M[f.p, f.q] rtol = 1e-12
             unit = zeros(n)
