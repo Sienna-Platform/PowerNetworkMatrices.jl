@@ -237,14 +237,13 @@ end
     )
 end
 
-# The cache is discarded after one extraction, so it keeps no value snapshot and does
-# not check the pattern. klu_sort sorts the factors in C, so no Julia-side sort runs.
+# klu_sort sorts the factors in C, so no Julia-side sort runs.
 function _extract_lu_factors_once(
     A::SparseMatrixCSC{Float64, Ti},
 )::SparseLUFactors where {Ti <: Union{Int32, Int64}}
-    c = KLULinSolveCache(A; btf = false, snapshot_values = false, check_pattern = false)
+    c = KLULinSolveCache(A; btf = false)
     try
-        full_factor!(c, A)
+        factor!(c, A)
         isone(_sort_call(c)) || klu_throw(_common(c)[], "klu_sort")
         return extract_lu_factors!(LUFactorExtractor{Ti}(), c)
     finally
@@ -473,8 +472,8 @@ function _extract_lean!(
     ex::LUFactorExtractor,
     cache::KLULinSolveCache{Float64},
 )::SparseLUFactors
-    plan = cache.lean_plan
-    vals = cache.lean_vals
+    plan = cache.active
+    vals = cache.vals
     if ex.cache_ref.value === cache && ex.lean_plan === plan
         n = Int(plan.n)
         _check_buffer_len(
@@ -503,23 +502,17 @@ end
     ) -> SparseLUFactors
 
 Extract the current factorization of `cache` into `ex.factors` and return
-`ex.factors`. The source is the lean LU when `lean_active(cache)` is true. The
-source is the KLU numeric factorization otherwise. A lean source needs no new
-factorization: the factors come from the lean plan and the current lean values.
-The lean LU is unscaled, so `Rs` is all ones. A lean source ignores `btf`. After a
-lean reject, a `btf = true` cache with several blocks has a KLU source, and the
-next extraction throws `ArgumentError`.
+`ex.factors`. The source is the static LU when the last [`factor!`](@ref) used a static
+order, and the KLU numeric factorization otherwise. A static source needs no new
+factorization: the factors come from the order and its current values. The static LU is
+unscaled, so `Rs` is all ones. A static source ignores `btf`.
 
 A warm hit mutates `ex.factors.L`, `ex.factors.U`, and `ex.factors.Rs` in place
 with zero allocations. A warm hit needs an unchanged factor pattern and
 permutations:
 - KLU source: the same `cache`, the same `factor_epoch`, and the previous
   extraction also used KLU.
-- Lean source: the same `cache` and the same `cache.lean_plan` object. A
-  [`set_lean_plan!`](@ref) or [`swap_lean_columns!`](@ref) call installs a new
-  plan, so the next extraction is cold. A lean reject, `pause_lean!`, or
-  `drop_numeric!` call leaves no factorization until the next
-  `numeric_refactor!`.
+- Static source: the same `cache`, the same held order and the same `exchange`.
 
 Any other call is a cold miss: it allocates new buffers and replaces
 `ex.factors`. A cold miss empties `Rs` of the replaced factors, so a
@@ -536,12 +529,12 @@ function extract_lu_factors!(
     cache::KLULinSolveCache{Float64, Ti},
 )::SparseLUFactors where {Ti}
     return _with_owner(cache) do
-        cache.lean_active && return _extract_lean!(ex, cache)
-        (cache.symbolic == C_NULL || cache.numeric == C_NULL) && throw(
+        cache.factored || throw(
             ArgumentError(
-                "extract_lu_factors!: the cache has no numeric factorization; call full_factor! first.",
+                "extract_lu_factors!: the cache has no numeric factorization; call factor! first.",
             ),
         )
+        cache.numeric == C_NULL && return _extract_lean!(ex, cache)
         common = _common(cache)
         n = size(cache, 1)
         shead, nhead = GC.@preserve cache (

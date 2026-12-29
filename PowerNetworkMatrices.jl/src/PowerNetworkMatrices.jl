@@ -11,6 +11,24 @@ export get_branch_alpha
 export get_branch_arc_count
 export branch_flows
 export LinearSolverCache
+export LinearSolverType
+export linear_solver_backend
+export factor!
+export remember_order!
+export start_sequence!
+export worker_cache
+export Pivoting
+export tsolve!
+export condest!
+export solve_w_refinement
+export HalfSolves
+export HalfAccumulator
+export supports_half_solves
+export half_solve_blocks
+export half_solve_order
+export left_solve!
+export right_solve!
+export reload!
 export AutoTolerance
 export discover_data_precision
 export AdjacencyMatrix
@@ -76,6 +94,7 @@ export get_outage_opens_arc
 export get_outage_member
 export from_hdf5
 export get_reduction_codes
+export get_retained_zero_impedance_arcs
 export branch_reduction
 export branch_surviving_bus
 export BRANCH_REDUCTION_HAS_ARC
@@ -133,12 +152,19 @@ import PowerMatricesCore:
     HDF5,
     LinearSolverCache,
     KLULinSolveCache,
-    klu_factorize,
-    QRLinSolveCache,
-    symbolic_factor!,
-    numeric_refactor!,
-    full_factor!,
-    full_refactor!,
+    Pivoting,
+    factor!,
+    remember_order!,
+    start_sequence!,
+    worker_cache,
+    HalfSolves,
+    HalfAccumulator,
+    supports_half_solves,
+    half_solve_blocks,
+    half_solve_order,
+    left_solve!,
+    right_solve!,
+    reload!,
     solve!,
     tsolve!,
     solve_sparse!,
@@ -146,7 +172,6 @@ import PowerMatricesCore:
     condest!,
     is_factored,
     AAFactorCache,
-    aa_factorize,
     YBUS_ELTYPE,
     AUTO_TOLERANCE_BUS_LIMIT,
     LinearSolverType,
@@ -156,14 +181,11 @@ import PowerMatricesCore:
     AppleAccelerateLUSolver,
     resolve_linear_solver,
     _has_mkl_pardiso_ext,
-    _mkl_pardiso_install_error,
     _has_apple_accelerate_backend,
-    _apple_accelerate_unavailable_error,
+    linear_solver_backend,
     _default_linear_solver,
     PardisoLinSolveCache,
     with_solver,
-    make_linear_solver_cache,
-    factorization_ok,
     solve_w_refinement,
     calculate_ABA_matrix,
     _calculate_PTDF_matrix_MKLPardiso,

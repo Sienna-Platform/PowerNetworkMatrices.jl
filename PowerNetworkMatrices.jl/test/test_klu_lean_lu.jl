@@ -128,7 +128,7 @@ const _LEAN_SYS2000 =
 
 @testset "lean plan pairs the bus columns of a polar Jacobian" begin
     J0, _ = _lean_jacobians(_LEAN_SYS14; nsteps = 1)
-    plan = KW.build_lean_plan(J0)
+    plan = KW._build_lean_plan(J0)
     @test 0x01 in plan.lkind
     @test 0x01 in plan.ukind
 end
@@ -137,21 +137,21 @@ end
     J0, _ = _lean_jacobians(_LEAN_SYS14; nsteps = 1)
     for A in (J0, _lean_convection_diffusion(30))
         n = size(A, 1)
-        stats = KW._factor_stats(PNM.klu_factorize(A))
+        stats = KW._factor_stats(klu_factored(A))
         @test stats.lnz >= n && stats.unz >= n
         @test stats.flops > 0
         @test stats.nblocks >= 1
         # With BTF off the counts must match the lean plan's flat pattern.
         cache = PNM.KLULinSolveCache(A)
         cache.common[].btf = Cint(0)
-        PNM.full_factor!(cache, A)
+        fresh_factor!(cache, A)
         flat = KW._factor_stats(cache)
         @test flat.nblocks == 1 && iszero(flat.nzoff)
-        vals = KW.LeanLUValues(KW.build_lean_plan(A))
+        vals = KW.LeanLUValues(KW._build_lean_plan(A))
         @test flat.lnz + flat.unz - n == length(vals.l) + length(vals.u) + n
     end
     A32 = SparseMatrixCSC{Float64, Int32}(_lean_convection_diffusion(10))
-    @test KW._factor_stats(PNM.klu_factorize(A32)).flops > 0
+    @test KW._factor_stats(klu_factored(A32)).flops > 0
     @test_throws ErrorException KW._factor_stats(PNM.KLULinSolveCache(A32))
 end
 
@@ -167,7 +167,7 @@ end
     A[5, 8] = 1.0
     A32 = SparseMatrixCSC{Float64, Int32}(A)
     n = size(A32, 1)
-    cache = PNM.klu_factorize(A32)
+    cache = klu_factored(A32)
     shead = unsafe_load(Ptr{KW.KluSymbolicHead{Int32}}(cache.symbolic))
     nhead = unsafe_load(Ptr{KW.KluNumericHead{Int32}}(cache.numeric))
 
@@ -220,7 +220,7 @@ end
     ]
     for (label, A0, seq, ftol, xtol) in cases
         @testset "$label" begin
-            plan = KW.build_lean_plan(A0)
+            plan = KW._build_lean_plan(A0)
             vals = KW.LeanLUValues(plan)
             @test plan.rcond0 > 0
             for A1 in seq
@@ -250,7 +250,7 @@ end
 
 @testset "Lean LU rejects zero and non-finite pivots" begin
     A = _lean_convection_diffusion(8)
-    plan = KW.build_lean_plan(A)
+    plan = KW._build_lean_plan(A)
     vals = KW.LeanLUValues(plan)
     @test iszero(KW.lean_refactor!(vals, plan, zeros(nnz(A))))
     @test all(iszero, vals.work)
@@ -262,7 +262,7 @@ end
     @test iszero(KW.lean_refactor!(vals, plan, bad))
     @test KW.lean_refactor!(vals, plan, nonzeros(A)) ≈ plan.rcond0
     @test_throws DimensionMismatch KW.lean_refactor!(vals, plan, zeros(3))
-    @test_throws PNM.LinearAlgebra.SingularException KW.build_lean_plan(
+    @test_throws PNM.LinearAlgebra.SingularException KW._build_lean_plan(
         SparseArrays.spzeros(3, 3),
     )
 end
@@ -280,17 +280,17 @@ end
     rng = Random.MersenneTwister(1)
     n = 300
     A = _lean_random_matrix(rng, n, Ti)
-    plan = KW.build_lean_plan(A)
+    plan = KW._build_lean_plan(A)
     vals = KW.LeanLUValues(plan)
     cache = PNM.KLULinSolveCache(A)
-    PNM.full_factor!(cache, A)
+    fresh_factor!(cache, A)
     b = randn(rng, n)
     for _ in 1:5
         A2 = copy(A)
         nonzeros(A2) .*= 1 .+ 0.2 .* randn(rng, nnz(A2))
         @test KW.lean_refactor!(vals, plan, nonzeros(A2)) >= 1e-3
         x = KW.lean_solve!(copy(b), plan, vals)
-        PNM.numeric_refactor!(cache, A2)
+        PNM.factor!(cache, A2)
         @test x ≈ PNM.solve!(cache, copy(b)) rtol = 1e-10
         @test all(iszero, vals.work)
     end
@@ -299,226 +299,16 @@ end
 
 @testset "Lean LU on reducible and block-diagonal matrices" begin
     U = SparseArrays.spdiagm(0 => fill(2.0, 5), 1 => ones(4))
-    planU = KW.build_lean_plan(U)
+    planU = KW._build_lean_plan(U)
     valsU = KW.LeanLUValues(planU)
     KW.lean_refactor!(valsU, planU, nonzeros(U))
     @test KW.lean_solve!(ones(5), planU, valsU) ≈ U \ ones(5)
     A = _lean_random_matrix(Random.MersenneTwister(3), 50, Int64)
     D = SparseArrays.blockdiag(A, A)
-    planD = KW.build_lean_plan(D)
+    planD = KW._build_lean_plan(D)
     valsD = KW.LeanLUValues(planD)
     KW.lean_refactor!(valsD, planD, nonzeros(D))
     @test KW.lean_solve!(ones(100), planD, valsD) ≈ D \ ones(100)
-end
-
-_counts(c) = Tuple(KW.lean_counts(c))
-
-@testset "KLULinSolveCache lean path and fallback" begin
-    A0 = SparseArrays.sparse([4.0 1.0 0.0; 1.0 4.0 1.0; 0.0 1.0 4.0])
-    plan = KW.build_lean_plan(A0)
-    cache = PNM.KLULinSolveCache(A0)
-    @test !KW.has_lean_plan(cache)
-    KW.set_lean_plan!(cache, plan)
-    @test KW.has_lean_plan(cache)
-    PNM.full_factor!(cache, A0)
-    @test cache.lean_active && cache.numeric == C_NULL
-    @test PNM.is_factored(cache)
-    b = [1.0, 2.0, 3.0]
-    @test PNM.solve!(cache, copy(b)) ≈ Matrix(A0) \ b
-    B = [b 2b]
-    @test PNM.solve!(cache, copy(B)) ≈ Matrix(A0) \ B
-    @test_throws ErrorException PNM.tsolve!(cache, copy(b))
-    @test_throws ErrorException PNM.condest!(cache, A0)
-    @test _counts(cache) == (1, 0, 0, 0)
-
-    # A first pivot that collapses on the frozen order falls back to a pivoting klu_factor.
-    A1 = copy(A0)
-    A1[plan.p[1], plan.q[1]] = 1e-14
-    PNM.numeric_refactor!(cache, A1)
-    @test !cache.lean_active && cache.numeric != C_NULL
-    @test _counts(cache) == (2, 1, 0, 0)
-    @test PNM.solve!(cache, copy(b)) ≈ Matrix(A1) \ b
-    @test PNM.tsolve!(cache, copy(b)) ≈ transpose(Matrix(A1)) \ b
-
-    # Back on the lean path for well-conditioned values; plan survives a same-pattern
-    # re-analysis and is shared by reference.
-    PNM.numeric_refactor!(cache, A0)
-    @test cache.lean_active
-    # Re-setting the plan must not expose the stale KLU factors of A1.
-    KW.set_lean_plan!(cache, plan)
-    @test cache.numeric == C_NULL && !PNM.is_factored(cache)
-    @test_throws ErrorException PNM.solve!(cache, copy(b))
-    PNM.numeric_refactor!(cache, A0)
-    @test cache.lean_active
-    @test_throws ErrorException KW._factor_stats(cache)
-    PNM.symbolic_factor!(cache, A0)
-    @test KW.has_lean_plan(cache) && !cache.lean_active && !PNM.is_factored(cache)
-    other = PNM.KLULinSolveCache(A0)
-    KW.share_lean_plan!(other, cache)
-    @test other.lean_plan === cache.lean_plan
-    @test other.lean_vals !== cache.lean_vals
-    @test_throws ArgumentError KW.share_lean_plan!(cache, PNM.KLULinSolveCache(A0))
-
-    A2 = SparseArrays.sparse([4.0 1.0 1.0; 1.0 4.0 1.0; 0.0 1.0 4.0])
-    @test_throws ArgumentError KW.set_lean_plan!(PNM.KLULinSolveCache(A2), plan)
-    PNM.symbolic_factor!(other, A2)
-    @test !KW.has_lean_plan(other)
-end
-
-@testset "KLULinSolveCache lean drop, pivoted factor and pause" begin
-    A0 = SparseArrays.sparse([4.0 1.0 0.0; 1.0 4.0 1.0; 0.0 1.0 4.0])
-    b = [1.0, 2.0, 3.0]
-    plan = KW.build_lean_plan(A0)
-    cache = PNM.KLULinSolveCache(A0)
-    KW.set_lean_plan!(cache, plan)
-    PNM.full_factor!(cache, A0)
-    @test KW.lean_active(cache)
-
-    KW.drop_numeric!(cache)
-    @test !KW.lean_active(cache) && !PNM.is_factored(cache)
-    @test KW.has_lean_plan(cache)
-    PNM.numeric_refactor!(cache, A0)
-    @test KW.lean_active(cache)
-
-    # Pivoted: KLU's own factors, so tsolve!/condest! work; the plan stays for later.
-    KW.pivoted_factor!(cache, A0)
-    @test !KW.lean_active(cache) && cache.numeric != C_NULL
-    @test PNM.tsolve!(cache, copy(b)) ≈ transpose(Matrix(A0)) \ b
-    @test isfinite(PNM.condest!(cache, A0))
-    @test KW.has_lean_plan(cache)
-    @test _counts(cache) == (2, 0, 0, 0)
-
-    # Paused: refactors stay on KLU (a lean factorization in place is dropped first).
-    PNM.numeric_refactor!(cache, A0)
-    @test KW.lean_active(cache)
-    KW.pause_lean!(cache, true)
-    @test !KW.lean_active(cache) && cache.numeric == C_NULL
-    PNM.numeric_refactor!(cache, A0)
-    @test !KW.lean_active(cache) && cache.numeric != C_NULL
-    PNM.numeric_refactor!(cache, A0)
-    @test _counts(cache) == (3, 0, 0, 0)
-    @test PNM.solve!(cache, copy(b)) ≈ Matrix(A0) \ b
-    KW.pause_lean!(cache, false)
-    PNM.numeric_refactor!(cache, A0)
-    @test KW.lean_active(cache)
-    @test _counts(cache) == (4, 0, 0, 0)
-    KW.pause_lean!(cache, true)
-    KW.set_lean_plan!(cache, plan)
-    PNM.numeric_refactor!(cache, A0)
-    @test KW.lean_active(cache)
-end
-
-# Every column of a dense 4x4 pattern, explicit zeros kept.
-_dense_pattern(M) =
-    SparseArrays.sparse(repeat(1:4, 4), repeat(1:4; inner = 4), vec(M), 4, 4)
-
-@testset "KLULinSolveCache lean column swap" begin
-    # Columns 1-2 are a power-flow bus: PV (Q, θ) in the plan, REF (P, Q) after. The plan pivots
-    # the PV Q column on row 2 (its only entry), so the REF columns put an exact zero there.
-    pv = [0.0 10.0 1.0 -10.0; -1.0 2.0 -3.0 1.0; 0.0 -10.0 2.0 12.0; 0.0 -2.0 9.0 -1.0]
-    ref = copy(pv)
-    ref[:, 1] = [-1.0, 0.0, 0.0, 0.0]
-    ref[:, 2] = [0.0, -1.0, 0.0, 0.0]
-    A0 = _dense_pattern(pv)
-    A1 = _dense_pattern(ref)
-    plan = KW.build_lean_plan(A0)
-    cache = PNM.KLULinSolveCache(A0)
-    KW.set_lean_plan!(cache, plan)
-    PNM.symbolic_factor!(cache, A0)
-    PNM.numeric_refactor!(cache, A1)
-    @test !cache.lean_active
-    @test _counts(cache) == (1, 1, 0, 0)
-
-    KW.swap_lean_columns!(cache, plan, ((1, 2),))
-    @test cache.lean_plan.q != plan.q && cache.lean_plan.lrow === plan.lrow
-    PNM.numeric_refactor!(cache, A1)
-    @test cache.lean_active
-    @test _counts(cache) == (2, 1, 0, 0)
-    b = [1.0, 2.0, 3.0, 4.0]
-    @test PNM.solve!(cache, copy(b)) ≈ Matrix(A1) \ b
-    # Re-aligning invalidates the current lean factors; an empty set restores the plan.
-    KW.swap_lean_columns!(cache, plan, ())
-    @test cache.lean_plan === plan && !cache.lean_active
-    PNM.numeric_refactor!(cache, A0)
-    @test cache.lean_active
-    @test PNM.solve!(cache, copy(b)) ≈ Matrix(A0) \ b
-
-    # A pair whose columns differ in pattern stays in place.
-    sparse_pv = SparseArrays.sparse(pv)
-    other = PNM.KLULinSolveCache(sparse_pv)
-    p2 = KW.build_lean_plan(sparse_pv)
-    KW.set_lean_plan!(other, p2)
-    KW.swap_lean_columns!(other, p2, ((1, 2),))
-    @test other.lean_plan.q == p2.q
-    @test_throws ArgumentError KW.swap_lean_columns!(cache, p2, ())
-end
-
-@testset "KLULinSolveCache shared swapped plan keeps its own column order" begin
-    pv = [0.0 10.0 1.0 -10.0; -1.0 2.0 -3.0 1.0; 0.0 -10.0 2.0 12.0; 0.0 -2.0 9.0 -1.0]
-    ref = copy(pv)
-    ref[:, 1] = [-1.0, 0.0, 0.0, 0.0]
-    ref[:, 2] = [0.0, -1.0, 0.0, 0.0]
-    A0 = _dense_pattern(pv)
-    A1 = _dense_pattern(ref)
-    plan = KW.build_lean_plan(A0)
-    src = PNM.KLULinSolveCache(A0)
-    KW.set_lean_plan!(src, plan)
-    KW.swap_lean_columns!(src, plan, ((1, 2),))
-    dst = PNM.KLULinSolveCache(A0)
-    KW.share_lean_plan!(dst, src)
-    PNM.symbolic_factor!(dst, A0)
-    PNM.numeric_refactor!(dst, A1)
-    @test dst.lean_active
-
-    KW.swap_lean_columns!(src, plan, ((3, 4),))
-    @test dst.lean_plan.q !== src.lean_plan.q
-    @test dst.lean_plan.q != src.lean_plan.q
-    b = [1.0, 2.0, 3.0, 4.0]
-    @test PNM.solve!(dst, copy(b)) ≈ Matrix(A1) \ b
-end
-
-@testset "KLULinSolveCache deferred analysis and re-pivot" begin
-    A0 = SparseArrays.sparse([4.0 1.0 0.0; 1.0 4.0 1.0; 0.0 1.0 4.0])
-    b = [1.0, 2.0, 3.0]
-    plan = KW.build_lean_plan(A0)
-    cache = PNM.KLULinSolveCache(A0)
-    KW.defer_symbolic!(cache, A0)
-    KW.set_lean_plan!(cache, plan)
-    PNM.numeric_refactor!(cache, A0)
-    @test cache.lean_active && cache.symbolic == C_NULL && PNM.is_factored(cache)
-    @test PNM.solve!(cache, copy(b)) ≈ Matrix(A0) \ b
-    @test _counts(cache) == (1, 0, 0, 0)
-
-    # A lean solve the caller rejects re-pivots on the late analysis and pauses the plan.
-    KW.repivot!(cache, A0)
-    @test !cache.lean_active && cache.symbolic != C_NULL && cache.numeric != C_NULL
-    @test _counts(cache) == (1, 0, 1, 1)
-    @test PNM.tsolve!(cache, copy(b)) ≈ transpose(Matrix(A0)) \ b
-    PNM.numeric_refactor!(cache, A0)
-    @test !cache.lean_active
-    KW.repivot!(cache, A0)
-    @test _counts(cache) == (1, 0, 1, 1)
-
-    # A lean reject pays the deferred analysis in-line.
-    other = PNM.KLULinSolveCache(A0)
-    KW.defer_symbolic!(other, A0)
-    KW.set_lean_plan!(other, plan)
-    A1 = copy(A0)
-    A1[plan.p[1], plan.q[1]] = 1e-14
-    PNM.numeric_refactor!(other, A1)
-    @test !other.lean_active && other.numeric != C_NULL
-    @test _counts(other) == (1, 1, 0, 1)
-    @test PNM.solve!(other, copy(b)) ≈ Matrix(A1) \ b
-
-    # Without a plan the first numeric_refactor! analyzes; freed handles drop a pending one.
-    plain = PNM.KLULinSolveCache(A0)
-    KW.defer_symbolic!(plain, A0)
-    PNM.numeric_refactor!(plain, A0)
-    @test _counts(plain) == (0, 0, 0, 1)
-    @test PNM.solve!(plain, copy(b)) ≈ Matrix(A0) \ b
-    KW.defer_symbolic!(plain, A0)
-    finalize(plain)
-    @test_throws ErrorException PNM.numeric_refactor!(plain, A0)
 end
 
 function _lean_task(plan, A0, t)
@@ -535,7 +325,7 @@ end
 
 @testset "One lean plan shared by concurrent tasks" begin
     A0 = _lean_convection_diffusion(40)
-    plan = KW.build_lean_plan(A0)
+    plan = KW._build_lean_plan(A0)
     h = _lean_plan_hash(plan)
     serial = [_lean_task(plan, A0, t) for t in 1:4]
     tasks = [Threads.@spawn _lean_task(plan, A0, t) for t in 1:4]
@@ -549,7 +339,7 @@ end
     m = 40
     T = spdiagm(0 => fill(2.0, m), 1 => fill(-0.7, m - 1), -1 => fill(-1.3, m - 1))
     A0 = kron(sparse(1.0I, m, m), T) + kron(T, sparse(1.0I, m, m))
-    plan = KW.build_lean_plan(A0)
+    plan = KW._build_lean_plan(A0)
     phash(p) = hash(Tuple(getfield(p, f) for f in fieldnames(typeof(p))))
     h = phash(plan)
     function run(t)
@@ -572,64 +362,4 @@ end
     cmd = `$(Base.julia_cmd()) -t 4 --startup-file=no $project -e $script`
     output = read(ignorestatus(cmd), String)
     @test occursin("nthreads=4 same=true hash=true", output)
-end
-
-@testset "KLULinSolveCache swap_lean_columns! is idempotent" begin
-    pv = [0.0 10.0 1.0 -10.0; -1.0 2.0 -3.0 1.0; 0.0 -10.0 2.0 12.0; 0.0 -2.0 9.0 -1.0]
-    ref = copy(pv)
-    ref[:, 1] = [-1.0, 0.0, 0.0, 0.0]
-    ref[:, 2] = [0.0, -1.0, 0.0, 0.0]
-    A0 = _dense_pattern(pv)
-    A1 = _dense_pattern(ref)
-    plan = KW.build_lean_plan(A0)
-    cache = PNM.KLULinSolveCache(A0)
-    KW.set_lean_plan!(cache, plan)
-    PNM.symbolic_factor!(cache, A0)
-    pairs(on) = ((2i - 1, 2i) for i in 1:2 if on[i])
-    swap!(on) = KW.swap_lean_columns!(cache, plan, pairs(on))
-
-    # No swaps over the plan's own order: factors stay.
-    PNM.numeric_refactor!(cache, A0)
-    @test cache.lean_active
-    swap!((false, false))
-    @test cache.lean_active && cache.lean_plan === plan
-
-    swap!((true, false))
-    q1 = copy(cache.lean_plan.q)
-    @test q1 != plan.q && !cache.lean_active
-    PNM.numeric_refactor!(cache, A1)
-    @test cache.lean_active
-    # The same pairs keep the order, the plan object and the numeric factors.
-    held = cache.lean_plan
-    swap!((true, false))
-    @test cache.lean_plan === held && cache.lean_active
-    @test PNM.solve!(cache, [1.0, 2.0, 3.0, 4.0]) ≈ Matrix(A1) \ [1.0, 2.0, 3.0, 4.0]
-    # A repeated call allocates nothing.
-    on = (true, false)
-    swap!(on)
-    @test iszero(@allocated swap!(on))
-
-    # A changed pair set swaps again.
-    swap!((false, true))
-    @test cache.lean_plan !== held && !cache.lean_active
-    @test cache.lean_plan.q != q1
-    swap!((false, false))
-    @test cache.lean_plan === plan
-
-    # A call that throws mid-loop leaves no partial record of installed swaps.
-    @test_throws BoundsError KW.swap_lean_columns!(cache, plan, ((3, 4), (9, 9)))
-    KW.swap_lean_columns!(cache, plan, ((3, 4),))
-    @test cache.lean_plan !== plan
-    swap!((false, false))
-
-    # A pair whose columns differ in pattern is skipped, so the order stays the plan's.
-    sparse_pv = SparseArrays.sparse(pv)
-    other = PNM.KLULinSolveCache(sparse_pv)
-    p2 = KW.build_lean_plan(sparse_pv)
-    KW.set_lean_plan!(other, p2)
-    PNM.symbolic_factor!(other, sparse_pv)
-    PNM.numeric_refactor!(other, sparse_pv)
-    @test other.lean_active
-    KW.swap_lean_columns!(other, p2, ((1, 2),))
-    @test other.lean_plan.q == p2.q && other.lean_active
 end

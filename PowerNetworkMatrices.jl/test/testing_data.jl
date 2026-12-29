@@ -570,10 +570,7 @@ function build_hvdc_with_small_island()
 
     line17 = Line(; input_basis = u"CU",
         name = "Line17",
-        available = true,
-        
-        
-        arc = Arc(; from = bus15, to = bus16),
+        available = true, arc = Arc(; from = bus15, to = bus16),
         r = 0.00281, # Per-unit
         x = 0.0281, # Per-unit
         b = (from = 0.00356, to = 0.00356), # Per-unit
@@ -583,10 +580,7 @@ function build_hvdc_with_small_island()
     add_component!(sys, line17)
     line18 = Line(; input_basis = u"CU",
         name = "Line18",
-        available = true,
-        
-        
-        arc = Arc(; from = bus15, to = bus17),
+        available = true, arc = Arc(; from = bus15, to = bus17),
         r = 0.00281, # Per-unit
         x = 0.0281, # Per-unit
         b = (from = 0.00356, to = 0.00356), # Per-unit
@@ -1158,10 +1152,7 @@ function _add_test_line!(sys, name, arc, r, x)
         sys,
         Line(; input_basis = u"CU",
             name = name,
-            available = true,
-            
-            
-            arc = arc,
+            available = true, arc = arc,
             r = r,
             x = x,
             b = (from = 0.0, to = 0.0),
@@ -1188,7 +1179,7 @@ function _mk_detached_pst_fixture()
     )
     function _mk_fixture_line(name)
         return Line(; input_basis = u"CU",
-            name = name, available = true, 
+            name = name, available = true,
             arc = Arc(; from = b1, to = b2),
             r = 0.0, x = 0.1, b = (from = 0.0, to = 0.0), rating = 1.0,
             angle_limits = (min = -1.5, max = 1.5),
@@ -1199,7 +1190,7 @@ function _mk_detached_pst_fixture()
             name = name,
             circuit = PSY.TransformerCircuit(; input_basis = u"CU",
                 arc = Arc(; from = b1, to = b2), tap = 1.0, alpha = α,
-                available = true, 
+                available = true,
                 rating = 1.0, base_power = 100.0, base_voltage_primary = 230.0,
                 r = 0.0, x = 0.2,
             ),
@@ -1259,7 +1250,7 @@ function _mk_line_pst_parallel_system(; pst_r = 0.0, pst_x = 0.2)
         add_component!(
             sys,
             Line(; input_basis = u"CU",
-                name = name, available = true, 
+                name = name, available = true,
                 arc = arc, r = 0.0, x = 0.1,
                 b = (from = 0.0, to = 0.0), rating = 1.0,
                 angle_limits = (min = -1.5, max = 1.5),
@@ -1410,7 +1401,7 @@ function compensated_sys5(x; bypassed = false)
     add_component!(
         sys,
         SeriesCompensator(;
-            name = "compensator", available = true, 
+            name = "compensator", available = true,
             arc = compensator_arc, r = 0.0, x = x,
             rating = get_rating(line, u"SU"), bypassed = bypassed, input_basis = u"CU",
         ),
@@ -1432,7 +1423,7 @@ function _bm_add_pst!(sys, name, arc, x, α)
     PSY.add_component!(sys,
         PSY.TwoWindingTransformer(; input_basis = u"CU", name = name,
             circuit = PSY.TransformerCircuit(; input_basis = u"CU", arc = arc, tap = 1.0,
-                alpha = α, available = true, 
+                alpha = α, available = true,
                 rating = 1.0, base_power = 100.0,
                 base_voltage_primary = 230.0, r = 0.0, x = x),
             magnetizing_shunt = Complex(0.0, 0.0)))
@@ -1585,7 +1576,7 @@ function build_degenerate_3wt_system()
     PSY.add_component!(
         sys,
         PSY.Line(; input_basis = u"CU",
-            name = "zi_line", available = true, 
+            name = "zi_line", available = true,
             arc = zi_arc, r = 0.0, x = 1.0e-5,
             b = (from = 0.0, to = 0.0), rating = 10.0,
             angle_limits = (min = -1.57, max = 1.57),
@@ -1607,10 +1598,7 @@ function _add_parallel_line!(sys, base, r_scale; x_scale = 1.0)
     dup = PSY.Line(;
         input_basis = u"CU",
         name = "dup",
-        available = true,
-        
-        
-        arc = PSY.get_arc(base),
+        available = true, arc = PSY.get_arc(base),
         r = r_scale * PSY.get_r(base, u"Ω"),
         x = x_scale * PSY.get_x(base, u"Ω"),
         b = (from = 0.0, to = 0.0),
@@ -1894,4 +1882,23 @@ function _two_subnetwork_corridor()
         ("L1012", 10, 12, 0.15), ("L1314", 13, 14, 0.05))
     switches = (_CORRIDOR_SWITCHES..., ("s1013", 10, 13), ("s1412", 14, 12))
     return _add_node_breaker_branches!(sys, buses, lines, switches, Dict{String, Float64}())
+end
+
+function klu_factored(A; btf = true)
+    F = PNM.KLULinSolveCache(A; btf = btf)
+    PNM.factor!(F, A)
+    return F
+end
+
+function aa_factored(A)
+    F = PNM.AAFactorCache(A)
+    PNM.factor!(F, A)
+    return F
+end
+
+# Factor with new pivots, whatever the cache held.
+function fresh_factor!(F, A)
+    PNM.start_sequence!(F; fresh = true)
+    PNM.factor!(F, A)
+    return F
 end

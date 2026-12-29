@@ -108,5 +108,6 @@ Fall back to KLU if MKLPardiso is unavailable.
 
 ## Related Topics
 
+  - [Reuse a Sparse Factorization](@ref) - Factor many matrices with the same pattern
   - [How to Compute Network Matrices](@ref) - Learn how to use these solvers
   - [PTDF matrix](@ref) - Detailed walkthrough with solver comparisons

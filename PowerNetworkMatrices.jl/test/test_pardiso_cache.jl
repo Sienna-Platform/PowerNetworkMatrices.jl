@@ -25,9 +25,9 @@ end
             cache = PNM.PardisoLinSolveCache(M)
             @test typeof(cache) == PNM.PardisoLinSolveCache{T}
             @test !PNM.is_factored(cache)
-            PNM.full_factor!(cache, M)
+            PNM.factor!(cache, M)
             @test PNM.is_factored(cache)
-            klu = PNM.klu_factorize(M)
+            klu = klu_factored(M)
             b = randn(rng, T, size(M, 1))
             x = copy(b)
             PNM.solve!(cache, x)
@@ -48,10 +48,10 @@ end
     if _mkl_ready()
         Y = _complex_ybus_block()
         cache = PNM.PardisoLinSolveCache(Y)
-        PNM.full_factor!(cache, Y)
-        # Same object, new values: the GA solver refactors this way.
+        PNM.factor!(cache, Y)
+        # Same object, new values.
         SparseArrays.nonzeros(Y) .*= (1.0 + 0.5im)
-        PNM.numeric_refactor!(cache, Y)
+        PNM.factor!(cache, Y)
         b = ones(ComplexF64, size(Y, 1))
         x = copy(b)
         PNM.solve!(cache, x)
@@ -60,11 +60,11 @@ end
         Y2 = copy(Y)
         SparseArrays.nonzeros(Y2)[1] = 0
         SparseArrays.dropzeros!(Y2)
-        @test_throws ArgumentError PNM.numeric_refactor!(cache, Y2)
+        @test_throws ArgumentError PNM.factor!(cache, Y2)
 
         A32 = SparseArrays.SparseMatrixCSC{Float64, Int32}(_pardiso_real_block())
         c32 = PNM.PardisoLinSolveCache(A32)
-        PNM.full_factor!(c32, A32)
+        PNM.factor!(c32, A32)
         b32 = ones(size(A32, 1))
         x32 = copy(b32)
         PNM.solve!(c32, x32)
@@ -74,45 +74,20 @@ end
     end
 end
 
-@testset "PardisoLinSolveCache: a floating complex island is detectable" begin
-    if _mkl_ready()
-        L = _floating_complex_ring(4)
-        v = ComplexF64.(1:4)
-        detected = try
-            cache = PNM.PardisoLinSolveCache(L)
-            PNM.full_factor!(cache, L)
-            x = L * v
-            PNM.solve!(cache, x)
-            !(all(isfinite, x) &&
-                LinearAlgebra.norm(x - v) <= 1e-6 * LinearAlgebra.norm(v))
-        catch e
-            typeof(e) == Pardiso.PardisoException ||
-                typeof(e) == Pardiso.PardisoPosDefException
-        end
-        @test detected
-    end
-end
-
-@testset "PardisoLinSolveCache: factorization_ok and solve_w_refinement" begin
+@testset "PardisoLinSolveCache: factor! and solve_w_refinement" begin
     if _mkl_ready()
         for M in (_pardiso_real_block(), _complex_ybus_block())
             T = eltype(M)
-            cache = PNM.make_linear_solver_cache(PNM.MKLPardisoSolver(), M)
+            cache = PNM.LinearSolverCache(PNM.MKLPardisoSolver(), M)
             @test cache isa PNM.PardisoLinSolveCache{T}
-            PNM.full_factor!(cache, M)
-            @test PNM.factorization_ok(cache, M)
+            @test PNM.factor!(cache, M) == PNM.Pivoting.FRESH
             b = ones(T, size(M, 1))
             x = PNM.solve_w_refinement(cache, M, b)
             @test x !== b && isapprox(M * x, b; rtol = 1e-9)
         end
         L = _floating_complex_ring(4)
-        flagged = try
-            cache = PNM.make_linear_solver_cache(PNM.MKLPardisoSolver(), L)
-            PNM.full_factor!(cache, L)
-            !PNM.factorization_ok(cache, L)
-        catch e
-            e isa Pardiso.PardisoException || e isa Pardiso.PardisoPosDefException
-        end
-        @test flagged
+        cache = PNM.LinearSolverCache(PNM.MKLPardisoSolver(), L)
+        @test_throws LinearAlgebra.SingularException PNM.factor!(cache, L)
+        @test !PNM.is_factored(cache)
     end
 end

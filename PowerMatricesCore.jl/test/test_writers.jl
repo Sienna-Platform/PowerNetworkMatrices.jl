@@ -85,6 +85,8 @@ function _base_records()
         merged_from = [99],
         merged_to = [1],
         irreducible_buses = [2],
+        retained_from = [1],
+        retained_to = [2],
     )
 end
 
@@ -180,6 +182,7 @@ const _HOSTILE_RECORDS = [
     "reduction/merged_from" => (merged_from = [99, 99], merged_to = [1, 1]),
     "irreducible_buses holds bus 55" => (irreducible_buses = [55],),
     "reduction/irreducible_buses" => (irreducible_buses = [2, 2],),
+    "reduction/retained holds arc (2, 1)" => (retained_from = [2], retained_to = [1]),
 ]
 
 @testset "Writers: reduction group rejects hostile records" begin

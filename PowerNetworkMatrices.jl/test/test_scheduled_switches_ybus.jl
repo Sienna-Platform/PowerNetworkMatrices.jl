@@ -38,10 +38,7 @@ function _sys_with_open_stub_switch()
     PSY.add_component!(sys, arc)
     line = PSY.Line(; input_basis = u"CU",
         name = "stub_line",
-        available = true,
-        
-        
-        arc = arc,
+        available = true, arc = arc,
         r = 0.01,
         x = 0.1,
         b = (from = 0.0, to = 0.0),
@@ -228,6 +225,8 @@ end
                 Logging.Warn PNM.Ybus(sys; kwargs...)
         @test _has_arc(ybus, arc)
         @test _exempt_buses(ybus) == pins
+        @test PNM.get_retained_zero_impedance_arcs(PNM.get_network_reduction_data(ybus)) ==
+              Set([arc])
     end
 
     # Each switch warns once.

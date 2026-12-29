@@ -7,7 +7,13 @@ const MODF_ISLANDING_TOLERANCE = 1e-10
 # returned exactly. Sparsification only pays off — and is only wanted — at scale.
 const AUTO_TOLERANCE_BUS_LIMIT = 2000
 
-# Singleton types for linear solver dispatch, enabling compile-time method resolution.
+# Right-hand sides that one `left_solve!` or `right_solve!` pass of `HalfSolves` solves.
+const HALF_SOLVE_WIDTH = 16
+
+"""
+Supertype of the linear solver backends. [`linear_solver_backend`](@ref) returns one.
+Each backend is a singleton type, so that dispatch resolves it at compile time.
+"""
 abstract type LinearSolverType end
 struct KLUSolver <: LinearSolverType end
 struct DenseSolver <: LinearSolverType end

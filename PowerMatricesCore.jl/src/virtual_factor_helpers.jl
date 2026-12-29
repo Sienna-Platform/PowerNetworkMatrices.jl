@@ -1,31 +1,16 @@
 # --- Factorization creation (solver dispatch) ---
 
 function _create_factorization(
-    ::KLUSolver,
+    backend::LinearSolverType,
     ABA::SparseArrays.SparseMatrixCSC{Float64, Int},
 )
-    return klu_factorize(ABA)
+    F = LinearSolverCache(backend, ABA)
+    factor!(F, ABA)
+    return F
 end
 
 function _create_factorization(
-    ::AppleAccelerateLUSolver,
-    ABA::SparseArrays.SparseMatrixCSC{Float64, Int},
-)
-    _has_apple_accelerate_backend() || error(_apple_accelerate_unavailable_error())
-    return AccelerateWrapper.aa_factorize(ABA)
-end
-
-function _create_factorization(
-    ::MKLPardisoSolver,
-    ABA::SparseArrays.SparseMatrixCSC{Float64, Int},
-)
-    cache = PardisoLinSolveCache(ABA)
-    full_factor!(cache, ABA)
-    return cache
-end
-
-function _create_factorization(
-    solver::LinearSolverType,
+    solver::DenseSolver,
     ::SparseArrays.SparseMatrixCSC{Float64, Int},
 )
     return error(
@@ -34,17 +19,10 @@ function _create_factorization(
     )
 end
 
-# --- In-place solves (backend dispatch) ---
-# Both overloads solve in place (zero-allocation hot path). KLU and Apple
-# Accelerate are the only supported backends; adding a new backend requires
-# extending this method.
-function _solve_factorization(K::KLULinSolveCache{Float64}, b::VecOrMat{Float64})
-    solve!(K, b)
-    return b
-end
+# --- In-place solves ---
 
-function _solve_factorization(K::AAFactorCache, b::VecOrMat{Float64})
-    AccelerateWrapper.solve!(K, b)
+function _solve_factorization(K::LinearSolverCache, b::VecOrMat{Float64})
+    solve!(K, b)
     return b
 end
 
