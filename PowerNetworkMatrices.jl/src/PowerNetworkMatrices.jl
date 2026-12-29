@@ -134,6 +134,7 @@ import PowerMatricesCore:
     LinearSolverCache,
     KLULinSolveCache,
     klu_factorize,
+    QRLinSolveCache,
     symbolic_factor!,
     numeric_refactor!,
     full_factor!,

@@ -37,6 +37,7 @@ import .KLUWrapper:
 include("AccelerateWrapper/AccelerateWrapper.jl")
 import .AccelerateWrapper: AAFactorCache, aa_factorize
 
+include("qr_cache.jl")
 include("linalg_settings.jl")
 include("pardiso_cache.jl")
 include("solver_dispatch.jl")
