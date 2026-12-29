@@ -38,8 +38,8 @@ Only KLU reuses pivots. Accelerate and MKL Pardiso always return `FRESH`, and te
 with one solve.
 
 Throws `DimensionMismatch` or `ArgumentError` for another size or pattern, and the present
-factor stays. Throws `ArgumentError` for a `NaN` or `Inf` in `A` where the call selects new
-pivots, and `SingularException` when new pivots also fail; `F` then has no factor.
+factor stays. Throws `ArgumentError` for a `NaN` or `Inf` in `A`, and `SingularException`
+when new pivots also fail; `F` then has no factor.
 """
 function factor! end
 
@@ -137,9 +137,14 @@ end
 
 # --- Argument checks of all caches ---
 
-function _check_finite(nzval::AbstractVector)
-    all(isfinite, nzval) ||
-        throw(ArgumentError("the matrix holds a NaN or an Inf."))
+# `0 * v` is `NaN` for a `NaN` or an `Inf`. The sum has no branch, so it costs less than
+# `all(isfinite, nzval)`.
+function _check_finite(nzval::AbstractVector{T}) where {T}
+    s = zero(T)
+    @inbounds @simd for k in eachindex(nzval)
+        s += 0 * nzval[k]
+    end
+    isfinite(s) || throw(ArgumentError("the matrix holds a NaN or an Inf."))
     return nothing
 end
 
@@ -203,7 +208,8 @@ const SINGULAR_PROBE_RTOL = 1e-6
 # Some libraries return finite values for a singular matrix. Solve `A x = A v` for a known `v`
 # and compare.
 function _probe_passes(F::LinearSolverCache, A::SparseArrays.SparseMatrixCSC{T}) where {T}
-    v = T.(1:size(A, 2))
+    n = size(A, 2)
+    v = T.((1:n) ./ n)
     x = A * v
     solve!(F, x)
     all(isfinite, x) || return false

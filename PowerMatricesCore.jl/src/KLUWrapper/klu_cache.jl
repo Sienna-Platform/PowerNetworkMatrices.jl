@@ -691,8 +691,10 @@ function factor!(
         _check_matrix(F, A, "factor!")
         F.value_epoch += 1
         F.source = _NOT_FACTORED
-        state = F.next
         nzval = nonzeros(A)
+        # A `NaN` that reaches no pivot passes the pivot test.
+        _check_finite(nzval)
+        state = F.next
         if state == _TRY_STATIC
             _static_factor!(F, nzval) && return Pivoting.REUSED
         elseif state == _TRY_KEPT
@@ -753,7 +755,6 @@ end
 function _new_pivots!(F::KLULinSolveCache{Tv, Ti}, nzval::Vector{Tv}) where {Tv, Ti}
     # Stays when this call throws.
     F.next = _NO_ORDER
-    _check_finite(nzval)
     _drop_numeric!(F)
     F.symbolic == C_NULL && _analyze!(F)
     common = _common(F)

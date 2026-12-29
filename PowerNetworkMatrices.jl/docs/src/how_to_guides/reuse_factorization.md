@@ -44,7 +44,7 @@ factor with one solve.
 | Case                                                   | What happens                                                  |
 |:------------------------------------------------------ |:------------------------------------------------------------- |
 | The matrix is singular                                 | `SingularException`. `F` then has no factor.                  |
-| A `NaN` or `Inf`, where the call selects new pivots    | `ArgumentError`.                                              |
+| A `NaN` or `Inf` in the matrix                         | `ArgumentError`. `F` then has no factor.                      |
 | Another size or another pattern                        | `DimensionMismatch` or `ArgumentError`. `F` keeps its factor. |
 | `PNM.solve!` without a factor                          | `ErrorException`. It never returns an old result.             |
 | A second task uses `F` while a first one does          | `ErrorException`.                                             |
@@ -80,9 +80,12 @@ factor!(F, A)
 ```
 
 If two columns exchange their roles for one solve, give the pairs as `exchange`. The next
-`start_sequence!` returns to the held order. Without the pairs the result is still correct:
-the pivot test fails, and the call returns `REPLACED`. `fresh = true` ignores the held order
-for one sequence.
+`start_sequence!` returns to the held order. The pairs only save work. Without them the pivot
+test decides, and a call that rejects the held order returns `REPLACED`. `fresh = true` ignores
+the held order for one sequence.
+
+A factorization on the held order supports `PNM.solve!`, `tsolve!` and `condest!`.
+`PNM.solve_sparse!` throws an `ErrorException` there. Use a cache without a held order for it.
 
 ## Several tasks
 

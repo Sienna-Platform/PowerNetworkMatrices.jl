@@ -191,7 +191,7 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         @test !PMC.is_factored(F)
     end
 
-    @testset "NaN and Inf are an ArgumentError before new pivots" begin
+    @testset "NaN and Inf are an ArgumentError" begin
         A = _ct_small(Tv, Ti)
         for v in (NaN, Inf), hold in (false, true)
             bad = _ct_small(Tv, Ti, v)
@@ -202,8 +202,20 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
             end
             @test_throws ArgumentError PMC.factor!(F, bad)
             @test !PMC.is_factored(F)
-            @test PMC.factor!(F, A) == PMC.Pivoting.FRESH
+            # The current pivots stay.
+            if hold && reuses
+                @test PMC.factor!(F, A) == PMC.Pivoting.REUSED
+            else
+                @test PMC.factor!(F, A) == PMC.Pivoting.FRESH
+            end
         end
+        # This entry is in the last column to eliminate, so it reaches no pivot test.
+        U = _ct_matrix(Tv, Ti, [2 1; 0 3])
+        F = new_cache(U)
+        PMC.remember_order!(F, U; last_columns = [1, 2])
+        U[1, 2] = NaN
+        @test_throws ArgumentError PMC.factor!(F, U)
+        @test !PMC.is_factored(F)
     end
 
     @testset "after REPLACED the next factor! keeps the new pivots" begin
