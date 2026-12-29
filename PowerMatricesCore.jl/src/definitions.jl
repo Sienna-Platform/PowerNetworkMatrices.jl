@@ -19,7 +19,10 @@ struct KLUSolver <: LinearSolverType end
 struct DenseSolver <: LinearSolverType end
 struct MKLPardisoSolver <: LinearSolverType end
 struct AppleAccelerateLUSolver <: LinearSolverType end
+struct SparseQRSolver <: LinearSolverType end
 
+# The solvers of the network matrices. `SparseQRSolver` is not one of them: it gives a
+# least-squares solution for a singular matrix, and a network matrix needs the error.
 const SUPPORTED_LINEAR_SOLVERS =
     ("KLU", "MKLPardiso", "AppleAccelerateLU", "Dense")
 

@@ -3,8 +3,8 @@
 
 """
 Supertype of the cached sparse factorizations (`KLULinSolveCache`, `AAFactorCache`,
-`PardisoLinSolveCache`). Build one with `LinearSolverCache(backend, A; single_block = false)`,
-which does not factor. The sparsity pattern of `A` is then fixed. `single_block = true` makes
+`PardisoLinSolveCache`, `QRLinSolveCache`). Build one with
+`LinearSolverCache(backend, A; single_block = false)`, which does not factor. The sparsity pattern of `A` is then fixed. `single_block = true` makes
 KLU factor `A` as one block, which `HalfSolves` needs; the other backends ignore it.
 
 One object is for one task at a time: a second task gets an error.
@@ -31,7 +31,10 @@ Factor `A`, which has the pattern of `F`:
     sequence.
   - `FRESH`: there were no pivots to test.
 
-Only KLU reuses pivots. Accelerate and MKL Pardiso always return `FRESH`.
+Only KLU reuses pivots. The other backends always return `FRESH`.
+
+A sparse QR cache accepts a singular matrix: `solve!` then gives a least-squares solution. For the
+other backends, these rules apply.
 
 `A` is singular when a pivot is exactly zero, or when a probe solve fails: `A x = A v` for a
 known `v` must return `v`. KLU probes only new pivots with a ratio below `eps(Float64)`, so it
@@ -65,7 +68,8 @@ function remember_order! end
     start_sequence!(F; exchange = (), fresh = false) -> F
 
 Start the matrices of one solve on the held order. The results then depend only on this order,
-the arguments and the matrices that follow. `F` is not factored after the call.
+the arguments and the matrices that follow. `F` is not factored after the call. On Accelerate, two
+factorizations of one matrix can differ in the last bits, because the library uses several threads.
 
 `exchange` lists pairs of columns that exchange their roles until the next sequence. A pair
 whose columns differ in pattern stays in place; the pivot test judges the result.
@@ -253,6 +257,13 @@ function _check_pattern(
     colptr::Vector, rowval::Vector, A::SparseArrays.SparseMatrixCSC, op::AbstractString,
 )
     _check_size(length(colptr) - 1, A, op)
+    return _check_entries(colptr, rowval, A, op)
+end
+
+# The part of `_check_pattern` that a matrix with more rows than columns also needs.
+function _check_entries(
+    colptr::Vector, rowval::Vector, A::SparseArrays.SparseMatrixCSC, op::AbstractString,
+)
     Acolptr = SparseArrays.getcolptr(A)
     Arowval = rowvals(A)
     (

@@ -25,7 +25,7 @@ const EXPORTED_SOLVER_NAMES = [
 # A name is a solver name when the solver files of PowerMatricesCore define it.
 const SOLVER_FILES = [
     "linear_solver_cache.jl", "linalg_settings.jl", "half_solves.jl",
-    "iterative_refinement.jl", "pardiso_cache.jl", "solver_dispatch.jl",
+    "iterative_refinement.jl", "pardiso_cache.jl", "qr_cache.jl", "solver_dispatch.jl",
     "KLUWrapper", "AccelerateWrapper",
 ]
 

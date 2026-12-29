@@ -58,6 +58,7 @@ function _mkl_is_available end
 # The platform rules of the backends. An empty string means that the backend works.
 _missing_requirement(::KLUSolver, platform)::String = ""
 _missing_requirement(::DenseSolver, platform)::String = ""
+_missing_requirement(::SparseQRSolver, platform)::String = ""
 
 function _missing_requirement(::AppleAccelerateLUSolver, platform)::String
     if !platform.apple
@@ -96,9 +97,10 @@ is_available(backend::LinearSolverType) =
     linear_solver_backend(backend::LinearSolverType) -> LinearSolverType
 
 Return the linear solver backend for `name` (`"KLU"`, `"AppleAccelerateLU"`,
-`"MKLPardiso"` or `"Dense"`). Without an argument, return the default backend of this
-computer. Throw an error that says what is missing when the backend does not work on this
-computer.
+`"MKLPardiso"`, `"Dense"` or `"SparseQR"`). Without an argument, return the default backend of
+this computer. `"SparseQR"` gives least-squares solutions, also for a singular matrix; the network
+matrices do not accept it. Throw an error that says what is missing when the backend does not
+work on this computer.
 """
 function linear_solver_backend(backend::LinearSolverType)
     requirement = _missing_requirement(backend, _host_platform())
@@ -106,8 +108,10 @@ function linear_solver_backend(backend::LinearSolverType)
     return backend
 end
 
-linear_solver_backend(name::AbstractString) =
-    linear_solver_backend(resolve_linear_solver(String(name)))
+function linear_solver_backend(name::AbstractString)
+    name == "SparseQR" && return SparseQRSolver()
+    return linear_solver_backend(resolve_linear_solver(String(name)))
+end
 
 linear_solver_backend() = linear_solver_backend(_default_linear_solver())
 
