@@ -217,7 +217,7 @@ end
           _ba_arc_value(BA_Matrix(ybus), nr, _arc_numbers(shifter))
 end
 
-@testset "get_dc_arc_susceptance: a zero-impedance tie between irreducible buses matches BA" begin
+@testset "get_dc_arc_susceptance: a zero-impedance tie included in irreducible_components matches BA" begin
     sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
     line = PSY.get_component(PSY.Line, sys, "Line13")
     PSY.set_r!(line, 0.0u"SU")
@@ -225,7 +225,7 @@ end
     arc = _arc_numbers(line)
     ybus = @test_logs (:warn, r"Line13 has r=0.0 and x=0.0") match_mode = :any Ybus(
         sys;
-        irreducible_components = bus_number_selector(collect(arc)),
+        irreducible_components = make_selector(PSY.Line, "Line13"),
     )
     nr = get_network_reduction_data(ybus)
     @test haskey(PNM.get_direct_branch_map(nr), arc)

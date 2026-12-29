@@ -1,10 +1,16 @@
-# Outage-protection set for VirtualMODF: buses whose loss would make an
+# Outage-protection set for VirtualMODF: buses and arcs whose loss would make an
 # outaged/monitored component non-queryable in the reduced network.
 
 # Add the buses of an outaged or monitored component. The bus rules are the
 # `irreducible_components` selector rules; a component type without a rule warns and is skipped.
+# An AC branch protects its buses only when the Ybus build stamps it, as for its arc.
 _accumulate_protected_buses!(buses::Set{Int}, c::_IrreducibleBusRuleComponent) =
     _add_component_buses!(buses, c)
+
+function _accumulate_protected_buses!(buses::Set{Int}, branch::PSY.ACTransmission)
+    _in_ybus(branch) && _add_component_buses!(buses, branch)
+    return
+end
 
 function _accumulate_protected_buses!(::Set{Int}, c::PSY.Component)
     @warn "Outage-monitored component $(typeof(c)) ($(PSY.get_name(c))) has no " *
@@ -39,11 +45,12 @@ end
     _collect_protected_buses(sys) -> Set{Int}
 
 Buses to protect so every `PSY.UnplannedOutage`'s outaged and monitored components
-remain queryable as arcs after reduction. Computed from `sys` alone (no `Ybus`
-needed) so the result can be folded into the irreducible set *before* the base
-`Ybus` (and its auto-applied zero-impedance reduction) is built — otherwise a
-monitored/outaged branch endpoint could be merged away by ZIBR before it is
-known to need protecting. Planned outages are not contingencies and protect nothing.
+remain queryable as arcs after reduction. The buses follow the `irreducible_components`
+selector rules; an AC branch the Ybus build does not stamp (unavailable, or an open switch)
+protects no bus. Computed from `sys` alone (no `Ybus` needed) so the result is known before
+the base `Ybus` (and its auto-applied zero-impedance reduction) is built. The branches whose
+arcs the merge keeps are `_contingency_relevant_branches`. Planned outages are not
+contingencies and protect nothing.
 """
 function _collect_protected_buses(sys::PSY.System)
     buses = Set{Int}()
@@ -88,9 +95,16 @@ _is_ward(::NetworkReduction) = false
 
 # A Ward reduction keeps only its study buses, so outage protection outside them protects
 # nothing; the Ward contingency coverage check rejects the branch contingencies it would lose.
-function _restrict_to_study_areas!(buses::Set{Int}, reductions::Vector{NetworkReduction})
+# `merge_map` maps each bus the zero-impedance reduction merged to the bus it merged into; a
+# bus is kept when that bus is a study bus.
+function _restrict_to_study_areas!(
+    buses::Set{Int},
+    reductions::Vector{NetworkReduction},
+    merge_map::Dict{Int, Int},
+)
     for ward in filter(_is_ward, reductions)
-        intersect!(buses, get_study_buses(ward))
+        study = Set(get_study_buses(ward))
+        filter!(bus -> get(merge_map, bus, bus) in study, buses)
     end
     return buses
 end
@@ -101,11 +115,13 @@ Reject a `WardReduction` whose study area does not contain every branch the MODF
 `study_buses` *defines* the network Ward retains, unlike the radial/degree-two irreducible
 set, which only exempts buses from elimination. A contingency on a branch outside it cannot
 survive: the arc is gone after the reduction, and every query for that contingency resolves
-to the base-case row.
+to the base-case row. `merge_map` maps each bus the zero-impedance reduction merged to the
+bus it merged into; a branch end counts as that bus.
 """
 function _validate_ward_contingency_coverage(
     reductions::Vector{NetworkReduction},
     sys::PSY.System,
+    merge_map::Dict{Int, Int},
 )
     wards = filter(_is_ward, reductions)
     isempty(wards) && return
@@ -117,7 +133,8 @@ function _validate_ward_contingency_coverage(
         for branch in relevant
             buses = Set{Int}()
             _add_arc_buses!(buses, branch)
-            issubset(buses, study) || push!(outside, PSY.get_name(branch))
+            all(bus -> get(merge_map, bus, bus) in study, buses) ||
+                push!(outside, PSY.get_name(branch))
         end
         isempty(outside) && continue
         sort!(outside)

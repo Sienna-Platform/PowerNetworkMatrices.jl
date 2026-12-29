@@ -131,3 +131,55 @@ end
     @test_throws TypeError Ybus(sys; irreducible_components = [8])
     @test_throws TypeError VirtualMODF(sys; irreducible_components = Set([8]))
 end
+
+_kept_arcs_of(ybus::Ybus) =
+    PNM.get_user_kept_arcs(PNM.get_reductions(get_network_reduction_data(ybus)))
+
+@testset "An unavailable branch included in irreducible_components keeps no arc, so a parallel jumper merges" begin
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    line = get_component(Line, sys, "Line1")
+    _add_test_line!(sys, "jumper", get_arc(line), 0.0, 1e-6)
+    set_available!(line, false)
+    plain = Ybus(sys)
+    included = Ybus(sys; irreducible_components = make_selector(Line, "Line1"))
+    merges = PNM.get_zero_impedance_merge_map(get_network_reduction_data(plain))
+    @test merges == Dict(2 => 1)
+    @test PNM.get_zero_impedance_merge_map(get_network_reduction_data(included)) == merges
+    @test included.data == plain.data
+end
+
+@testset "An open switch included in irreducible_components keeps no arc, so a parallel jumper merges" begin
+    sys = deepcopy(PSB.build_system(PSB.PSITestSystems, "c_sys14"))
+    arc = get_arc(get_component(Line, sys, "Line13"))
+    switch = _add_test_switch!(sys, "open_switch", arc)
+    _add_test_line!(sys, "jumper", arc, 0.0, 1e-6)
+
+    plain = Ybus(sys)
+    @test PNM.get_zero_impedance_merge_map(get_network_reduction_data(plain)) ==
+          Dict(11 => 10)
+    included = Ybus(
+        sys;
+        irreducible_components = make_selector(
+            PSY.DiscreteControlledACBranch,
+            "open_switch",
+        ),
+    )
+    nrd = get_network_reduction_data(included)
+    @test isempty(_kept_arcs_of(included))
+    @test isempty(PNM.get_user_kept_branches(PNM.get_reductions(nrd)))
+    @test PNM.get_zero_impedance_merge_map(nrd) ==
+          PNM.get_zero_impedance_merge_map(get_network_reduction_data(plain))
+    @test PNM.get_bus_axis(included) == PNM.get_bus_axis(plain)
+    @test PNM.get_arc_axis(included) == PNM.get_arc_axis(plain)
+    @test included.data == plain.data
+
+    closed = Ybus(
+        sys;
+        irreducible_components = make_selector(
+            PSY.DiscreteControlledACBranch,
+            "open_switch",
+        ),
+        closed_switches = [switch],
+    )
+    @test _kept_arcs_of(closed) == Set([_arc_numbers(switch)])
+end

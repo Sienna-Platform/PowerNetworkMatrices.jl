@@ -182,16 +182,22 @@ Build a VirtualMODF from a PowerSystems System. Automatically registers all
 `PSY.UnplannedOutage` supplemental attributes found in the system. Planned outages
 are not contingencies and are ignored.
 
-The buses of every outaged component and the components each outage declares
-monitored (`get_monitored_components`) are automatically added to the irreducible
-set before the base `Ybus` is built. `WardReduction.study_buses` define the
-retained network rather than exempting buses, so — when outages are
-auto-registered (`automatically_register_outages`) — they are validated against
-the contingencies and a branch outside the study area is an error, not silently
-covered. This is mandatory: the
-ABA/Woodbury solve runs on the reduced network, so a branch in a contingency must
-survive every reduction step, including the zero-impedance reduction that is
-auto-applied during `Ybus` construction.
+The buses of every outaged component and of the components each outage declares monitored
+(`get_monitored_components`) join the irreducible set of the radial and degree-two
+reductions. Under a `WardReduction`, which keeps nothing outside its study buses, only those
+that are, or merge into, a study bus join it. The outaged and monitored AC branches the Ybus
+build stamps also keep their arcs (each in-service winding, for a three-winding
+transformer): the zero-impedance reduction never merges the two ends of such an arc into one
+bus. An unavailable branch, or an open switch, is not in the network: it keeps no arc and
+protects no bus.
+
+`WardReduction.study_buses` define the retained network rather than exempting buses, so,
+when outages are auto-registered (`automatically_register_outages`), they are validated
+against the contingencies, and a branch outside the study area is an error.
+
+This protection is mandatory: the ABA/Woodbury solve runs on the reduced network, so a
+branch in a contingency must survive every reduction step, including the zero-impedance
+reduction that `Ybus` construction applies automatically.
 
 # Keyword Arguments
 - `linear_solver::String = _default_linear_solver()`: Linear solver for the
@@ -208,11 +214,12 @@ auto-applied during `Ybus` construction.
         `VirtualMODF` holds its own base-solve cache with this bound, so N workers can hold
         up to N times it.
 - `network_reductions::Vector{NetworkReduction}`: Network reductions to apply
-- `irreducible_components::IS.ComponentSelector`: Components whose buses the network reductions must
-        keep (see [`get_irreducible_bus_numbers`](@ref)). Default: `IS.make_selector()`
+- `irreducible_components::IS.ComponentSelector`: Components whose buses the radial,
+        degree-two and Ward reductions keep (see [`get_irreducible_bus_numbers`](@ref)),
+        and whose arcs and HVDC terminals the zero-impedance merge keeps apart, as for
+        [`Ybus`](@ref). The zero-impedance merge can still merge one of those buses into a
+        neighbour. Default: `IS.make_selector()`
 - `automatically_register_outages::Bool`: Register all system `PSY.UnplannedOutage` attributes (default: true)
-- `closed_switches`: passed to [`Ybus`](@ref), which includes the switches as closed and
-        keeps their buses out of the reductions
 """
 function VirtualMODF(
     sys::PSY.System;
@@ -225,6 +232,14 @@ function VirtualMODF(
     automatically_register_outages::Bool = true,
     kwargs...,
 )
+    if haskey(kwargs, :closed_switches)
+        throw(
+            ArgumentError(
+                "VirtualMODF does not support the keyword argument `closed_switches`; " *
+                "switches enter the network by their own status.",
+            ),
+        )
+    end
     user_irreducible = get_irreducible_bus_numbers(sys, irreducible_components)
     resolve_linear_solver(linear_solver)
 
@@ -233,31 +248,32 @@ function VirtualMODF(
     network_reductions, zero_impedance_reduction =
         _split_zero_impedance_reduction(network_reductions)
 
-    # Outage/monitored buses are auto-protected so contingency branches survive
-    # reduction. Collect them from `sys` before building the base Ybus and fold
-    # them into the irreducible set so the auto-applied zero-impedance reduction
-    # never merges away a monitored/outaged branch endpoint in the first place.
-    # Registering an outage with previously-unseen monitored components after
-    # construction shifts this set and requires rebuilding the MODF.
-    protected_buses =
-        _restrict_to_study_areas!(_collect_protected_buses(sys), network_reductions)
-    applied_irreducible = union(user_irreducible, protected_buses)
-
-    # Build the base Ybus with the combined irreducible set (zero-impedance reduction
-    # auto-applied here honors it); this is the starting point for further reductions.
+    # Outage/monitored buses and arcs are auto-protected so contingency branches survive
+    # reduction. The arcs are collected from `sys` before building the base Ybus so the
+    # auto-applied zero-impedance reduction never merges a monitored/outaged branch's
+    # ends into one bus. Registering an outage with previously-unseen monitored
+    # components after construction shifts these sets and requires rebuilding the MODF.
+    protected_buses = _collect_protected_buses(sys)
+    included_branches, kept_hvdc_terminals =
+        _included_kept_components(sys, irreducible_components)
     Ymatrix = _build_ybus(
         sys,
-        applied_irreducible;
+        user_irreducible,
+        union(included_branches, _contingency_relevant_branches(sys)),
+        kept_hvdc_terminals;
         network_reductions = NetworkReduction[zero_impedance_reduction],
         kwargs...,
     )
-
-    # radial/degree-two read the container's irreducible set (already seeded above by
-    # `_build_ybus`). Ward's `study_buses` defines the retained network rather
-    # than exempting buses, so it is validated against the contingencies — but only the ones
-    # this MODF will actually register.
+    # The zero-impedance merge does not read the exempt buses, so the protected buses join
+    # them after the build, once the merge map is known. A Ward reduction keeps only its
+    # study buses, so a protected bus is kept only when the bus it merged into is one.
+    # Ward's `study_buses` is also validated against the contingencies this MODF registers.
+    nrd = get_network_reduction_data(Ymatrix)
+    merge_map = get_zero_impedance_merge_map(nrd)
+    _restrict_to_study_areas!(protected_buses, network_reductions, merge_map)
+    union!(get_reduction_exempt_buses(get_reductions(nrd)), protected_buses)
     automatically_register_outages &&
-        _validate_ward_contingency_coverage(network_reductions, sys)
+        _validate_ward_contingency_coverage(network_reductions, sys, merge_map)
     for reduction in network_reductions
         Ymatrix = build_reduced_ybus(Ymatrix, sys, reduction)
     end

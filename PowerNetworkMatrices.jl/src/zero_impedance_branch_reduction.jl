@@ -11,9 +11,22 @@ An arc is treated as zero-impedance when *any individual* non-transformer branch
 on it has resistance within `resistance_tolerance` (`abs(r) <= resistance_tolerance`)
 and series admittance `abs(y) >= susceptance_threshold`, matching PSS(e). Examined
 per branch (not via the summed off-diagonal), so a zero-impedance jumper in
-parallel with a normal line still merges the buses. A bus in the user-supplied
-irreducible set survives; otherwise the bus with the stronger type survives (REF over
-PV over PQ), and the from-bus survives a tie.
+parallel with a normal line still merges the buses. The bus with the stronger type
+survives (REF over PV over PQ), and the from-bus survives a tie.
+
+Irreducible buses do not affect the merge: a pinned bus can be merged into another bus,
+and later reductions keep the bus it merged into. Branches included in
+`irreducible_components` do: the merge never joins the two ends of such an AC branch (or of a
+winding of such a three-winding transformer) into one bus, nor the two terminals of such a
+two-terminal HVDC line. A zero-impedance branch whose merge would do so is not merged and
+keeps its arc, with its reactance raised to `minimum_retained_impedance` when `r == x == 0`.
+A zero-impedance path that would join the two terminals of an available two-terminal HVDC
+line that `irreducible_components` does not include throws an `IS.DataFormatError`: include
+the line in `irreducible_components` to keep its terminals apart.
+
+Each switch passed as `Ybus(sys; closed_switches)` is kept like a branch included in
+`irreducible_components`: the merge never joins its two ends, and its buses can merge into
+other buses.
 
 # Fields
 - `susceptance_threshold::Float64 = ZERO_IMPEDANCE_BRANCH_YBUS_SUSCEPTANCE_THRESHOLD`
