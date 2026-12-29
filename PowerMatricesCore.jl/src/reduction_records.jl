@@ -12,9 +12,10 @@ const _REDUCTION_COLUMNS = (
     :removed_buses,
     :merged_from, :merged_to,
     :irreducible_buses,
+    :retained_from, :retained_to,
 )
 
-const _ReductionRecords = NamedTuple{_REDUCTION_COLUMNS, NTuple{16, Vector{Int}}}
+const _ReductionRecords = NamedTuple{_REDUCTION_COLUMNS, NTuple{18, Vector{Int}}}
 
 function _check_known_bus(name::String, bus::Int, i::Int, known::Set{Int})
     bus in known || error(
@@ -162,6 +163,18 @@ function _check_reduction_records(
     end
     _check_unique("reduction/irreducible_buses", rec.irreducible_buses)
     _check_known_buses("irreducible_buses", rec.irreducible_buses, known)
+    _check_same_length(
+        "reduction retained",
+        "retained_from" => rec.retained_from,
+        "retained_to" => rec.retained_to,
+    )
+    retained = collect(zip(rec.retained_from, rec.retained_to))
+    _check_unique("reduction/retained", retained)
+    for arc in retained
+        arc in arc_set || error(
+            "Factor file entry reduction/retained holds arc $arc, which is not on the arc axis.",
+        )
+    end
     return
 end
 

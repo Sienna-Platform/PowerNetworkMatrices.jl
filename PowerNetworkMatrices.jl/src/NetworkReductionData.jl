@@ -22,6 +22,7 @@ network reduction algorithms.
 - `boundary_bus_to_removed_arcs::Dict{Int, Set{Tuple{Int, Int}}}`: Maps boundary buses to the set of removed arcs connected to them
 - `added_admittance_map::Dict{Int, PSY.FixedAdmittance}`: Admittances added to buses during reduction
 - `added_arc_impedance_map::Dict{Tuple{Int, Int}, PSY.GenericArcImpedance}`: New arcs created during reduction
+- `retained_zero_impedance_arcs::Set{Tuple{Int, Int}}`: See [`get_retained_zero_impedance_arcs`](@ref)
 - `reductions::ReductionContainer`: Container tracking applied reduction algorithms
 - `removed_arc_reduction::Dict{Tuple{Int, Int}, Int}`: Maps each removed arc to the code of the reduction that removed it (see `REDUCTION_CODE_ZERO_IMPEDANCE`, `REDUCTION_CODE_RADIAL`, `REDUCTION_CODE_DEGREE_TWO`, `REDUCTION_CODE_WARD`). The arc key is in the bus numbering of that step
 - `removed_arc_composite::Dict{Tuple{Int, Int}, Tuple{Int, Int}}`: Maps each arc that the degree-two reduction removed to the composite arc of its chain
@@ -55,6 +56,7 @@ network reduction algorithms.
     added_admittance_map::Dict{Int, PSY.FixedAdmittance} = Dict{Int, PSY.FixedAdmittance}()
     added_arc_impedance_map::Dict{Tuple{Int, Int}, PSY.GenericArcImpedance} =
         Dict{Tuple{Int, Int}, PSY.GenericArcImpedance}()
+    retained_zero_impedance_arcs::Set{Tuple{Int, Int}} = Set{Tuple{Int, Int}}()
     reductions::ReductionContainer = ReductionContainer()
     impedance_correction_factors::Dict{Tuple{Int, Int}, Float64} =
         Dict{Tuple{Int, Int}, Float64}()
@@ -162,6 +164,48 @@ get_removed_arcs(rb::NetworkReductionData) = rb.removed_arcs
 get_removed_arc_to_surviving_bus(rb::NetworkReductionData) = rb.removed_arc_to_surviving_bus
 get_added_admittance_map(rb::NetworkReductionData) = rb.added_admittance_map
 get_added_arc_impedance_map(rb::NetworkReductionData) = rb.added_arc_impedance_map
+
+"""
+    get_retained_zero_impedance_arcs(nr::NetworkReductionData) -> Set{Tuple{Int, Int}}
+
+The arcs of the reduced network that stand for a retained zero-impedance connection: the arc
+holds at least one non-transformer branch that meets the criterion of
+[`ZeroImpedanceBranchReduction`](@ref), and the reduction did not merge the ends of the arc.
+This occurs when a caller protects both end buses (`irreducible_components`, a closed
+switch, a `VirtualMODF` outage), or when a transformer is in parallel with the branch.
+
+- Each element is a key of `get_arc_axis(nr)`, with the same orientation.
+- The set is complete and final after the build and after each later reduction.
+- The set is empty when the reduction merged every zero-impedance branch.
+- A matrix that `from_hdf5` restored has the same set as the matrix that was written.
+- A later `NetworkModification` does not change the set.
+
+The arc keeps the large admittance of the branch. A branch with `r == x == 0` uses the
+`minimum_retained_impedance` of the reduction. The returned `Set` is the data of `nr`, not a
+copy: do not mutate it.
+"""
+get_retained_zero_impedance_arcs(nr::NetworkReductionData) = nr.retained_zero_impedance_arcs
+
+# Moves each retained arc to its key in the branch maps after a reduction, and drops the arcs
+# that no longer exist.
+function _remap_retained_zero_impedance_arcs!(
+    nr::NetworkReductionData,
+    merged_bus_pairs::Dict{Int, Int},
+)
+    isempty(nr.retained_zero_impedance_arcs) && return
+    arc_ax = Set(get_arc_axis(nr))
+    remapped = Set{Tuple{Int, Int}}()
+    for (from, to) in nr.retained_zero_impedance_arcs
+        arc = (get(merged_bus_pairs, from, from), get(merged_bus_pairs, to, to))
+        if arc in arc_ax
+            push!(remapped, arc)
+        elseif reverse(arc) in arc_ax
+            push!(remapped, reverse(arc))
+        end
+    end
+    nr.retained_zero_impedance_arcs = remapped
+    return
+end
 
 """
     get_reductions(rb::NetworkReductionData)

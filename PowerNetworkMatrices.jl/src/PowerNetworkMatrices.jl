@@ -78,6 +78,7 @@ export get_outage_opens_arc
 export get_outage_member
 export from_hdf5
 export get_reduction_codes
+export get_retained_zero_impedance_arcs
 export branch_reduction
 export branch_surviving_bus
 export BRANCH_REDUCTION_HAS_ARC

@@ -1633,6 +1633,7 @@ function _apply_reduction(ybus::Ybus, nr_new::NetworkReductionData)
     end
     _apply_added_components!(nr, nr_new, data, bus_lookup)
     _apply_composite_branch_maps!(nr, nr_new)
+    _remap_retained_zero_impedance_arcs!(nr, nr_new.merged_bus_pairs)
     add_reduction!(nr.reductions, nr_new.reductions)
     union!(nr.irreducible_buses, nr_new.irreducible_buses)
 

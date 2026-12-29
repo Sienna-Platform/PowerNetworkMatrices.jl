@@ -75,6 +75,7 @@ function _read_reduction(
             rec.removed_arc_code[i] == REDUCTION_CODE_DEGREE_TWO
         ),
         reduction_codes = copy(rec.applied),
+        retained_zero_impedance_arcs = Set(zip(rec.retained_from, rec.retained_to)),
     )
 end
 
