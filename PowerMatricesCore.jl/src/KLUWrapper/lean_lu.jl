@@ -4,13 +4,13 @@
 # pivot order but pays for KLU's generality on every call: packed storage interleaving
 # indices and values, per-call row scaling and permutation of A, and the BTF block loop.
 # The lean kernel runs the same algorithm on flat Int32 CSC storage with a precomputed
-# A -> LU scatter. A polar Jacobian orders each bus's two state columns next to each other
-# with the same L pattern, so the kernel factors such columns two at a time and applies each
-# pair of earlier columns in one pass: each L value and row index is read once for up to
-# four updates. Two nested pairs are applied in one pass too. L and U are stored apart, with the
-# values of a pair interleaved, so the refactor and each solve pass read only the values that
-# they use. KLU still does everything that needs pivoting: the analysis, the one
-# factor that defines the plan, and every fallback when a lean refactor is rejected.
+# A -> LU scatter. A matrix with two unknowns for each node orders the two columns of a node
+# next to each other with the same L pattern, so the kernel factors such columns two at a time
+# and applies each pair of earlier columns in one pass: each L value and row index is read once
+# for up to four updates. Two nested pairs are applied in one pass too. L and U are stored
+# apart, with the values of a pair interleaved, so the refactor and each solve pass read only
+# the values that they use. KLU still does everything that needs pivoting: the analysis, the
+# one factor that defines the plan, and every fallback when a lean refactor is rejected.
 # The plan holds no C handles and is never written after it is built, so one plan can be
 # shared by any number of tasks, each owning its own `LeanLUValues`.
 

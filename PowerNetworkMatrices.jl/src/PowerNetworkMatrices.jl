@@ -13,6 +13,22 @@ export branch_flows
 export LinearSolverCache
 export LinearSolverType
 export linear_solver_backend
+export factor!
+export remember_order!
+export start_sequence!
+export worker_cache
+export Pivoting
+export tsolve!
+export condest!
+export solve_w_refinement
+export HalfSolves
+export HalfAccumulator
+export supports_half_solves
+export half_solve_blocks
+export half_solve_order
+export left_solve!
+export right_solve!
+export reload!
 export AutoTolerance
 export discover_data_precision
 export AdjacencyMatrix
@@ -141,6 +157,14 @@ import PowerMatricesCore:
     remember_order!,
     start_sequence!,
     worker_cache,
+    HalfSolves,
+    HalfAccumulator,
+    supports_half_solves,
+    half_solve_blocks,
+    half_solve_order,
+    left_solve!,
+    right_solve!,
+    reload!,
     solve!,
     tsolve!,
     solve_sparse!,
