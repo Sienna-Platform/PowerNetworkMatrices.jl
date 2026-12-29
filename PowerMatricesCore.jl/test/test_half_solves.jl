@@ -105,9 +105,9 @@ _hs_alloc(h, C, B, s, c, A) = @allocated _hs_warm(h, C, B, s, c, A)
     @test PMC.supports_half_solves(c)
     h = PMC.HalfSolves(c)
     if kind == "plain KLU"
-        @test h.f.p != 1:_HS_N
-        @test h.f.q != 1:_HS_N
-        @test !all(isone, h.f.Rs)
+        @test h.extractor.factors.p != 1:_HS_N
+        @test h.extractor.factors.q != 1:_HS_N
+        @test !all(isone, h.extractor.factors.Rs)
     end
     @test _hs_close(_hs_pairs(h, C, B), A, C, B)
     α = randn(rng, size(B, 2))

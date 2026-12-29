@@ -9,6 +9,8 @@ mutable struct DenseDoubleCache{T} <: PMC.PivotingCache{T}
     factors::LinearAlgebra.LU{T, Matrix{T}, Vector{Int}}
     factored::Bool
     const column_seen::Vector{Bool}
+    const probe_v::Vector{T}
+    const probe_x::Vector{T}
     const owner::Threads.Atomic{UInt}
 end
 
@@ -26,17 +28,18 @@ function PMC.LinearSolverCache(
         LinearAlgebra.lu(zeros(T, 0, 0); check = false),
         false,
         zeros(Bool, size(A, 2)),
+        PMC._probe_buffers(T, size(A, 2))...,
         Threads.Atomic{UInt}(0),
     )
 end
 
 PMC._library_lock(::DenseDoubleCache) = _DENSE_DOUBLE_LOCK
 PMC.is_factored(F::DenseDoubleCache) = F.factored
+Base.size(F::DenseDoubleCache) = size(F.pattern)
 PMC._drop_factor!(F::DenseDoubleCache) = (F.factored = false; nothing)
 PMC._drop_analysis!(F::DenseDoubleCache) = PMC._drop_factor!(F)
 PMC.worker_cache(F::DenseDoubleCache) =
     PMC.LinearSolverCache(DenseDoubleSolver(), F.pattern)
-Base.deepcopy_internal(::DenseDoubleCache, ::IdDict) = error("not copyable")
 
 function PMC._check_matrix(F::DenseDoubleCache, A, op)
     size(A) == size(F.pattern) || throw(DimensionMismatch("Cannot $op: size."))

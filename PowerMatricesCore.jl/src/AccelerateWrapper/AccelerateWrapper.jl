@@ -25,7 +25,9 @@ import SparseArrays
 import SparseArrays: SparseMatrixCSC, getcolptr, rowvals, nonzeros, nzrange
 import LinearAlgebra
 import ..LinearSolverCache, ..PivotingCache, .._with_owner, .._in_library
-import ..factor!, ..start_sequence!, ..worker_cache, ..solve!, ..is_factored
+import ..factor!, ..start_sequence!, ..worker_cache, ..solve!, ..solve_sparse!
+import ..is_factored
+import .._check_pattern, .._probe_buffers, .._PROCESS_EXITING
 import .._check_matrix, .._numeric_factor!, .._drop_factor!, .._drop_analysis!
 import .._library_lock
 
@@ -52,9 +54,7 @@ else
     )
 
     AAFactorCache(args...; kwargs...) = _unavailable()
-    solve_sparse!(args...; kwargs...) = _unavailable()
     solve_sparse(args...; kwargs...) = _unavailable()
-    is_factored(::AAFactorCache) = false
 end
 
 end # module

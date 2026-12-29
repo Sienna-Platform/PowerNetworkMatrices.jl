@@ -1,11 +1,5 @@
 import SparseArrays: SparseMatrixCSC, getcolptr, rowvals, nonzeros
 
-# What the next `factor!` does first.
-@enum _OrderState _TRY_STATIC _TRY_KEPT _NO_ORDER
-
-# The factors that `solve!` reads.
-@enum _FactorSource _NOT_FACTORED _STATIC_FACTOR _KLU_FACTOR
-
 """
     KLULinSolveCache{Tv, Ti}
 
@@ -50,14 +44,15 @@ mutable struct KLULinSolveCache{
     # The held static order, empty when there is none. A plan never changes after it is
     # made; `worker_cache` reads this field from other tasks.
     @atomic held::LeanLUPlan
-    # `held`, with the column exchanges `exchanged` of this sequence.
+    # The order of this sequence: `held` with the column exchanges `exchanged`, or empty.
     active::LeanLUPlan
     const exchanged::Vector{Tuple{Int, Int}}
     const column_seen::Vector{Bool}
     # Values of the static factor, allocated at the first static factorization.
     vals::LeanLUValues
-    next::_OrderState
-    source::_FactorSource
+    # `solve!` has factors: those of `numeric`, or the static factor when `numeric` is
+    # C_NULL. A non-null `numeric` holds the KLU pivots of this sequence.
+    factored::Bool
     # `klu_rcond` of the last `klu_factor`.
     baseline::Float64
     # Counts the `klu_factor` calls. `LUFactorExtractor` compares it.
@@ -71,17 +66,9 @@ end
     Ti(length(cache.colptr) - 1)
 
 Base.size(cache::KLULinSolveCache) = (n = Int(_dim(cache)); (n, n))
-Base.size(cache::KLULinSolveCache, d::Integer) =
-    d <= 2 ? Int(_dim(cache)) : 1
 Base.eltype(::Type{KLULinSolveCache{Tv, Ti}}) where {Tv, Ti} = Tv
 
-"""
-    is_factored(cache::KLULinSolveCache) -> Bool
-
-Return `true` when `cache` has factors that `solve!` can use: after a successful
-`factor!`, until the next `remember_order!`, `start_sequence!` or `finalize`.
-"""
-is_factored(cache::KLULinSolveCache) = cache.source != _NOT_FACTORED
+is_factored(cache::KLULinSolveCache) = cache.factored
 
 # ---------------------------------------------------------------------------
 # Type-paired dispatch helpers — (Tv, Ti) → libklu entry point
@@ -436,7 +423,7 @@ function _new_cache(
         colptr, rowval, common, Ptr{Cvoid}(C_NULL), Ptr{Cvoid}(C_NULL),
         Matrix{Tv}(undef, 0, 0), Ti[], Threads.Atomic{UInt}(0),
         _NO_LEAN_PLAN, _NO_LEAN_PLAN, Tuple{Int, Int}[], zeros(Bool, n),
-        _NO_LEAN_VALUES, _NO_ORDER, _NOT_FACTORED, 0.0, 0, 0,
+        _NO_LEAN_VALUES, false, 0.0, 0, 0,
     )
     finalizer(_finalize_klu_handles!, cache)
     return cache
@@ -511,11 +498,8 @@ end
 # Free the libklu handles. The pattern and the held order stay, so the cache can factor
 # again. Idempotent.
 function _free_klu_handles!(cache::KLULinSolveCache{Tv, Ti}) where {Tv, Ti}
-    cache.source = _NOT_FACTORED
+    cache.factored = false
     cache.value_epoch += 1
-    if cache.next == _TRY_KEPT
-        cache.next = _NO_ORDER
-    end
     _drop_numeric!(cache)
     if cache.symbolic != C_NULL
         sym_ref = Ref(cache.symbolic)
@@ -533,52 +517,8 @@ end
 
 Base.finalize(cache::KLULinSolveCache) = _free_klu_handles!(cache)
 
-# `deepcopy` is unsafe: it would bit-copy the raw libklu `symbolic`/`numeric`
-# pointers, aliasing one factorization across two finalizer-owning caches (a
-# double-free/use-after-free). Throw so the caller shares the owning matrix by
-# reference instead; the backtrace names the offending site.
-function Base.deepcopy_internal(::KLULinSolveCache, ::IdDict)
-    error(
-        "deepcopy of a KLULinSolveCache is unsafe and was attempted: the cache holds " *
-        "raw libklu Symbolic/Numeric pointers that deepcopy would alias by value, " *
-        "causing a double-free / use-after-free of the factorization (KLU_INVALID or " *
-        "SIGSEGV). Share the owning Virtual matrix by reference instead of deepcopying " *
-        "it. The backtrace identifies the offending call site.",
-    )
-end
-
-# ---------------------------------------------------------------------------
-# Pattern
-# ---------------------------------------------------------------------------
-
-# `zero_based[i] + 1 == one_based[i]` for every i, without writing either array. No early
-# exit: the branch-free reduction vectorizes, and a mismatch is the rare (error) case.
-function _offset_pattern_equal(
-    zero_based::Vector{Ti},
-    one_based::AbstractVector{<:Integer},
-) where {Ti}
-    ok = true
-    @inbounds @simd for i in eachindex(zero_based, one_based)
-        ok &= zero_based[i] + one(Ti) == one_based[i]
-    end
-    return ok
-end
-
 function _check_matrix(cache::KLULinSolveCache, A::SparseMatrixCSC, op::AbstractString)
-    n = Int(_dim(cache))
-    size(A) == (n, n) || throw(
-        DimensionMismatch("Cannot $op: cache is $(n)×$(n) but A is $(size(A))."),
-    )
-    Acolptr = getcolptr(A)
-    Arowval = rowvals(A)
-    (
-        length(Acolptr) == length(cache.colptr) &&
-        length(Arowval) == length(cache.rowval) &&
-        length(nonzeros(A)) == length(cache.rowval) &&
-        _offset_pattern_equal(cache.colptr, Acolptr) &&
-        _offset_pattern_equal(cache.rowval, Arowval)
-    ) || throw(ArgumentError("Cannot $op: matrix has different sparsity structure."))
-    return nothing
+    return _check_pattern(cache.colptr, cache.rowval, A, op)
 end
 
 # ---------------------------------------------------------------------------
@@ -620,14 +560,15 @@ function start_sequence!(F::KLULinSolveCache; exchange = (), fresh::Bool = false
 end
 
 function _begin_sequence!(F::KLULinSolveCache, exchange, fresh::Bool)
-    F.source = _NOT_FACTORED
+    F.factored = false
     F.value_epoch += 1
+    # The KLU pivots go, so the results do not depend on the earlier sequence.
+    _drop_numeric!(F)
     held = @atomic F.held
     if fresh || iszero(held.n)
-        F.next = _NO_ORDER
+        F.active = _NO_LEAN_PLAN
     else
         _install_exchange!(F, held, exchange)
-        F.next = _TRY_STATIC
     end
     return nothing
 end
@@ -662,6 +603,10 @@ function _install_exchange!(F::KLULinSolveCache, held::LeanLUPlan, exchange)
         F.vals = _NO_LEAN_VALUES
     end
     empty!(F.exchanged)
+    if isempty(exchange)
+        F.active = held
+        return nothing
+    end
     q = copy(held.q)
     for (a, b) in exchange
         _same_column_pattern(held, a, b) || continue
@@ -690,20 +635,19 @@ function factor!(
     return _with_owner(F) do
         _check_matrix(F, A, "factor!")
         F.value_epoch += 1
-        F.source = _NOT_FACTORED
+        F.factored = false
         nzval = nonzeros(A)
         # A `NaN` that reaches no pivot passes the pivot test.
         _check_finite(nzval)
-        state = F.next
-        if state == _TRY_STATIC
-            _static_factor!(F, nzval) && return Pivoting.REUSED
-        elseif state == _TRY_KEPT
+        if F.numeric != C_NULL
             _kept_factor!(F, nzval) && return Pivoting.REUSED
-        end
-        _new_pivots!(F, nzval)
-        if state == _NO_ORDER
+        elseif !iszero(F.active.n)
+            _static_factor!(F, nzval) && return Pivoting.REUSED
+        else
+            _new_pivots!(F, nzval)
             return Pivoting.FRESH
         end
+        _new_pivots!(F, nzval)
         return Pivoting.REPLACED
     end
 end
@@ -725,7 +669,7 @@ function _static_factor!(F::KLULinSolveCache{Float64}, nzval::Vector{Float64})
     end
     ratio = lean_refactor!(F.vals, plan, nzval)
     _pivots_pass(ratio, plan.rcond0) || return false
-    F.source = _STATIC_FACTOR
+    F.factored = true
     return true
 end
 
@@ -738,7 +682,7 @@ function _kept_factor!(F::KLULinSolveCache{Tv, Ti}, nzval::Vector{Tv}) where {Tv
     isone(ok) || return false
     r = _rcond!(F)
     _pivots_pass(r, F.baseline) || return false
-    F.source = _KLU_FACTOR
+    F.factored = true
     return true
 end
 
@@ -753,8 +697,6 @@ function _analyze!(cache::KLULinSolveCache{Tv, Ti}) where {Tv, Ti}
 end
 
 function _new_pivots!(F::KLULinSolveCache{Tv, Ti}, nzval::Vector{Tv}) where {Tv, Ti}
-    # Stays when this call throws.
-    F.next = _NO_ORDER
     _drop_numeric!(F)
     F.symbolic == C_NULL && _analyze!(F)
     common = _common(F)
@@ -770,8 +712,7 @@ function _new_pivots!(F::KLULinSolveCache{Tv, Ti}, nzval::Vector{Tv}) where {Tv,
     end
     F.baseline = r
     F.factor_epoch += 1
-    F.next = _TRY_KEPT
-    F.source = _KLU_FACTOR
+    F.factored = true
     return nothing
 end
 
@@ -790,7 +731,7 @@ function condest!(
     return _with_owner(cache) do
         is_factored(cache) || error("condest!: cache must be factored before condest.")
         _check_matrix(cache, A, "condest!")
-        cache.source == _STATIC_FACTOR && return _temporary_condest(cache, A)
+        cache.numeric == C_NULL && return _temporary_condest(cache, A)
         return _condest!(cache, nonzeros(A))
     end
 end
@@ -823,18 +764,16 @@ function _condest!(cache::KLULinSolveCache{Float64, Ti}, ax::Vector{Float64}) wh
 end
 
 function _require_klu_numeric(cache::KLULinSolveCache, op::AbstractString)
-    cache.source == _STATIC_FACTOR && error(
-        "$op: the current factorization has a static order, which supports solve! only.",
-    )
-    cache.source == _KLU_FACTOR || error("$op: the cache has no KLU factorization.")
+    (cache.factored && cache.numeric != C_NULL) ||
+        error("$op: the cache has no KLU factorization.")
     return nothing
 end
 
 # True when `L`, `U`, `p`, `q` and `Rs` describe the whole current factorization: a static
 # factor, or a KLU numeric factorization of one BTF block.
 function _has_single_block(cache::KLULinSolveCache{Float64, Ti})::Bool where {Ti}
-    cache.source == _STATIC_FACTOR && return true
-    cache.source == _KLU_FACTOR || return false
+    cache.factored || return false
+    cache.numeric == C_NULL && return true
     head = GC.@preserve cache unsafe_load(Ptr{KluSymbolicHead{Ti}}(cache.symbolic))
     return isone(head.nblocks) && iszero(head.nzoff)
 end

@@ -20,8 +20,9 @@ module KLUWrapper
 import LinearAlgebra
 import ..LinearSolverCache, ..Pivoting, ..KLUSolver, .._with_owner
 import .._check_finite, .._check_last_columns, .._check_sequence!
+import .._check_pattern, .._PROCESS_EXITING
 import ..factor!, ..remember_order!, ..start_sequence!, ..worker_cache
-import ..solve!, ..tsolve!, ..condest!, ..is_factored
+import ..solve!, ..solve_sparse!, ..tsolve!, ..condest!, ..is_factored
 import SparseArrays
 import SparseArrays: SparseMatrixCSC, getcolptr, rowvals, nonzeros, nzrange
 
@@ -66,15 +67,6 @@ macro klu_lock(expr)
     end
 end
 
-# Set at exit, before Julia runs the remaining finalizers, so a finalizer never frees a
-# handle that an unawaited task is still factoring or solving on; the OS reclaims it.
-const _PROCESS_EXITING = Threads.Atomic{Bool}(false)
-
-function _mark_process_exiting()
-    _PROCESS_EXITING[] = true
-    return nothing
-end
-
 function __init__()
     # Julia 1.12+ switches SuiteSparse to jl_malloc lazily, on first CHOLMOD/UMFPACK use.
     # A libc-born libklu block later freed through jl_free corrupts GC accounting and
@@ -82,7 +74,6 @@ function __init__()
     @static if isdefined(SparseArrays.LibSuiteSparse, :init_suitesparse)
         SparseArrays.LibSuiteSparse.init_suitesparse()
     end
-    atexit(_mark_process_exiting)
     return nothing
 end
 

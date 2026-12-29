@@ -1,16 +1,3 @@
-"""
-    solve!(cache, B) -> B
-
-Solve `A · X = B` in place, dispatching on the shape of `B`:
-
-  - `B::StridedMatrix{Cdouble}`: multiple right-hand sides handled in a single
-    libSparse call; `size(B, 1)` must equal `cache.n`.
-  - `B::StridedVector{Cdouble}`: single right-hand side; `length(B)` must
-    equal `cache.n`.
-
-Both overloads require `B` to have unit stride in the first dimension and
-the cache to be factored (`is_factored(cache) == true`).
-"""
 function solve!(cache::AAFactorCache{T}, B::StridedMatrix{T}) where {T}
     return _in_library(cache) do
         is_factored(cache) || error("AAFactorCache: not factored yet.")

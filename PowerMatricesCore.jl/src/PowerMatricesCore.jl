@@ -15,10 +15,7 @@ using PrecompileTools: @setup_workload, @compile_workload
 include("linear_solver_cache.jl")
 include("definitions.jl")
 include("KLUWrapper/KLUWrapper.jl")
-import .KLUWrapper:
-    KLULinSolveCache,
-    solve_sparse!,
-    solve_sparse
+import .KLUWrapper: KLULinSolveCache, solve_sparse
 
 include("AccelerateWrapper/AccelerateWrapper.jl")
 import .AccelerateWrapper: AAFactorCache

@@ -30,29 +30,10 @@ function _ct_small(::Type{Tv}, ::Type{Ti}, v = 1) where {Tv, Ti}
     return A
 end
 
-# Two states for each node of a random graph, with full 2 x 2 blocks.
-function _ct_block_matrix(rng, ::Type{Tv}, ::Type{Ti}, n_node::Int) where {Tv, Ti}
-    G = SparseArrays.sprand(rng, n_node, n_node, 3 / n_node)
-    pattern = SparseArrays.kron(G + G' + LinearAlgebra.I, ones(2, 2))
-    A = SparseMatrixCSC{Tv, Ti}(pattern)
-    nonzeros(A) .= randn(rng, Tv, SparseArrays.nnz(A))
-    return A + SparseMatrixCSC{Tv, Ti}(8 * LinearAlgebra.I, 2n_node, 2n_node)
-end
-
 function _ct_perturbed(rng, A, scale = 0.1)
     B = copy(A)
     nonzeros(B) .*= 1 .+ scale .* (rand(rng, SparseArrays.nnz(B)) .- 0.5)
     return B
-end
-
-# `A` with one bordered equation for each of `states`. A fixed row is `x[m + i] = b`. A free row
-# reads its state, and its diagonal is zero. Both have the same stored entries.
-function _ct_bordered(::Type{Tv}, ::Type{Ti}, A, states, free::Bool) where {Tv, Ti}
-    m, k = size(A, 1), length(states)
-    B = SparseArrays.sparse(states, 1:k, fill(one(Tv), k), m, k)
-    C = SparseArrays.sparse(1:k, states, fill(Tv(free), k), k, m)
-    D = SparseArrays.sparse(1:k, 1:k, fill(Tv(!free), k), k, k)
-    return SparseMatrixCSC{Tv, Ti}(SparseArrays.hvcat((2, 2), A, B, C, D))
 end
 
 # Columns 1 and 2 exchange their roles between `pv` and `ref`. The static order of `pv` puts an
@@ -183,7 +164,12 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
             @test_throws LinearAlgebra.SingularException PMC.factor!(F, S)
             @test !PMC.is_factored(F)
             @test_throws ErrorException PMC.solve!(F, copy(b))
-            @test PMC.factor!(F, A) == PMC.Pivoting.FRESH
+            # The held order is tested again. Without one there are no pivots.
+            if hold && static
+                @test PMC.factor!(F, A) == PMC.Pivoting.REUSED
+            else
+                @test PMC.factor!(F, A) == PMC.Pivoting.FRESH
+            end
             @test _ct_residual(A, _ct_solve(F, b), b) < 1e-12
         end
         F = new_cache(S)
@@ -236,10 +222,51 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         end
     end
 
+    @testset "after a SingularException in a sequence the held order is tested again" begin
+        A, bad = _ct_small(Tv, Ti), _ct_small(Tv, Ti, 0.0)
+        S = _ct_matrix(Tv, Ti, [1 1; 1 1])
+        b = _ct_rhs(A)
+        F = new_cache(A)
+        PMC.remember_order!(F, A)
+        PMC.factor!(F, bad)
+        @test_throws LinearAlgebra.SingularException PMC.factor!(F, S)
+        used = PMC.factor!(F, A)
+        G = new_cache(A)
+        PMC.remember_order!(G, A)
+        @test used == PMC.factor!(G, A)
+        @test _ct_solve(F, b) == _ct_solve(G, b)
+        # `fresh = true` ignores the held order also after a SingularException.
+        PMC.start_sequence!(F; fresh = true)
+        @test_throws LinearAlgebra.SingularException PMC.factor!(F, S)
+        @test PMC.factor!(F, A) == PMC.Pivoting.FRESH
+    end
+
+    @testset "solve_sparse! equals the dense solve of the KLU path" begin
+        rng = Random.MersenneTwister(21)
+        A = _block_matrix(rng, Tv, Ti, 40)
+        n = size(A, 1)
+        B = SparseMatrixCSC{Tv, Ti}(SparseArrays.sprand(rng, Tv, n, 70, 0.05))
+        B[:, 2] .= 0
+        SparseArrays.dropzeros!(B)
+        G = PMC.LinearSolverCache(PMC.KLUSolver(), A)
+        PMC.factor!(G, A)
+        reference = PMC.solve!(G, Matrix(B))
+        for hold in (false, true)
+            F = new_cache(A)
+            if hold
+                PMC.remember_order!(F, A)
+            end
+            PMC.factor!(F, A)
+            out = fill(Tv(NaN), n, 70)
+            @test PMC.solve_sparse!(F, B, out) === out
+            @test out ≈ reference rtol = 1e-10
+        end
+    end
+
     # Brief test 5.
     @testset "start_sequence!(fresh = true) equals a new object" begin
         rng = Random.MersenneTwister(3)
-        A = _ct_block_matrix(rng, Tv, Ti, 40)
+        A = _block_matrix(rng, Tv, Ti, 40)
         b = randn(rng, Tv, size(A, 1))
         F = new_cache(A)
         PMC.remember_order!(F, A)
@@ -261,9 +288,9 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
     @testset "last_columns" begin
         rng = Random.MersenneTwister(11)
         states = [20, 81, 140, 233]
-        A = _ct_block_matrix(rng, Tv, Ti, 150)
-        fixed = _ct_bordered(Tv, Ti, A, states, false)
-        free = _ct_bordered(Tv, Ti, A, states, true)
+        A = _block_matrix(rng, Tv, Ti, 150)
+        fixed = _bordered_matrix(A, states, false)
+        free = _bordered_matrix(A, states, true)
         m, n = size(A, 1), size(fixed, 1)
         complete = Random.randperm(rng, n)
         F = new_cache(fixed)
@@ -326,7 +353,7 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
 
     @testset "remember_order! on a singular matrix keeps the earlier order" begin
         rng = Random.MersenneTwister(4)
-        A = _ct_block_matrix(rng, Tv, Ti, 40)
+        A = _block_matrix(rng, Tv, Ti, 40)
         S = copy(A)
         nonzeros(S) .= 0
         b = randn(rng, Tv, size(A, 1))
@@ -349,7 +376,7 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
     # Brief test 12: a static factor and a KLU factor, against a dense reference.
     @testset "tsolve! and condest!" begin
         rng = Random.MersenneTwister(12)
-        A = _ct_block_matrix(rng, Tv, Ti, 40)
+        A = _block_matrix(rng, Tv, Ti, 40)
         n = size(A, 1)
         dense = Matrix(A)
         B = randn(rng, Tv, n, 3)
@@ -386,7 +413,7 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
     # Brief test 9.
     @testset "workers do not depend on the number of tasks" begin
         rng = Random.MersenneTwister(9)
-        A = _ct_block_matrix(rng, Tv, Ti, 64)
+        A = _block_matrix(rng, Tv, Ti, 64)
         b = randn(rng, Tv, size(A, 1))
         matrices = map(1:64) do i
             M = _ct_perturbed(rng, A)
@@ -472,7 +499,7 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
 
     @testset "warm calls do not allocate" begin
         rng = Random.MersenneTwister(13)
-        A = _ct_block_matrix(rng, Tv, Ti, 40)
+        A = _block_matrix(rng, Tv, Ti, 40)
         x = randn(rng, Tv, size(A, 1))
         exchange = [(1, 2), (5, 6)]
         for hold in (false, true)

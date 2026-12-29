@@ -4,7 +4,7 @@ const _ACCELERATE_LOCK = ReentrantLock()
 """
 The Apple Accelerate [`LinearSolverCache`](@ref): a libSparse LU of a general sparse matrix,
 with threshold partial pivoting and Inf-norm equilibration scaling. The element type `T` is
-`Float64` or `ComplexF64`. `solve_sparse!` supports `Float64` only. It needs macOS 15.5 or
+`Float64` or `ComplexF64`. It needs macOS 15.5 or
 newer (see `linalg_settings.jl`).
 
 The symbolic analysis depends only on the pattern, so the cache keeps it between two calls of
@@ -32,31 +32,17 @@ mutable struct AAFactorCache{T <: Union{Float64, ComplexF64}} <: PivotingCache{T
     # `SparseScalingEquilibriationInf` reduces fill on near-symmetric matrices.
     const scaling::SparseScaling_t
     const column_seen::Vector{Bool}
+    const probe_v::Vector{T}
+    const probe_x::Vector{T}
     # Task inside a method; see `_with_owner`.
     const owner::Threads.Atomic{UInt}
 end
 
 _library_lock(::AAFactorCache) = _ACCELERATE_LOCK
 
-@inline _dim(cache::AAFactorCache) = cache.n
-
 Base.size(cache::AAFactorCache) = (cache.n, cache.n)
-function Base.size(cache::AAFactorCache, d::Integer)
-    if d <= 2
-        return cache.n
-    else
-        return 1
-    end
-end
 Base.eltype(::Type{AAFactorCache{T}}) where {T} = T
 
-"""
-    is_factored(cache::AAFactorCache) -> Bool
-
-`true` when `cache` holds a valid numeric factorization ready for `solve!` /
-`solve_sparse!`. `false` after construction (before `factor!`) or after
-the libSparse handles have been finalized.
-"""
 function is_factored(cache::AAFactorCache)
     return cache.numeric.status == SparseStatusOk && cache.symbolic.status == SparseStatusOk
 end
@@ -96,6 +82,7 @@ function _new_aa_cache(
         Float64[],
         scaling,
         zeros(Bool, n),
+        _probe_buffers(T, n)...,
         Threads.Atomic{UInt}(0),
     )
     finalizer(_finalize_aa_handles!, cache)
@@ -106,26 +93,9 @@ function worker_cache(F::AAFactorCache{T}) where {T}
     return _new_aa_cache(T, F.columnStarts, F.rowIndices, F.n, F.scaling)
 end
 
-# --- pattern guard ----------------------------------------------------------
-
 function _check_matrix(cache::AAFactorCache, A::SparseMatrixCSC, op::AbstractString)
-    n = cache.n
-    size(A) == (n, n) ||
-        throw(DimensionMismatch("Cannot $op: cache is $(n)×$(n) but A is $(size(A))."))
-    cp = getcolptr(A)
-    rv = rowvals(A)
-    length(rv) == length(cache.rowIndices) || return _pattern_mismatch(op)
-    @inbounds for k in eachindex(cp)
-        cache.columnStarts[k] == cp[k] - 1 || return _pattern_mismatch(op)
-    end
-    @inbounds for k in eachindex(rv)
-        cache.rowIndices[k] == rv[k] - 1 || return _pattern_mismatch(op)
-    end
-    return nothing
+    return _check_pattern(cache.columnStarts, cache.rowIndices, A, op)
 end
-
-_pattern_mismatch(op::AbstractString) =
-    throw(ArgumentError("Cannot $op: matrix has different sparsity structure."))
 
 """
 Release the libSparse numeric and symbolic handles held by `cache`, leaving
@@ -142,20 +112,6 @@ end
 
 Base.finalize(cache::AAFactorCache) = _in_library(() -> _free_handles!(cache), cache)
 
-# Set at exit, before Julia runs the remaining finalizers, so a finalizer never frees a
-# handle that an unawaited task is still factoring or solving on; the OS reclaims it.
-const _PROCESS_EXITING = Threads.Atomic{Bool}(false)
-
-function _mark_process_exiting()
-    _PROCESS_EXITING[] = true
-    return nothing
-end
-
-function __init__()
-    atexit(_mark_process_exiting)
-    return nothing
-end
-
 function _finalize_aa_handles!(cache::AAFactorCache)
     _PROCESS_EXITING[] && return nothing
     # A finalizer must not wait for a lock: register again and free at a later collection.
@@ -169,20 +125,6 @@ function _finalize_aa_handles!(cache::AAFactorCache)
         unlock(_ACCELERATE_LOCK)
     end
     return nothing
-end
-
-# `deepcopy` is unsafe: it would bit-copy the raw libSparse factor handles,
-# aliasing one factorization across two finalizer-owning caches (a
-# double-free/use-after-free). Throw so the caller shares the owning matrix by
-# reference instead; the backtrace names the offending site.
-function Base.deepcopy_internal(::AAFactorCache, ::IdDict)
-    error(
-        "deepcopy of an AAFactorCache is unsafe and was attempted: the cache holds raw " *
-        "libSparse factor handles that deepcopy would alias by value, causing a " *
-        "double-free / use-after-free of the factorization (SIGSEGV/SIGILL in SparseSolve). " *
-        "Share the owning Virtual matrix by reference instead of deepcopying it. The " *
-        "backtrace identifies the offending call site.",
-    )
 end
 
 # Build the libSparse `SparseMatrixStructure` view that points into the

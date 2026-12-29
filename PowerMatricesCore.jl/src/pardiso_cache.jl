@@ -19,6 +19,8 @@ mutable struct PardisoLinSolveCache{T <: Union{Float64, ComplexF64}} <: Pivoting
     scratch::Vector{T}
     scratch_mat::Matrix{T}
     const column_seen::Vector{Bool}
+    const probe_v::Vector{T}
+    const probe_x::Vector{T}
     # Task inside a method; see `_with_owner`.
     const owner::Threads.Atomic{UInt}
 end
@@ -28,7 +30,6 @@ const _PARDISO_LOCK = ReentrantLock()
 _library_lock(::PardisoLinSolveCache) = _PARDISO_LOCK
 
 Base.size(cache::PardisoLinSolveCache) = size(cache.A)
-Base.size(cache::PardisoLinSolveCache, d::Integer) = size(cache.A, d)
 Base.eltype(::Type{PardisoLinSolveCache{T}}) where {T} = T
 
 function _check_matrix(
@@ -36,13 +37,11 @@ function _check_matrix(
     A::SparseArrays.SparseMatrixCSC,
     op::AbstractString,
 )
-    size(A) == size(cache.A) || throw(
-        DimensionMismatch("Cannot $op: cache is $(size(cache.A)) but A is $(size(A))."),
-    )
+    _check_size(size(cache.A, 1), A, op)
     (
         SparseArrays.getcolptr(A) == SparseArrays.getcolptr(cache.A) &&
         rowvals(A) == rowvals(cache.A)
-    ) || throw(ArgumentError("Cannot $op: matrix has different sparsity structure."))
+    ) || _pattern_mismatch(op)
     return nothing
 end
 
@@ -62,12 +61,3 @@ end
 function _make_pardiso_cache end
 
 is_factored(cache::PardisoLinSolveCache) = cache.is_factored
-
-function Base.deepcopy_internal(::PardisoLinSolveCache, ::IdDict)
-    return error(
-        "deepcopy of a PardisoLinSolveCache is unsafe: the copy would share one native " *
-        "MKL Pardiso factorization with the original. Two caches on one factorization " *
-        "corrupt it, and the copy would use freed memory after the original is collected. " *
-        "Share the owning matrix by reference, or build a new factorization.",
-    )
-end

@@ -52,6 +52,10 @@ factor with one solve.
 | A column in two pairs of `exchange`, or out of range   | `ArgumentError`.                                              |
 | `fresh = true` with a non-empty `exchange`             | `ArgumentError`.                                              |
 
+After a `SingularException`, `F` has no KLU pivots. The next `factor!` tests the held order
+again, and returns `REUSED` or `REPLACED`. Without a held order for the sequence, it returns
+`FRESH`.
+
 The pivot test compares the smallest pivot with the largest one. It rejects a ratio far below
 the ratio of the factorization that selected the pivots, or below `eps(Float64)`. It is not a
 bound on the error of a solution. Use [`solve_w_refinement`](@ref) when the matrix is ill-conditioned.
@@ -82,10 +86,7 @@ factor!(F, A)
 If two columns exchange their roles for one solve, give the pairs as `exchange`. The next
 `start_sequence!` returns to the held order. The pairs only save work. Without them the pivot
 test decides, and a call that rejects the held order returns `REPLACED`. `fresh = true` ignores
-the held order for one sequence.
-
-A factorization on the held order supports `PNM.solve!`, `tsolve!` and `condest!`.
-`PNM.solve_sparse!` throws an `ErrorException` there. Use a cache without a held order for it.
+the held order for one whole sequence.
 
 ## Several tasks
 

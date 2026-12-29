@@ -54,7 +54,6 @@ mutable struct HalfSolves{Ti <: Union{Int32, Int64}}
     const extractor::KLUWrapper.LUFactorExtractor{Ti}
     const left::HalfBlock{:left, KLULinSolveCache{Float64, Ti}}
     const right::HalfBlock{:right, KLULinSolveCache{Float64, Ti}}
-    f::KLUWrapper.SparseLUFactors
     # Inverse row and column permutations.
     pinv::Vector{Int}
     qinv::Vector{Int}
@@ -68,7 +67,7 @@ function HalfSolves(factor::KLULinSolveCache{Float64, Ti}) where {Ti}
     extractor = KLUWrapper.LUFactorExtractor{Ti}()
     h = HalfSolves{Ti}(
         factor, extractor, HalfBlock{:left}(factor), HalfBlock{:right}(factor),
-        extractor.factors, Int[], Int[], Int[], Int[], -1,
+        Int[], Int[], Int[], Int[], -1,
     )
     return reload!(h)
 end
@@ -113,10 +112,10 @@ function reload!(h::HalfSolves)
     h.epoch == c.value_epoch && return h
     _discard!(h.left)
     _discard!(h.right)
+    old = h.extractor.factors
     f = KLUWrapper.extract_lu_factors!(h.extractor, c)
-    if f !== h.f
+    if f !== old
         n = length(f.p)
-        h.f = f
         h.pinv = invperm(f.p)
         h.qinv = invperm(f.q)
         h.ut_colptr, h.ut_rowval = KLUWrapper._transpose_pattern(f.U)
@@ -221,7 +220,7 @@ function left_solve!(
 )
     b = h.left
     _start!(b, h, C, cols)
-    U, W, ws = h.f.U, b.x, b.ws
+    U, W, ws = h.extractor.factors.U, b.x, b.ws
     nr = KLUWrapper._reach!(ws, h.ut_colptr, h.ut_rowval, C, b.cols, h.qinv)
     b.nreach = nr
     Crow, Cval = rowvals(C), SparseArrays.nonzeros(C)
@@ -261,7 +260,8 @@ function right_solve!(
 )
     b = h.right
     _start!(b, h, B, cols)
-    L, Rs, V, ws = h.f.L, h.f.Rs, b.x, b.ws
+    (; L, Rs) = h.extractor.factors
+    V, ws = b.x, b.ws
     rows, vals = rowvals(L), SparseArrays.nonzeros(L)
     nr = KLUWrapper._reach!(ws, SparseArrays.getcolptr(L), rows, B, b.cols, h.pinv)
     b.nreach = nr

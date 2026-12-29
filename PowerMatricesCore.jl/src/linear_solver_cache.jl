@@ -14,11 +14,8 @@ abstract type LinearSolverCache end
 """
     Pivoting
 
-The pivots that `factor!` used, as `Pivoting.Value`:
-
-  - `REUSED`: the current pivots passed the test.
-  - `REPLACED`: the current pivots failed the test, and the call selected new pivots.
-  - `FRESH`: there were no pivots to test, and the call selected them.
+The pivots that [`factor!`](@ref PowerMatricesCore.factor!) used, as `Pivoting.Value`:
+`REUSED`, `REPLACED` or `FRESH`.
 """
 module Pivoting
 @enum Value REUSED REPLACED FRESH
@@ -39,7 +36,9 @@ with one solve.
 
 Throws `DimensionMismatch` or `ArgumentError` for another size or pattern, and the present
 factor stays. Throws `ArgumentError` for a `NaN` or `Inf` in `A`, and `SingularException`
-when new pivots also fail; `F` then has no factor.
+when new pivots also fail; `F` then has no factor. After a `SingularException` the next call
+tests the held order again (`REUSED` or `REPLACED`), or selects new pivots (`FRESH`) when
+there is no held order for the sequence.
 """
 function factor! end
 
@@ -108,11 +107,49 @@ The estimate of the 1-norm condition number of `A`, which must be the matrix of 
 `factor!`. The cost is about two solves. Only `Float64` KLU caches have this operation; the
 other caches throw an `ArgumentError`.
 
-With a held order, the call factors `A` in a temporary cache, which it frees before it
-returns, and does not change `F`.
+After a factorization on a held order, the call analyzes and factors `A` in a temporary
+cache, which it frees before it returns. That costs much more than two solves. It does not
+change `F`.
 """
 function condest!(F::LinearSolverCache, A)
     throw(ArgumentError("condest!: $(typeof(F)) has no condition estimate."))
+end
+
+"""
+    solve_sparse!(F, B, out) -> out
+
+Solve `A * X = B` for a sparse `B` into the dense `out`.
+"""
+function solve_sparse! end
+
+function Base.size(F::LinearSolverCache, d::Integer)
+    if d <= 2
+        return first(size(F))
+    end
+    return 1
+end
+
+function Base.deepcopy_internal(F::LinearSolverCache, ::IdDict)
+    error(
+        "deepcopy of a $(nameof(typeof(F))) is unsafe: the cache holds handles of a native " *
+        "factorization that the copy would share with the original, which causes a double " *
+        "free or a use after free. Share the owning matrix by reference, or build a new " *
+        "cache.",
+    )
+end
+
+# Set at exit, before Julia runs the remaining finalizers, so a finalizer never frees a
+# handle that an unawaited task is still factoring or solving on; the OS reclaims it.
+const _PROCESS_EXITING = Threads.Atomic{Bool}(false)
+
+function _mark_process_exiting()
+    _PROCESS_EXITING[] = true
+    return nothing
+end
+
+function __init__()
+    atexit(_mark_process_exiting)
+    return nothing
 end
 
 # Each cache has a field `owner::Threads.Atomic{UInt}`: the task inside a method, 0 = none.
@@ -181,11 +218,53 @@ function _check_sequence!(seen::Vector{Bool}, exchange, fresh::Bool)
     return nothing
 end
 
+# --- Pattern checks ---
+
+function _check_size(n::Int, A, op::AbstractString)
+    size(A) == (n, n) ||
+        throw(DimensionMismatch("Cannot $op: cache is $(n)×$(n) but A is $(size(A))."))
+    return nothing
+end
+
+_pattern_mismatch(op::AbstractString) =
+    throw(ArgumentError("Cannot $op: matrix has different sparsity structure."))
+
+# `zero_based[i] + 1 == one_based[i]` for every i, without writing either array. No early
+# exit: the branch-free reduction vectorizes, and a mismatch is the rare (error) case.
+function _offset_pattern_equal(
+    zero_based::Vector{Ti},
+    one_based::AbstractVector{<:Integer},
+) where {Ti}
+    ok = true
+    @inbounds @simd for i in eachindex(zero_based, one_based)
+        ok &= zero_based[i] + one(Ti) == one_based[i]
+    end
+    return ok
+end
+
+# `colptr` and `rowval` are the 0-based pattern of a cache.
+function _check_pattern(
+    colptr::Vector, rowval::Vector, A::SparseArrays.SparseMatrixCSC, op::AbstractString,
+)
+    _check_size(length(colptr) - 1, A, op)
+    Acolptr = SparseArrays.getcolptr(A)
+    Arowval = rowvals(A)
+    (
+        length(Acolptr) == length(colptr) &&
+        length(Arowval) == length(rowval) &&
+        length(SparseArrays.nonzeros(A)) == length(rowval) &&
+        _offset_pattern_equal(colptr, Acolptr) &&
+        _offset_pattern_equal(rowval, Arowval)
+    ) || _pattern_mismatch(op)
+    return nothing
+end
+
 # --- Backends that select their pivots in each factorization ---
 
-# A backend without a static order. It has the fields `owner` and `column_seen`, and the
-# methods `_library_lock(F)`, `_check_matrix(F, A, op)`, `_numeric_factor!(F, A)`,
-# `_drop_factor!(F)`, `_drop_analysis!(F)`, `solve!`, `is_factored` and `worker_cache`.
+# A backend without a static order. It has the fields `owner`, `column_seen`, `probe_v` and
+# `probe_x` (see `_probe_buffers`), and the methods `_library_lock(F)`,
+# `_check_matrix(F, A, op)`, `_numeric_factor!(F, A)`, `_drop_factor!(F)`,
+# `_drop_analysis!(F)`, `solve!`, `is_factored` and `worker_cache`.
 # `_drop_analysis!` also drops what the backend kept from the values of an earlier matrix.
 abstract type PivotingCache{T} <: LinearSolverCache end
 
@@ -205,12 +284,14 @@ end
 """Relative tolerance of the probe solve of a factorization."""
 const SINGULAR_PROBE_RTOL = 1e-6
 
+# The known vector `v` of the probe solve, and the buffer for `A v` and its solution.
+_probe_buffers(::Type{T}, n::Int) where {T} = (T.((1:n) ./ n), Vector{T}(undef, n))
+
 # Some libraries return finite values for a singular matrix. Solve `A x = A v` for a known `v`
 # and compare.
-function _probe_passes(F::LinearSolverCache, A::SparseArrays.SparseMatrixCSC{T}) where {T}
-    n = size(A, 2)
-    v = T.((1:n) ./ n)
-    x = A * v
+function _probe_passes(F::PivotingCache{T}, A::SparseArrays.SparseMatrixCSC{T}) where {T}
+    v, x = F.probe_v, F.probe_x
+    mul!(x, A, v)
     solve!(F, x)
     all(isfinite, x) || return false
     err = sqrt(sum(i -> abs2(x[i] - v[i]), eachindex(v)))
@@ -263,4 +344,16 @@ function start_sequence!(F::PivotingCache; exchange = (), fresh::Bool = false)
         _drop_analysis!(F)
         return F
     end
+end
+
+# All columns of `B` in one dense solve.
+function solve_sparse!(
+    F::PivotingCache,
+    B::SparseArrays.SparseMatrixCSC,
+    out::AbstractMatrix,
+)
+    size(out) == size(B) ||
+        throw(DimensionMismatch("out has size $(size(out)); expected $(size(B))."))
+    copyto!(out, B)
+    return solve!(F, out)
 end

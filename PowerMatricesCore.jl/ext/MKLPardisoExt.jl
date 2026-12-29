@@ -118,7 +118,7 @@ function _new_cache(
     matrix = SparseMatrixCSC(n, n, colptr, rowval, zeros(T, length(rowval)))
     return PMC.PardisoLinSolveCache{T}(
         ps, matrix, false, false, T[], Matrix{T}(undef, 0, 0), zeros(Bool, n),
-        Threads.Atomic{UInt}(0),
+        PMC._probe_buffers(T, n)..., Threads.Atomic{UInt}(0),
     )
 end
 

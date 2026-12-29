@@ -529,12 +529,12 @@ function extract_lu_factors!(
     cache::KLULinSolveCache{Float64, Ti},
 )::SparseLUFactors where {Ti}
     return _with_owner(cache) do
-        cache.source == _STATIC_FACTOR && return _extract_lean!(ex, cache)
-        cache.source == _KLU_FACTOR || throw(
+        cache.factored || throw(
             ArgumentError(
                 "extract_lu_factors!: the cache has no numeric factorization; call factor! first.",
             ),
         )
+        cache.numeric == C_NULL && return _extract_lean!(ex, cache)
         common = _common(cache)
         n = size(cache, 1)
         shead, nhead = GC.@preserve cache (

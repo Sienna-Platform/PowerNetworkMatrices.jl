@@ -3,21 +3,13 @@ import Random
 import SparseArrays
 
 # Two states for each bus: a random bus graph with full 2 x 2 blocks.
-function _bus_pair_matrix(rng, n_bus::Int)
-    G = SparseArrays.sprand(rng, n_bus, n_bus, 3 / n_bus)
-    pattern = SparseArrays.kron(G + G' + LinearAlgebra.I, ones(2, 2))
-    A = SparseArrays.sparse(pattern)
-    SparseArrays.nonzeros(A) .= randn(rng, SparseArrays.nnz(A))
-    return A + 8.0 * LinearAlgebra.I
-end
-
 @testset "lean LU: refactor and solve match the matrix" begin
     KW = PMC.KLUWrapper
     rng = Random.MersenneTwister(7)
     kinds = Set{Tuple{UInt8, UInt8}}()
     quads = 0
     for A in (
-        _bus_pair_matrix(rng, 150),
+        _block_matrix(rng, Float64, Int, 150),
         SparseArrays.sprandn(rng, 200, 200, 0.02) + 8.0 * LinearAlgebra.I,
         SparseArrays.sparse(randn(rng, 9, 9) + 20.0 * LinearAlgebra.I),
         SparseArrays.sparse(fill(2.0, 1, 1)),
@@ -73,18 +65,10 @@ end
 
 # `A` with one bordered equation for each of `states`. A fixed row is `x[m + i] = b`. A free row reads
 # its state, and its diagonal is zero. Both have the same stored entries.
-function _bordered_matrix(A, states, free::Bool)
-    m, k = size(A, 1), length(states)
-    B = SparseArrays.sparse(states, 1:k, fill(1.0, k), m, k)
-    C = SparseArrays.sparse(1:k, states, fill(Float64(free), k), k, m)
-    D = SparseArrays.sparse(1:k, 1:k, fill(Float64(!free), k), k, k)
-    return SparseArrays.hvcat((2, 2), A, B, C, D)
-end
-
 @testset "lean LU: a given order" begin
     KW = PMC.KLUWrapper
     rng = Random.MersenneTwister(11)
-    A = _bus_pair_matrix(rng, 150)
+    A = _block_matrix(rng, Float64, Int, 150)
     n = size(A, 1)
     @test KW._build_lean_plan(A).q == KW._amd_column_order(A)
     order = Random.randperm(rng, n)
@@ -105,7 +89,7 @@ end
     KW = PMC.KLUWrapper
     rng = Random.MersenneTwister(11)
     states = [20, 81, 140, 233]
-    A = _bus_pair_matrix(rng, 150)
+    A = _block_matrix(rng, Float64, Int, 150)
     fixed = _bordered_matrix(A, states, false)
     free = _bordered_matrix(A, states, true)
     @test fixed.colptr == free.colptr && fixed.rowval == free.rowval
@@ -142,7 +126,7 @@ end
 @testset "lean LU: the cache gives the solutions of the kernels" begin
     KW = PMC.KLUWrapper
     rng = Random.MersenneTwister(5)
-    A = _bus_pair_matrix(rng, 150)
+    A = _block_matrix(rng, Float64, Int, 150)
     plan = KW._build_lean_plan(A)
     exchange = [(2i - 1, 2i) for i in 1:7:150]
     swapped = collect(1:size(A, 1))

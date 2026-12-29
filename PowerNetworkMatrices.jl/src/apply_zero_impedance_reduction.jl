@@ -78,11 +78,10 @@ _has_zero_impedance_member(br::PSY.ACTransmission, args::Vararg{Float64, 3}) =
 _has_zero_impedance_member(bp::AbstractBranchesParallel, args::Vararg{Float64, 3}) =
     any(br -> _is_zero_impedance_arc(br, args...), bp)
 
+# For an arc with a zero-impedance member only.
 _mixes_impedances(::PSY.ACTransmission, ::Vararg{Float64, 3}) = false
-function _mixes_impedances(bp::AbstractBranchesParallel, args::Vararg{Float64, 3})
-    return _has_zero_impedance_member(bp, args...) &&
-           any(br -> !_is_zero_impedance_arc(br, args...), bp)
-end
+_mixes_impedances(bp::AbstractBranchesParallel, args::Vararg{Float64, 3}) =
+    any(br -> !_is_zero_impedance_arc(br, args...), bp)
 
 # The power flow types a merged bus from its survivor alone, so a merge keeps the end
 # that controls the most: REF over PV over PQ.
@@ -224,13 +223,13 @@ function _zero_impedance_merges(
     # lets us examine each branch, matching PSS(e), instead of the summed Ybus entry.
     for branch_map in (get_direct_branch_map(nrd), get_parallel_branch_map(nrd))
         for (arc_key, br) in branch_map
+            _has_zero_impedance_member(
+                br, susceptance_threshold, min_x_eps, resistance_tolerance) || continue
             mixed_groups += _mixes_impedances(
                 br, susceptance_threshold, min_x_eps, resistance_tolerance)
-            if !_is_zero_impedance_arc(
-                br, susceptance_threshold, min_x_eps, resistance_tolerance)
-                _has_zero_impedance_member(
-                    br, susceptance_threshold, min_x_eps, resistance_tolerance) &&
-                    push!(nrd.retained_zero_impedance_arcs, arc_key)
+            # A zero-impedance jumper beside a transformer keeps the arc.
+            if _is_transformer(br)
+                push!(nrd.retained_zero_impedance_arcs, arc_key)
                 continue
             end
             from_no = get(nr.reverse_bus_search_map, arc_key[1], arc_key[1])

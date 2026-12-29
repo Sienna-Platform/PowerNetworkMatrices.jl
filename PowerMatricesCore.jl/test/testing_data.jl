@@ -1,5 +1,27 @@
 import HDF5
+import LinearAlgebra
 import SparseArrays
+
+# Two states for each node of a random graph, with full 2 x 2 blocks.
+function _block_matrix(rng, ::Type{Tv}, ::Type{Ti}, n_node::Int) where {Tv, Ti}
+    G = SparseArrays.sprand(rng, n_node, n_node, 3 / n_node)
+    pattern = SparseArrays.kron(G + G' + LinearAlgebra.I, ones(2, 2))
+    A = SparseArrays.SparseMatrixCSC{Tv, Ti}(pattern)
+    SparseArrays.nonzeros(A) .= randn(rng, Tv, SparseArrays.nnz(A))
+    return A + SparseArrays.SparseMatrixCSC{Tv, Ti}(8 * LinearAlgebra.I, 2n_node, 2n_node)
+end
+
+# `A` with one bordered equation for each of `states`. A fixed row is `x[m + i] = b`. A free
+# row reads its state, and its diagonal is zero. Both have the same stored entries.
+function _bordered_matrix(
+    A::SparseArrays.SparseMatrixCSC{Tv, Ti}, states, free::Bool,
+) where {Tv, Ti}
+    m, k = size(A, 1), length(states)
+    B = SparseArrays.sparse(states, 1:k, fill(one(Tv), k), m, k)
+    C = SparseArrays.sparse(1:k, states, fill(Tv(free), k), k, m)
+    D = SparseArrays.sparse(1:k, 1:k, fill(Tv(!free), k), k, k)
+    return SparseArrays.SparseMatrixCSC{Tv, Ti}(SparseArrays.hvcat((2, 2), A, B, C, D))
+end
 
 function _five_bus_core(
     ref_key::Int = 1;

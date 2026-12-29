@@ -445,7 +445,7 @@ end
         n = 200
         A = _lu_test_matrix(n, Ti, 7)
         c = _lu_lean_cache(A)
-        @test c.source == KW._STATIC_FACTOR
+        @test c.factored && c.numeric == C_NULL
         ex = KW.LUFactorExtractor{Ti}()
         f = KW.extract_lu_factors!(ex, c)
         @test _lu_err(f, A) < 1e-12
@@ -459,7 +459,7 @@ end
         SparseArrays.nonzeros(A2) .*=
             1 .+ 1e-3 .* randn(Random.MersenneTwister(19), SparseArrays.nnz(A2))
         PMC.factor!(c, A2)
-        @test c.source == KW._STATIC_FACTOR
+        @test c.factored && c.numeric == C_NULL
         f2 = KW.extract_lu_factors!(ex, c)
         @test f2 === f
         @test _lu_err(f2, A2) < 1e-12
@@ -504,7 +504,7 @@ end
         @test PMC.factor!(cd, Dbad) == PMC.Pivoting.REPLACED
         Dk = D
         PMC.factor!(cd, Dk)
-        @test cd.source == KW._KLU_FACTOR
+        @test cd.factored && cd.numeric != C_NULL
         fk = KW.extract_lu_factors!(exd, cd)
         @test fk !== fd2
         @test _lu_err(fk, Dk) < 1e-12
@@ -518,7 +518,7 @@ end
 
         # A btf = true cache with an active lean plan still extracts.
         cb = _lu_lean_cache(A; btf = true)
-        @test cb.source == KW._STATIC_FACTOR
+        @test cb.factored && cb.numeric == C_NULL
         fb = KW.extract_lu_factors!(KW.LUFactorExtractor{Ti}(), cb)
         @test _lu_err(fb, A) < 1e-12
 

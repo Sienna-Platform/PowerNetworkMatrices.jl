@@ -11,39 +11,25 @@ Return the factorization core that `mat` solves on.
 function get_core end
 get_core(core::FactorCore) = core
 
-# Apple Accelerate calls have segfaulted when concurrent, even on distinct factorizations, so a
-# worker core on that backend shares its parent's lock: workers serialize. KLU's distinct caches
-# are safe to use concurrently, so each worker gets its own lock. An AA worker also shares the
-# parent's factorization: with a shared lock, a second one would never solve concurrently.
-_worker_lock(::KLULinSolveCache{Float64}, ::ReentrantLock) = ReentrantLock()
-_worker_lock(::AAFactorCache, parent::ReentrantLock) = parent
-
-# The KLU worker factors its own ABA. The AA worker reuses the parent's factorization: AA's
-# internal scratch is safe only because every access holds the shared lock. Nothing refactors a
-# core's `K` after it is built.
-function _worker_factorization(
-    ::KLULinSolveCache{Float64},
-    core::FactorCore,
-    lock::ReentrantLock,
-)
+# The worker factors its own ABA. A backend whose library is not safe for concurrent calls
+# takes its own lock inside the cache.
+function _worker_factorization(core::FactorCore)
     ref = Set{Int}(_ref_bus_positions(core))
-    ABA = calculate_ABA_matrix(core.A, core.BA, ref)
-    return @lock lock _create_factorization(KLUSolver(), ABA)
+    K = worker_cache(core.K)
+    factor!(K, calculate_ABA_matrix(core.A, core.BA, ref))
+    return K
 end
-_worker_factorization(::AAFactorCache, core::FactorCore, ::ReentrantLock) = core.K
 
 """
     worker_core(core::FactorCore, network_data) -> FactorCore
 
 A copy of `core` that shares its read-only topology and holds `network_data`, with its own
-solve scratch. On KLU the copy has its own factorization of the same ABA matrix and its own
-`solver_lock`; on Apple Accelerate it shares the factorization and the lock of `core`. The lazy
-`PTDF_A_diag` starts empty.
+solve scratch, factorization of the same ABA matrix and `solver_lock`. The lazy `PTDF_A_diag`
+starts empty.
 """
 function worker_core(core::FactorCore, network_data)
     n_bus = size(core.BA, 1)
-    lock = _worker_lock(core.K, core.solver_lock)
-    K = _worker_factorization(core.K, core, lock)
+    K = _worker_factorization(core)
     return FactorCore(
         K,
         core.BA,
@@ -60,7 +46,7 @@ function worker_core(core::FactorCore, network_data)
         core.tol_spec,
         [zeros(n_bus)],
         [zeros(length(core.valid_ix))],
-        lock,
+        ReentrantLock(),
         core.system_uuid,
         Float64[],
         Threads.Atomic{Bool}(false),
@@ -82,11 +68,10 @@ worker_network_data(network_data) = network_data
     worker_core(mat) -> FactorCore
 
 A new core sharing the read-only topology of `mat`'s core (a `FactorCore` or a matrix with a
-`get_core` method) with its own solve scratch. On KLU the worker also has its own
-factorization of the same ABA matrix and its own `solver_lock`. The factorization is
-deterministic, so every solve on the worker equals the same solve on the original bit for bit,
-and workers solve concurrently. On Apple Accelerate the worker shares the parent's
-factorization and lock, so its solves serialize with the parent's and every other worker's.
+`get_core` method) with its own solve scratch, factorization of the same ABA matrix and
+`solver_lock`. On KLU the factorization is deterministic, so every solve on the worker equals
+the same solve on the original bit for bit, and workers solve concurrently. On Apple
+Accelerate and MKL Pardiso one lock of the library serializes the solves of all caches.
 The lazy `PTDF_A_diag` starts empty. The worker holds the result of
 [`worker_network_data`](@ref) for the network data of the parent core.
 """
