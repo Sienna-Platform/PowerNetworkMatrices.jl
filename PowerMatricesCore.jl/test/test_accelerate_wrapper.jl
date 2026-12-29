@@ -37,7 +37,7 @@ end
     n = 200
     ABA = _random_spd(n)
 
-    cache = PMC.AccelerateWrapper.aa_factorize(ABA)
+    cache = aa_factored(ABA)
     @test PMC.AccelerateWrapper.is_factored(cache)
 
     b = randn(n)
@@ -120,7 +120,7 @@ end
     Random.seed!(_AA_TEST_SEED)
     n = 60
     ABA = _random_spd(n)
-    cache = PMC.AccelerateWrapper.aa_factorize(ABA)
+    cache = aa_factored(ABA)
 
     x_true = randn(n)
     b = ABA * x_true
@@ -141,7 +141,7 @@ end
         1 => fill(1.0 - 1e-6, n - 1),
         -1 => fill(1.0 - 1e-6, n - 1),
     )
-    cache = PMC.AccelerateWrapper.aa_factorize(A)
+    cache = aa_factored(A)
 
     x_true = randn(n)
     b = A * x_true
@@ -167,8 +167,8 @@ end
     x_true = randn(n)
     b = A * x_true
 
-    K_klu = PMC.klu_factorize(A)
-    K_aa = PMC.AccelerateWrapper.aa_factorize(A)
+    K_klu = klu_factored(A)
+    K_aa = aa_factored(A)
 
     X_klu = PMC.solve_w_refinement(K_klu, A, b)
     X_aa = PMC.solve_w_refinement(K_aa, A, b)
@@ -183,7 +183,7 @@ end
     @test A != permutedims(A)  # genuinely unsymmetric
 
     K_klu = PMC._create_factorization(PMC.KLUSolver(), A)
-    K_aa = PMC.AccelerateWrapper.aa_factorize(A)
+    K_aa = aa_factored(A)
     @test PMC.AccelerateWrapper.is_factored(K_aa)
 
     b = randn(n)
@@ -201,7 +201,7 @@ end
     n = 260
     ABA = _random_spd(n)  # still works; LU has no symmetry requirement
 
-    K_aa = PMC.AccelerateWrapper.aa_factorize(ABA)
+    K_aa = aa_factored(ABA)
 
     B = SparseArrays.sprandn(n, 64, 0.03)
     out_aa = zeros(n, 64)
@@ -209,19 +209,19 @@ end
     @test isapprox(out_aa, ABA \ Matrix(B); rtol = 1e-8)
 end
 
-@testset "AccelerateWrapper: LU numeric_refactor! reuse parity" begin
+@testset "AccelerateWrapper: LU factor! reuse parity" begin
     PMC._has_apple_accelerate_backend() || return
     Random.seed!(_AA_TEST_SEED)
     n = 180
     A1 = _random_unsymmetric(n)
-    cache = PMC.AccelerateWrapper.aa_factorize(A1)
+    cache = aa_factored(A1)
 
     # Same pattern, different values.
     A2 = SparseArrays.SparseMatrixCSC(
         n, n, copy(SparseArrays.getcolptr(A1)), copy(SparseArrays.rowvals(A1)),
         SparseArrays.nonzeros(A1) .+ 0.5,
     )
-    PMC.AccelerateWrapper.full_refactor!(cache, A2)
+    PMC.factor!(cache, A2)
     b = randn(n)
     x = copy(b)
     PMC.AccelerateWrapper.solve!(cache, x)
@@ -239,21 +239,21 @@ end
         PMC.KLUSolver(),
         S,
     )
-    @test_throws LinearAlgebra.SingularException PMC.AccelerateWrapper.aa_factorize(S)
+    @test_throws LinearAlgebra.SingularException aa_factored(S)
 end
 
 @testset "AccelerateWrapper: complex singular matrices" begin
     PMC._has_apple_accelerate_backend() || return
     S = SparseArrays.spdiagm(0 => ComplexF64[1, 1, 1, 0])
     SparseArrays.dropzeros!(S)
-    @test_throws LinearAlgebra.SingularException PMC.AccelerateWrapper.aa_factorize(S)
+    @test_throws LinearAlgebra.SingularException aa_factored(S)
 
     # libSparse can factor a numerically singular matrix with no error. The forward error
     # of one solve must then show the problem; PowerFlows' GA check relies on this.
     L = _floating_complex_ring(4)
     v = ComplexF64.(1:4)
     detected = try
-        cache = PMC.AccelerateWrapper.aa_factorize(L)
+        cache = aa_factored(L)
         x = L * v
         PMC.AccelerateWrapper.solve!(cache, x)
         !(all(isfinite, x) &&

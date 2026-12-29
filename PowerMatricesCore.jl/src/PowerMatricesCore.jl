@@ -17,17 +17,11 @@ include("definitions.jl")
 include("KLUWrapper/KLUWrapper.jl")
 import .KLUWrapper:
     KLULinSolveCache,
-    klu_factorize,
-    symbolic_factor!,
-    symbolic_refactor!,
-    numeric_refactor!,
-    full_factor!,
-    full_refactor!,
     solve_sparse!,
     solve_sparse
 
 include("AccelerateWrapper/AccelerateWrapper.jl")
-import .AccelerateWrapper: AAFactorCache, aa_factorize
+import .AccelerateWrapper: AAFactorCache
 
 include("linalg_settings.jl")
 include("pardiso_cache.jl")
@@ -39,7 +33,6 @@ include("iterative_refinement.jl")
                     $(DOCSTRING)
                     """
 
-include("linear_solver_generic.jl")
 include("half_solves.jl")
 include("aba_matrix.jl")
 include("common.jl")

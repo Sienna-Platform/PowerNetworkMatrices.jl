@@ -249,33 +249,6 @@ function _numeric_factor!(cache::AAFactorCache{T}, A::SparseMatrixCSC{T}) where 
     return nothing
 end
 
-# --- Old names. They stay until their callers use `factor!`. ----------------
-
-function symbolic_factor!(cache::AAFactorCache, A::SparseMatrixCSC)
-    _check_matrix(cache, A, "symbolic_factor!")
-    return start_sequence!(cache)
-end
-
-function symbolic_refactor!(cache::AAFactorCache, A::SparseMatrixCSC)
-    _check_matrix(cache, A, "symbolic_refactor!")
-    return cache
-end
-
-function numeric_refactor!(cache::AAFactorCache, A::SparseMatrixCSC)
-    factor!(cache, A)
-    return cache
-end
-
-full_factor!(cache::AAFactorCache, A::SparseMatrixCSC) = numeric_refactor!(cache, A)
-full_refactor!(cache::AAFactorCache, A::SparseMatrixCSC) = numeric_refactor!(cache, A)
-
-function aa_factorize(
-    A::SparseMatrixCSC;
-    scaling::SparseScaling_t = SparseScalingEquilibriationInf,
-)
-    return numeric_refactor!(AAFactorCache(A; scaling = scaling), A)
-end
-
 """
     _ensure_scratch!(cache, block) -> Nothing
 

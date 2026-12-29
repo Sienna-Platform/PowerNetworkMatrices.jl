@@ -606,7 +606,7 @@ function _make_order!(
     F::KLULinSolveCache{Float64}, A::SparseMatrixCSC{Float64}, last_columns,
 )
     _check_finite(nonzeros(A))
-    plan = build_lean_plan(A, last_columns)
+    plan = _build_lean_plan(A, last_columns)
     @atomic F.held = plan
     return nothing
 end
@@ -886,57 +886,4 @@ function _rcond!(cache::KLULinSolveCache{Tv, Ti})::Float64 where {Tv, Ti}
     ok = GC.@preserve cache _rcond_call(Tv, Ti, cache.symbolic, cache.numeric, common)
     isone(ok) || klu_throw(common[], "klu_rcond")
     return common[].rcond
-end
-
-# ---------------------------------------------------------------------------
-# Old names. They stay until their callers use `factor!`.
-# ---------------------------------------------------------------------------
-
-function symbolic_factor!(
-    cache::KLULinSolveCache{Tv, Ti},
-    A::SparseMatrixCSC{Tv, Ti},
-) where {Tv, Ti}
-    _check_matrix(cache, A, "symbolic_factor!")
-    return start_sequence!(cache; fresh = true)
-end
-
-function symbolic_refactor!(
-    cache::KLULinSolveCache{Tv, Ti},
-    A::SparseMatrixCSC{Tv, Ti},
-) where {Tv, Ti}
-    _check_matrix(cache, A, "symbolic_refactor!")
-    return cache
-end
-
-function numeric_refactor!(
-    cache::KLULinSolveCache{Tv, Ti},
-    A::SparseMatrixCSC{Tv, Ti},
-) where {Tv, Ti}
-    factor!(cache, A)
-    return cache
-end
-
-function full_factor!(
-    cache::KLULinSolveCache{Tv, Ti},
-    A::SparseMatrixCSC{Tv, Ti},
-) where {Tv, Ti}
-    start_sequence!(cache; fresh = true)
-    return numeric_refactor!(cache, A)
-end
-
-full_refactor!(
-    cache::KLULinSolveCache{Tv, Ti},
-    A::SparseMatrixCSC{Tv, Ti},
-) where {Tv, Ti} = numeric_refactor!(cache, A)
-
-"""
-    klu_factorize(A; btf = true) -> KLULinSolveCache
-
-Build a cache for `A` and factor `A`.
-"""
-function klu_factorize(
-    A::SparseMatrixCSC{Tv, Ti};
-    btf::Bool = true,
-) where {Tv <: Union{Float64, ComplexF64}, Ti <: Union{Int32, Int64}}
-    return numeric_refactor!(KLULinSolveCache(A; btf = btf), A)
 end

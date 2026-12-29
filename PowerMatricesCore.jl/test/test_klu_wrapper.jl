@@ -16,7 +16,7 @@ end
     x = collect(1.0:n)
     b = A * x
 
-    cache = PMC.klu_factorize(A)
+    cache = klu_factored(A)
     @test PMC.is_factored(cache)
     @test size(cache) == (n, n)
 
@@ -29,15 +29,15 @@ end
         1 => fill(0.2, n - 1), -1 => fill(0.2, n - 1))
     x2 = randn(n)
     b2 = A2 * x2
-    PMC.numeric_refactor!(cache, A2)
+    PMC.factor!(cache, A2)
     y2 = copy(b2)
     PMC.solve!(cache, y2)
     @test isapprox(y2, x2, atol = 1e-9)
 
-    # Pattern change should be rejected with check_pattern=true.
+    # A pattern change is an error.
     A3 = copy(A2)
     A3[2, n] = 1.0
-    @test_throws ArgumentError PMC.numeric_refactor!(cache, A3)
+    @test_throws ArgumentError PMC.factor!(cache, A3)
 end
 
 @testset "KLU wrapper: tsolve! solves Aᵀ x = b" begin
@@ -48,7 +48,7 @@ end
         1 => fill(0.5, n - 1),
         -1 => fill(0.1, n - 1),
     )
-    cache = PMC.klu_factorize(A)
+    cache = klu_factored(A)
 
     # Single RHS.
     x = randn(n)
@@ -69,7 +69,7 @@ end
     n, m = 30, 40
     A = SparseArrays.spdiagm(0 => collect(1.0:n) .+ 1.0,
         1 => fill(0.1, n - 1), -1 => fill(0.1, n - 1))
-    cache = PMC.klu_factorize(A)
+    cache = klu_factored(A)
 
     # Build a deliberately sparse RHS.
     rows = vcat([1, 5, 12, n], [3, 9, n - 1])
@@ -87,7 +87,7 @@ end
     n = 20
     A = SparseArrays.spdiagm(0 => fill(2.0, n), 1 => fill(-1.0, n - 1),
         -1 => fill(-1.0, n - 1))
-    cache = PMC.klu_factorize(A)
+    cache = klu_factored(A)
     rows = [3, 7]
     cols = [3, 3]
     vals = [1.0, 2.0]
@@ -109,7 +109,7 @@ end
     n = 25
     A = SparseArrays.spdiagm(0 => collect(1.0:n) .+ 1.0,
         1 => fill(0.1, n - 1), -1 => fill(0.1, n - 1))
-    cache = PMC.klu_factorize(A)
+    cache = klu_factored(A)
     x = randn(n)
     b = A * x
     @test isapprox(cache \ b, x, atol = 1e-10)
@@ -125,7 +125,7 @@ end
     x = ComplexF64.(randn(n) .+ 1im .* randn(n))
     b = A * x
 
-    cache = PMC.klu_factorize(A)
+    cache = klu_factored(A)
     y = copy(b)
     PMC.solve!(cache, y)
     @test isapprox(y, x, atol = 1e-10)
@@ -145,7 +145,7 @@ end
     n = 15
     A = SparseArrays.spdiagm(0 => collect(1.0:n) .+ 5.0,
         1 => fill(0.1, n - 1), -1 => fill(0.1, n - 1))
-    cache = PMC.klu_factorize(A)
+    cache = klu_factored(A)
     nrhs = 6
     B = SparseArrays.sprand(n, nrhs, 0.2)
 
@@ -167,7 +167,7 @@ end
     nrhs = 250
     A = SparseArrays.spdiagm(0 => collect(1.0:n) .+ 5.0,
         1 => fill(0.1, n - 1), -1 => fill(0.1, n - 1))
-    cache = PMC.klu_factorize(A)
+    cache = klu_factored(A)
     B = SparseArrays.sprand(n, nrhs, 0.05)
 
     Xbig = PMC.solve_sparse(cache, B; block = 256)
@@ -179,11 +179,11 @@ end
     @test isapprox(Xsmall, Bdense, atol = 1e-10)
 end
 
-@testset "KLU wrapper: warm solve! / numeric_refactor! are non-allocating" begin
+@testset "KLU wrapper: warm solve! / factor! are non-allocating" begin
     n = 40
     A = SparseArrays.spdiagm(0 => collect(1.0:n) .+ 1.0,
         1 => fill(0.1, n - 1), -1 => fill(0.1, n - 1))
-    cache = PMC.klu_factorize(A)
+    cache = klu_factored(A)
     b = randn(n)
 
     # Warm-up to compile.
@@ -191,14 +191,14 @@ end
     PMC.solve!(cache, y)
     A2 = SparseArrays.spdiagm(0 => collect(1.0:n) .+ 2.0,
         1 => fill(0.2, n - 1), -1 => fill(0.2, n - 1))
-    PMC.numeric_refactor!(cache, A2)
+    PMC.factor!(cache, A2)
 
     # Hot path: solve! mutates the buffer in place; no allocations.
     y .= b
     alloc_solve = @allocated PMC.solve!(cache, y)
     @test alloc_solve == 0
 
-    alloc_refactor = @allocated PMC.numeric_refactor!(cache, A2)
+    alloc_refactor = @allocated PMC.factor!(cache, A2)
     @test alloc_refactor == 0
 end
 
@@ -206,7 +206,7 @@ end
     n = 50
     A = SparseArrays.spdiagm(0 => collect(1.0:n) .+ 1.0,
         1 => fill(0.1, n - 1), -1 => fill(0.1, n - 1))
-    cache = PMC.klu_factorize(A)
+    cache = klu_factored(A)
     B = SparseArrays.sprand(n, 100, 0.05)
     out = Matrix{Float64}(undef, n, 100)
 
@@ -229,7 +229,7 @@ end
     x = collect(1.0:n)
     b = A64 * x
 
-    cache = PMC.klu_factorize(A)
+    cache = klu_factored(A)
     @test PMC.is_factored(cache)
     @test cache isa PMC.KLUWrapper.KLULinSolveCache{Float64, Int32}
     @test size(cache) == (n, n)
@@ -244,7 +244,7 @@ end
     A2 = SparseArrays.SparseMatrixCSC{Float64, Int32}(A2_64)
     x2 = randn(n)
     b2 = A2_64 * x2
-    PMC.numeric_refactor!(cache, A2)
+    PMC.factor!(cache, A2)
     y2 = copy(b2)
     PMC.solve!(cache, y2)
     @test isapprox(y2, x2, atol = 1e-9)
@@ -259,8 +259,8 @@ end
         -1 => 0.1 .* rand(n - 1))
     A32 = SparseArrays.SparseMatrixCSC{Float64, Int32}(A64)
 
-    c64 = PMC.klu_factorize(A64)
-    c32 = PMC.klu_factorize(A32)
+    c64 = klu_factored(A64)
+    c32 = klu_factored(A32)
     @test c64 isa PMC.KLUWrapper.KLULinSolveCache{Float64, Int64}
     @test c32 isa PMC.KLUWrapper.KLULinSolveCache{Float64, Int32}
 
@@ -277,7 +277,7 @@ end
     n = 80
     A_dense = Matrix(SparseArrays.sprandn(n, n, 0.1)) + 4 * LinearAlgebra.I
     A = SparseArrays.SparseMatrixCSC{Float64, Int32}(SparseArrays.sparse(A_dense))
-    cache = PMC.klu_factorize(A)
+    cache = klu_factored(A)
 
     B_dense = SparseArrays.sprandn(n, 20, 0.1)
     B = SparseArrays.SparseMatrixCSC{Float64, Int32}(B_dense)
@@ -286,20 +286,20 @@ end
     @test isapprox(out, A_dense \ Matrix(B_dense); atol = 1e-9)
 end
 
-@testset "KLU wrapper: Int32 numeric_refactor! is allocation-free" begin
+@testset "KLU wrapper: Int32 factor! is allocation-free" begin
     n = 100
     A64 = SparseArrays.spdiagm(0 => collect(1.0:n) .+ 1.0,
         1 => fill(0.05, n - 1), -1 => fill(0.05, n - 1))
     A = SparseArrays.SparseMatrixCSC{Float64, Int32}(A64)
-    cache = PMC.klu_factorize(A)
+    cache = klu_factored(A)
 
     A2_64 = SparseArrays.spdiagm(0 => collect(1.0:n) .+ 1.5,
         1 => fill(0.07, n - 1), -1 => fill(0.07, n - 1))
     A2 = SparseArrays.SparseMatrixCSC{Float64, Int32}(A2_64)
 
     # Warm up specialization on the Int32 path.
-    PMC.numeric_refactor!(cache, A2)
-    alloc = @allocated PMC.numeric_refactor!(cache, A2)
+    PMC.factor!(cache, A2)
+    alloc = @allocated PMC.factor!(cache, A2)
     @test alloc == 0
 end
 
@@ -314,13 +314,13 @@ end
     A32 = SparseArrays.SparseMatrixCSC{Float64, Int32}(A64)
 
     for A in (A64, A32)
-        cache = PMC.klu_factorize(A)
+        cache = klu_factored(A)
         b = randn(n)
         y = copy(b)
         PMC.solve!(cache, y)
         @test isapprox(y, A64 \ b, atol = 1e-10)
 
-        c = PMC.KLUWrapper.condest!(cache, A)
+        c = PMC.condest!(cache, A)
         @test c > 0
     end
 end
@@ -332,19 +332,19 @@ end
     A = D + one_at(1, n)
     for Ti in (Int64, Int32)
         At = SparseArrays.SparseMatrixCSC{Float64, Ti}(A)
-        cache = PMC.klu_factorize(At)
+        cache = klu_factored(At)
         colptr = copy(cache.colptr)
         rowval = copy(cache.rowval)
         # Same nnz: a different row in the same column, then a different column.
         for B in (D + one_at(2, n), D + one_at(n, 1))
             Bt = SparseArrays.SparseMatrixCSC{Float64, Ti}(B)
             @test SparseArrays.nnz(Bt) == SparseArrays.nnz(At)
-            @test_throws ArgumentError PMC.numeric_refactor!(cache, Bt)
-            @test_throws ArgumentError PMC.KLUWrapper.symbolic_refactor!(cache, Bt)
+            @test_throws ArgumentError PMC.factor!(cache, Bt)
+            @test_throws ArgumentError PMC.remember_order!(cache, Bt)
             @test cache.colptr == colptr
             @test cache.rowval == rowval
         end
-        PMC.numeric_refactor!(cache, At)
+        PMC.factor!(cache, At)
         y = ones(n)
         PMC.solve!(cache, y)
         @test isapprox(y, A \ ones(n); atol = 1e-12)
@@ -360,7 +360,7 @@ end
     n = 40
     A = SparseArrays.spdiagm(0 => collect(1.0:n) .+ 1.0,
         1 => fill(0.1, n - 1), -1 => fill(0.1, n - 1))
-    cache = PMC.klu_factorize(A)
+    cache = klu_factored(A)
 
     x_true = randn(n)
     b = A * x_true
@@ -374,7 +374,7 @@ end
     Random.seed!(3)
     n = 50
     A = SparseArrays.spdiagm(0 => fill(1.0, n), 1 => fill(1.0 - 1e-10, n - 1))
-    cache = PMC.klu_factorize(A)
+    cache = klu_factored(A)
 
     x_true = randn(n)
     b = A * x_true
@@ -395,7 +395,7 @@ end
     n = 10
     A = SparseArrays.spdiagm(0 => 1.0:n)
     cache = PMC.KLUWrapper.KLULinSolveCache(A)
-    PMC.KLUWrapper.full_factor!(cache, A)
+    fresh_factor!(cache, A)
     @test_throws MethodError PMC.solve_w_refinement(cache, A, rand(Float32, n))
     Ac = SparseArrays.spdiagm(0 => ComplexF64.(1.0:n))
     @test_throws ArgumentError PMC.solve_w_refinement(cache, Ac, rand(ComplexF64, n))
@@ -407,19 +407,11 @@ end
     A64 = SparseArrays.spdiagm(0 => collect(1.0:n) .+ 1.0,
         1 => fill(0.05, n - 1), -1 => fill(0.05, n - 1))
     A = SparseArrays.SparseMatrixCSC{Float64, Int32}(A64)
-    cache = PMC.klu_factorize(A)
+    cache = klu_factored(A)
     x_true = randn(n)
     b = A64 * x_true
     X = PMC.solve_w_refinement(cache, A, b)
     @test isapprox(X, x_true, atol = 1e-10)
-end
-
-@testset "make_linear_solver_cache and factorization_ok on KLU" begin
-    A = SparseArrays.spdiagm(0 => fill(2.0, 5), 1 => fill(0.1, 4), -1 => fill(0.1, 4))
-    cache = PMC.make_linear_solver_cache(PMC.KLUSolver(), A)
-    @test cache isa PMC.KLULinSolveCache{Float64, Int}
-    PMC.full_factor!(cache, A)
-    @test PMC.factorization_ok(cache, A)
 end
 
 function _klu_full_sparse_3x3(M::AbstractMatrix{Float64}, ::Type{Ti}) where {Ti}
@@ -441,20 +433,20 @@ end
     b = A * x_true
 
     cache = PMC.KLUWrapper.KLULinSolveCache(A)
-    PMC.KLUWrapper.full_factor!(cache, A)
+    fresh_factor!(cache, A)
     @test PMC.KLUWrapper._factor_stats(cache).nblocks >= 2
     y = copy(b)
     PMC.solve!(cache, y)
     @test LinearAlgebra.norm(A * y - b) < 1e-10
 
     cache = PMC.KLUWrapper.KLULinSolveCache(A; btf = false)
-    PMC.KLUWrapper.full_factor!(cache, A)
+    fresh_factor!(cache, A)
     @test isone(PMC.KLUWrapper._factor_stats(cache).nblocks)
     y = copy(b)
     PMC.solve!(cache, y)
     @test LinearAlgebra.norm(A * y - b) < 1e-10
 
-    cache = PMC.klu_factorize(A; btf = false)
+    cache = klu_factored(A; btf = false)
     @test isone(PMC.KLUWrapper._factor_stats(cache).nblocks)
 end
 
@@ -462,47 +454,47 @@ end
     A1 = _klu_full_sparse_3x3([1.0 2 1; 8 1 1; 1 1 4], Ti)
     cache = PMC.KLUWrapper.KLULinSolveCache(A1)
     @test iszero(PMC.KLUWrapper.factor_epoch(cache))
-    PMC.KLUWrapper.full_factor!(cache, A1)
+    fresh_factor!(cache, A1)
     @test isone(PMC.KLUWrapper.factor_epoch(cache))
-    PMC.KLUWrapper.numeric_refactor!(cache, A1)
+    PMC.factor!(cache, A1)
     @test isone(PMC.KLUWrapper.factor_epoch(cache))
-    PMC.KLUWrapper.full_factor!(cache, A1)
+    fresh_factor!(cache, A1)
     @test PMC.KLUWrapper.factor_epoch(cache) == 2
     finalize(cache)
     @test !PMC.KLUWrapper.is_factored(cache)
-    PMC.KLUWrapper.numeric_refactor!(cache, A1)
+    PMC.factor!(cache, A1)
     @test PMC.KLUWrapper.factor_epoch(cache) == 3
 end
 
 @testset "KLULinSolveCache: deepcopy is an error" begin
     A = SparseArrays.sparse([4.0 1.0; 1.0 3.0])
     c = PMC.KLUWrapper.KLULinSolveCache(A)
-    PMC.KLUWrapper.full_factor!(c, A)
+    fresh_factor!(c, A)
     @test_throws ErrorException deepcopy(c)
     @test_throws ErrorException deepcopy([c])
 end
 
-@testset "numeric_refactor!: failed refactor drops numeric ($Ti)" for Ti in (Int32, Int64)
+@testset "factor!: failed refactor drops numeric ($Ti)" for Ti in (Int32, Int64)
     A = SparseArrays.SparseMatrixCSC{Float64, Ti}(SparseArrays.sparse([2.0 1.0; 1.0 2.0]))
     A_sing = SparseArrays.SparseMatrixCSC{Float64, Ti}(
         SparseArrays.sparse([1.0 1.0; 1.0 1.0]),
     )
     c = PMC.KLUWrapper.KLULinSolveCache(A)
-    PMC.KLUWrapper.full_factor!(c, A)
+    fresh_factor!(c, A)
     e0 = PMC.KLUWrapper.factor_epoch(c)
-    @test_throws LinearAlgebra.SingularException PMC.KLUWrapper.numeric_refactor!(
+    @test_throws LinearAlgebra.SingularException PMC.factor!(
         c,
         A_sing,
     )
     @test !PMC.KLUWrapper.is_factored(c)
-    PMC.KLUWrapper.numeric_refactor!(c, A)
+    PMC.factor!(c, A)
     @test PMC.KLUWrapper.factor_epoch(c) == e0 + 1
     y = [3.0, 3.0]
     PMC.solve!(c, y)
     @test isapprox(y, [1.0, 1.0]; atol = 1e-12)
 end
 
-@testset "numeric_refactor!: pattern check after dropped factorization ($Ti)" for Ti in (
+@testset "factor!: pattern check after dropped factorization ($Ti)" for Ti in (
     Int32,
     Int64,
 )
@@ -514,10 +506,10 @@ end
         SparseArrays.sparse([2.0 0.0; 1.0 2.0]),
     )
     c = PMC.KLUWrapper.KLULinSolveCache(A)
-    PMC.KLUWrapper.full_factor!(c, A)
-    @test_throws LinearAlgebra.SingularException PMC.KLUWrapper.numeric_refactor!(
+    fresh_factor!(c, A)
+    @test_throws LinearAlgebra.SingularException PMC.factor!(
         c,
         A_sing,
     )
-    @test_throws ArgumentError PMC.KLUWrapper.numeric_refactor!(c, A_diff)
+    @test_throws ArgumentError PMC.factor!(c, A_diff)
 end

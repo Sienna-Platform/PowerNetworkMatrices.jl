@@ -10,11 +10,11 @@ end
     A = _klu_small()
     b = ones(6)
     cache = PNM.KLULinSolveCache(A)
-    PNM.full_factor!(cache, A)
+    fresh_factor!(cache, A)
     @test iszero(cache.owner[])
-    PNM.full_refactor!(cache, A)
+    PNM.factor!(cache, A)
     @test iszero(cache.owner[])
-    cache2 = PNM.klu_factorize(A)
+    cache2 = klu_factored(A)
     @test iszero(cache2.owner[])
     @test cache2 \ b ≈ A \ b
     @test iszero(cache2.owner[])
@@ -23,21 +23,21 @@ end
 @testset "Foreign owner raises" begin
     A = _klu_small()
     b = ones(6)
-    cache = PNM.klu_factorize(A)
+    cache = klu_factored(A)
     cache.owner[] = UInt(1)
     @test_throws ErrorException PNM.solve!(cache, copy(b))
-    @test_throws ErrorException PNM.numeric_refactor!(cache, A)
-    @test_throws ErrorException PNM.full_factor!(cache, A)
+    @test_throws ErrorException PNM.factor!(cache, A)
+    @test_throws ErrorException PNM.start_sequence!(cache; fresh = true)
     cache.owner[] = UInt(0)
     @test PNM.solve!(cache, copy(b)) ≈ A \ b
 end
 
 @testset "Owner released on throw" begin
     A = SparseArrays.sparse([1, 2, 1, 2], [1, 1, 2, 2], [2.0, 1.0, 1.0, 2.0])
-    cache = PNM.klu_factorize(A)
+    cache = klu_factored(A)
     A0 = copy(A)
     A0.nzval .= 1.0
-    @test_throws PNM.LinearAlgebra.SingularException PNM.numeric_refactor!(cache, A0)
+    @test_throws PNM.LinearAlgebra.SingularException PNM.factor!(cache, A0)
     @test iszero(cache.owner[])
 end
 
@@ -66,6 +66,11 @@ end
 const _KLU_SUBPROCESS_PRELUDE = """
 using PowerNetworkMatrices, SparseArrays, LinearAlgebra
 import PowerNetworkMatrices as PNM
+function klu_factored(A)
+    F = PNM.LinearSolverCache(PNM.KLUSolver(), A)
+    PNM.factor!(F, A)
+    return F
+end
 function grid(m)
     T = spdiagm(-1 => fill(-1.2, m - 1), 0 => fill(2.0, m), 1 => fill(-0.8, m - 1))
     I_m = sparse(I, m, m)
@@ -107,8 +112,8 @@ function _klu_stress_task(
     n = size(A64, 1)
     p = randn(Random.Xoshiro(t), SparseArrays.nnz(A64))
     rhs = randn(Random.Xoshiro(1000 + t), n)
-    c64 = PNM.klu_factorize(A64)
-    c32 = PNM.klu_factorize(A32)
+    c64 = klu_factored(A64)
+    c32 = klu_factored(A32)
     x = similar(rhs)
     out = zeros(n, 1)
     digest = zeros(UInt64, niter)
@@ -116,8 +121,8 @@ function _klu_stress_task(
         s = 1e-4 * sin(i + t)
         A64.nzval .= base.nzval .* (1 .+ s .* p)
         copyto!(A32.nzval, A64.nzval)
-        PNM.numeric_refactor!(c64, A64)
-        PNM.numeric_refactor!(c32, A32)
+        PNM.factor!(c64, A64)
+        PNM.factor!(c32, A32)
         col = SparseArrays.sparse(
             [1 + (7i + t) % n, 1 + (13i) % n],
             [1, 1],
@@ -138,8 +143,8 @@ function _klu_stress_task(
         end
         digest[i] = h
         if iszero(i % 10)
-            c64 = PNM.klu_factorize(A64)
-            c32 = PNM.klu_factorize(A32)
+            c64 = klu_factored(A64)
+            c32 = klu_factored(A32)
             GC.gc(iszero(i % 50))
         end
     end
@@ -180,7 +185,7 @@ end
     p = ccall((:SuiteSparse_config_malloc_func_get, lib), Ptr{Cvoid}, ())
     println("jl_malloc=", p == cglobal(:jl_malloc))
     A = grid(200)
-    caches = [PNM.klu_factorize(A) for _ in 1:20]
+    caches = [klu_factored(A) for _ in 1:20]
     qr(sparse([2.0 1.0; 1.0 3.0]))
     foreach(Base.finalize, caches)
     GC.gc()
@@ -206,13 +211,13 @@ end
     for k in 1:8
         Threads.@spawn begin
             B = copy(A)
-            c = PNM.klu_factorize(B)
+            c = klu_factored(B)
             x = ones(size(B, 1))
             while true
-                PNM.numeric_refactor!(c, B)
+                PNM.factor!(c, B)
                 PNM.solve!(c, x)
                 x .= 1.0
-                c = PNM.klu_factorize(B)
+                c = klu_factored(B)
                 # Without a yield point these loops hold every thread, and exit
                 # waits forever on Base's profile-listener task.
                 yield()

@@ -87,12 +87,6 @@ function __init__()
 end
 
 export KLULinSolveCache,
-    klu_factorize,
-    symbolic_factor!,
-    symbolic_refactor!,
-    numeric_refactor!,
-    full_factor!,
-    full_refactor!,
     solve!,
     tsolve!,
     solve_sparse!,

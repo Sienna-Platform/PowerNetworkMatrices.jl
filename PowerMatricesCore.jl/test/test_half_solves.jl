@@ -29,12 +29,12 @@ function _hs_rhs(rng, n, m)
 end
 
 function _hs_plain(A)
-    c = PMC.make_linear_solver_cache(PMC.KLUSolver(), A; single_block = true)
-    return PMC.full_factor!(c, A)
+    c = PMC.LinearSolverCache(PMC.KLUSolver(), A; single_block = true)
+    return fresh_factor!(c, A)
 end
 
 function _hs_lean(A)
-    c = PMC.make_linear_solver_cache(PMC.KLUSolver(), A; single_block = true)
+    c = PMC.LinearSolverCache(PMC.KLUSolver(), A; single_block = true)
     PMC.remember_order!(c, A)
     @assert PMC.factor!(c, A) == PMC.Pivoting.REUSED
     return c
@@ -80,7 +80,7 @@ _hs_close(X, A, C, B) =
     )
 
 function _hs_warm(h, C, B, s, c, A)
-    PMC.numeric_refactor!(c, A)
+    PMC.factor!(c, A)
     PMC.reload!(h)
     empty!(s)
     l = PMC.left_solve!(h, C, 1:5)
@@ -137,7 +137,7 @@ end
 
     A2 = copy(A)
     SparseArrays.nonzeros(A2) .*= 1 .+ 0.1 .* rand(rng, SparseArrays.nnz(A2))
-    PMC.numeric_refactor!(c, A2)
+    PMC.factor!(c, A2)
     @test_throws ArgumentError dot(l, 3, r, 3)
     @test_throws ArgumentError dot(l, 3, s)
     @test_throws ArgumentError axpy!(1.0, r, 3, s)
@@ -177,7 +177,7 @@ end
 
     # Upper triangular, so KLU splits it into blocks of one.
     T = SparseArrays.sparse(LinearAlgebra.triu(Matrix(A)))
-    split = PMC.klu_factorize(T)
+    split = klu_factored(T)
     @test !PMC.supports_half_solves(split)
     @test_throws "single_block" PMC.HalfSolves(split)
     one_block = _hs_plain(T)
@@ -185,7 +185,7 @@ end
     @test _hs_close(_hs_pairs(PMC.HalfSolves(one_block), B, B), T, B, B)
 
     @test !PMC.supports_half_solves(PMC.KLULinSolveCache(A))
-    complex = PMC.klu_factorize(SparseArrays.SparseMatrixCSC{ComplexF64, Int}(A))
+    complex = klu_factored(SparseArrays.SparseMatrixCSC{ComplexF64, Int}(A))
     @test !PMC.supports_half_solves(complex)
     @test_throws ArgumentError PMC.HalfSolves(complex)
     @test_throws ErrorException deepcopy(h)

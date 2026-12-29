@@ -104,11 +104,11 @@ function _int32_or_error(x::Integer, what::AbstractString)
 end
 
 """
-    amd_order(A::SparseMatrixCSC) -> Vector{Int32}
+    _amd_column_order(A::SparseMatrixCSC) -> Vector{Int32}
 
 The fill-reducing AMD order of the pattern of `A + A'`: the order that KLU uses with BTF off.
 """
-function amd_order(A::SparseMatrixCSC)
+function _amd_column_order(A::SparseMatrixCSC)
     n = size(A, 1)
     n == size(A, 2) || throw(DimensionMismatch("matrix must be square; got $(size(A))"))
     n32 = _int32_or_error(n, "n")
@@ -119,31 +119,31 @@ function amd_order(A::SparseMatrixCSC)
     status = GC.@preserve ap ai order _amd_order(
         n32, pointer(ap), pointer(ai), pointer(order))
     status in (AMD_OK, AMD_OK_BUT_JUMBLED) ||
-        error("amd_order failed with status $status.")
+        error("AMD failed with status $status.")
     return order .+ Int32(1)
 end
 
 """
-    build_lean_plan(A::SparseMatrixCSC{Float64}, last_columns = Int[]) -> LeanLUPlan
+    _build_lean_plan(A::SparseMatrixCSC{Float64}, last_columns = Int[]) -> LeanLUPlan
 
 Factor `A` once with KLU (BTF off, partial pivoting that prefers the diagonal), freeze the
 resulting pivot order and L/U pattern, and free the KLU handles. Throws
 `SingularException` if `A` is singular.
 
 The columns in `last_columns` are eliminated last, in that order. The others come first, in
-the order of [`amd_order`](@ref). The order decides the fill, and the columns that form
+the order of [`_amd_column_order`](@ref). The order decides the fill, and the columns that form
 pairs. A column whose diagonal is zero for some values must come after the columns that
 fill its diagonal. The row of such a column must be zero off its diagonal in `A`. If not,
 KLU can use the row as the pivot of another column, and the plan then rejects other values.
 """
-function build_lean_plan(
+function _build_lean_plan(
     A::SparseMatrixCSC{Float64, <:Integer},
     last_columns::AbstractVector{<:Integer} = Int[],
 )
     n = size(A, 1)
     n == size(A, 2) || throw(DimensionMismatch("matrix must be square; got $(size(A))"))
     is_last = _check_last_columns(n, last_columns)
-    order = filter!(c -> !is_last[c], amd_order(A))
+    order = filter!(c -> !is_last[c], _amd_column_order(A))
     append!(order, last_columns)
     n32 = _int32_or_error(n, "n")
     _int32_or_error(SparseArrays.nnz(A), "nnz(A)")

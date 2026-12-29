@@ -182,3 +182,22 @@ function _five_bus_dense_ptdf(core, out, live)
     end
     return ptdf
 end
+
+function klu_factored(A; btf = true)
+    F = PMC.KLULinSolveCache(A; btf = btf)
+    PMC.factor!(F, A)
+    return F
+end
+
+function aa_factored(A)
+    F = PMC.AAFactorCache(A)
+    PMC.factor!(F, A)
+    return F
+end
+
+# Factor with new pivots, whatever the cache held.
+function fresh_factor!(F, A)
+    PMC.start_sequence!(F; fresh = true)
+    PMC.factor!(F, A)
+    return F
+end

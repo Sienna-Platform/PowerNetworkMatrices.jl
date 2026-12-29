@@ -8,8 +8,8 @@ designed for the access patterns of `PowerNetworkMatrices`:
 - Cache the symbolic and numeric factorizations of a general (unsymmetric)
   sparse matrix (LU with threshold partial pivoting + Inf-norm equilibration
   scaling) and reuse them across many solves.
-- Refresh the numeric factor (`numeric_refactor!`) while keeping the symbolic
-  analysis, without re-allocating the structural arrays.
+- Refresh the numeric factor (`factor!`) while keeping the symbolic analysis,
+  without re-allocating the structural arrays.
 - Solve dense and **sparse** right-hand sides in place, with the sparse path
   packing only non-empty RHS columns into a bounded scratch block.
 
@@ -30,11 +30,6 @@ import .._check_matrix, .._numeric_factor!, .._drop_factor!, .._drop_analysis!
 import .._library_lock
 
 export AAFactorCache,
-    aa_factorize,
-    symbolic_factor!,
-    numeric_refactor!,
-    full_factor!,
-    full_refactor!,
     solve!,
     solve_sparse!,
     solve_sparse,
@@ -57,11 +52,6 @@ else
     )
 
     AAFactorCache(args...; kwargs...) = _unavailable()
-    aa_factorize(args...; kwargs...) = _unavailable()
-    symbolic_factor!(args...) = _unavailable()
-    numeric_refactor!(args...) = _unavailable()
-    full_factor!(args...) = _unavailable()
-    full_refactor!(args...) = _unavailable()
     solve_sparse!(args...; kwargs...) = _unavailable()
     solve_sparse(args...; kwargs...) = _unavailable()
     is_factored(::AAFactorCache) = false

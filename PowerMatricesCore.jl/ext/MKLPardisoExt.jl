@@ -161,21 +161,6 @@ function PMC._numeric_factor!(
     return nothing
 end
 
-# Old names. They stay until their callers use `factor!`.
-
-function PMC.symbolic_factor!(cache::PMC.PardisoLinSolveCache, A::SparseMatrixCSC)
-    PMC._check_matrix(cache, A, "symbolic_factor!")
-    return PMC.start_sequence!(cache)
-end
-
-function PMC.numeric_refactor!(cache::PMC.PardisoLinSolveCache, A::SparseMatrixCSC)
-    PMC.factor!(cache, A)
-    return cache
-end
-
-PMC.full_factor!(cache::PMC.PardisoLinSolveCache, A::SparseMatrixCSC) =
-    PMC.numeric_refactor!(cache, A)
-
 # Pardiso solves out of place. The scratch buffers only avoid an allocation of the
 # output. Pardiso.jl converts the index arrays on each call.
 function PMC.solve!(cache::PMC.PardisoLinSolveCache{T}, b::StridedVector{T}) where {T}

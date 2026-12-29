@@ -23,7 +23,7 @@ end
         SparseArrays.sparse(fill(2.0, 1, 1)),
     )
         n = size(A, 1)
-        plan = KW.build_lean_plan(A)
+        plan = KW._build_lean_plan(A)
         union!(kinds, zip(plan.lkind, plan.ukind))
         quads += count(plan.lquad)
         vals = KW.LeanLUValues(plan)
@@ -56,7 +56,7 @@ end
 
 @testset "lean LU: a pivot with an infinite inverse" begin
     KW = PMC.KLUWrapper
-    plan = KW.build_lean_plan(SparseArrays.sparse(fill(1.0, 1, 1)))
+    plan = KW._build_lean_plan(SparseArrays.sparse(fill(1.0, 1, 1)))
     vals = KW.LeanLUValues(plan)
     @test KW.lean_refactor!(vals, plan, [1e-310]) == 1.0
     @test KW.lean_solve!([1e-310], plan, vals) == [1.0]
@@ -65,8 +65,8 @@ end
 @testset "lean LU: values of another plan are rejected" begin
     KW = PMC.KLUWrapper
     diagonal(n) = SparseArrays.sparse(1.0 * LinearAlgebra.I, n, n)
-    plan = KW.build_lean_plan(diagonal(100))
-    vals = KW.LeanLUValues(KW.build_lean_plan(diagonal(1)))
+    plan = KW._build_lean_plan(diagonal(100))
+    vals = KW.LeanLUValues(KW._build_lean_plan(diagonal(1)))
     @test_throws DimensionMismatch KW.lean_refactor!(vals, plan, ones(100))
     @test_throws DimensionMismatch KW.lean_solve!(ones(100), plan, vals)
 end
@@ -86,18 +86,18 @@ end
     rng = Random.MersenneTwister(11)
     A = _bus_pair_matrix(rng, 150)
     n = size(A, 1)
-    @test KW.build_lean_plan(A).q == KW.amd_order(A)
+    @test KW._build_lean_plan(A).q == KW._amd_column_order(A)
     order = Random.randperm(rng, n)
-    plan = KW.build_lean_plan(A, order)
+    plan = KW._build_lean_plan(A, order)
     @test plan.q == plan.p == order
     vals = KW.LeanLUValues(plan)
     @test KW.lean_refactor!(vals, plan, SparseArrays.nonzeros(A)) > 0.0
     b = randn(rng, n)
     @test A * KW.lean_solve!(copy(b), plan, vals) ≈ b rtol = 1e-8
     # A partial list is eliminated last, after the others.
-    @test KW.build_lean_plan(A, [3, 1]).q[(end - 1):end] == [3, 1]
+    @test KW._build_lean_plan(A, [3, 1]).q[(end - 1):end] == [3, 1]
     for bad in (fill(1, n), 0:(n - 1), [n + 1])
-        @test_throws ArgumentError KW.build_lean_plan(A, bad)
+        @test_throws ArgumentError KW._build_lean_plan(A, bad)
     end
 end
 
@@ -110,8 +110,8 @@ end
     free = _bordered_matrix(A, states, true)
     @test fixed.colptr == free.colptr && fixed.rowval == free.rowval
     m, n = size(A, 1), size(fixed, 1)
-    bordered_last = [KW.amd_order(A); (m + 1):n]
-    @test KW.build_lean_plan(fixed, bordered_last).p[(m + 1):n] == (m + 1):n
+    bordered_last = [KW._amd_column_order(A); (m + 1):n]
+    @test KW._build_lean_plan(fixed, bordered_last).p[(m + 1):n] == (m + 1):n
 
     # With the default order, the cache rejects the free values and selects new pivots.
     for (last_columns, used) in (
@@ -130,7 +130,7 @@ end
 
     # On free values, KLU can take a bordered row as an early pivot. The fixed row is zero there.
     small = SparseArrays.sparse([1e-5 1.0 1.0; 0.5 1.0 0.0; 0.9 0.0 1.0])
-    early = KW.build_lean_plan(small, 1:3)
+    early = KW._build_lean_plan(small, 1:3)
     @test early.p[end] != 3
     SparseArrays.nonzeros(small)[3] = 0.0
     @test iszero(
@@ -143,7 +143,7 @@ end
     KW = PMC.KLUWrapper
     rng = Random.MersenneTwister(5)
     A = _bus_pair_matrix(rng, 150)
-    plan = KW.build_lean_plan(A)
+    plan = KW._build_lean_plan(A)
     exchange = [(2i - 1, 2i) for i in 1:7:150]
     swapped = collect(1:size(A, 1))
     for (a, b) in exchange

@@ -128,7 +128,7 @@ const _LEAN_SYS2000 =
 
 @testset "lean plan pairs the bus columns of a polar Jacobian" begin
     J0, _ = _lean_jacobians(_LEAN_SYS14; nsteps = 1)
-    plan = KW.build_lean_plan(J0)
+    plan = KW._build_lean_plan(J0)
     @test 0x01 in plan.lkind
     @test 0x01 in plan.ukind
 end
@@ -137,21 +137,21 @@ end
     J0, _ = _lean_jacobians(_LEAN_SYS14; nsteps = 1)
     for A in (J0, _lean_convection_diffusion(30))
         n = size(A, 1)
-        stats = KW._factor_stats(PNM.klu_factorize(A))
+        stats = KW._factor_stats(klu_factored(A))
         @test stats.lnz >= n && stats.unz >= n
         @test stats.flops > 0
         @test stats.nblocks >= 1
         # With BTF off the counts must match the lean plan's flat pattern.
         cache = PNM.KLULinSolveCache(A)
         cache.common[].btf = Cint(0)
-        PNM.full_factor!(cache, A)
+        fresh_factor!(cache, A)
         flat = KW._factor_stats(cache)
         @test flat.nblocks == 1 && iszero(flat.nzoff)
-        vals = KW.LeanLUValues(KW.build_lean_plan(A))
+        vals = KW.LeanLUValues(KW._build_lean_plan(A))
         @test flat.lnz + flat.unz - n == length(vals.l) + length(vals.u) + n
     end
     A32 = SparseMatrixCSC{Float64, Int32}(_lean_convection_diffusion(10))
-    @test KW._factor_stats(PNM.klu_factorize(A32)).flops > 0
+    @test KW._factor_stats(klu_factored(A32)).flops > 0
     @test_throws ErrorException KW._factor_stats(PNM.KLULinSolveCache(A32))
 end
 
@@ -167,7 +167,7 @@ end
     A[5, 8] = 1.0
     A32 = SparseMatrixCSC{Float64, Int32}(A)
     n = size(A32, 1)
-    cache = PNM.klu_factorize(A32)
+    cache = klu_factored(A32)
     shead = unsafe_load(Ptr{KW.KluSymbolicHead{Int32}}(cache.symbolic))
     nhead = unsafe_load(Ptr{KW.KluNumericHead{Int32}}(cache.numeric))
 
@@ -220,7 +220,7 @@ end
     ]
     for (label, A0, seq, ftol, xtol) in cases
         @testset "$label" begin
-            plan = KW.build_lean_plan(A0)
+            plan = KW._build_lean_plan(A0)
             vals = KW.LeanLUValues(plan)
             @test plan.rcond0 > 0
             for A1 in seq
@@ -250,7 +250,7 @@ end
 
 @testset "Lean LU rejects zero and non-finite pivots" begin
     A = _lean_convection_diffusion(8)
-    plan = KW.build_lean_plan(A)
+    plan = KW._build_lean_plan(A)
     vals = KW.LeanLUValues(plan)
     @test iszero(KW.lean_refactor!(vals, plan, zeros(nnz(A))))
     @test all(iszero, vals.work)
@@ -262,7 +262,7 @@ end
     @test iszero(KW.lean_refactor!(vals, plan, bad))
     @test KW.lean_refactor!(vals, plan, nonzeros(A)) ≈ plan.rcond0
     @test_throws DimensionMismatch KW.lean_refactor!(vals, plan, zeros(3))
-    @test_throws PNM.LinearAlgebra.SingularException KW.build_lean_plan(
+    @test_throws PNM.LinearAlgebra.SingularException KW._build_lean_plan(
         SparseArrays.spzeros(3, 3),
     )
 end
@@ -280,17 +280,17 @@ end
     rng = Random.MersenneTwister(1)
     n = 300
     A = _lean_random_matrix(rng, n, Ti)
-    plan = KW.build_lean_plan(A)
+    plan = KW._build_lean_plan(A)
     vals = KW.LeanLUValues(plan)
     cache = PNM.KLULinSolveCache(A)
-    PNM.full_factor!(cache, A)
+    fresh_factor!(cache, A)
     b = randn(rng, n)
     for _ in 1:5
         A2 = copy(A)
         nonzeros(A2) .*= 1 .+ 0.2 .* randn(rng, nnz(A2))
         @test KW.lean_refactor!(vals, plan, nonzeros(A2)) >= 1e-3
         x = KW.lean_solve!(copy(b), plan, vals)
-        PNM.numeric_refactor!(cache, A2)
+        PNM.factor!(cache, A2)
         @test x ≈ PNM.solve!(cache, copy(b)) rtol = 1e-10
         @test all(iszero, vals.work)
     end
@@ -299,13 +299,13 @@ end
 
 @testset "Lean LU on reducible and block-diagonal matrices" begin
     U = SparseArrays.spdiagm(0 => fill(2.0, 5), 1 => ones(4))
-    planU = KW.build_lean_plan(U)
+    planU = KW._build_lean_plan(U)
     valsU = KW.LeanLUValues(planU)
     KW.lean_refactor!(valsU, planU, nonzeros(U))
     @test KW.lean_solve!(ones(5), planU, valsU) ≈ U \ ones(5)
     A = _lean_random_matrix(Random.MersenneTwister(3), 50, Int64)
     D = SparseArrays.blockdiag(A, A)
-    planD = KW.build_lean_plan(D)
+    planD = KW._build_lean_plan(D)
     valsD = KW.LeanLUValues(planD)
     KW.lean_refactor!(valsD, planD, nonzeros(D))
     @test KW.lean_solve!(ones(100), planD, valsD) ≈ D \ ones(100)
@@ -325,7 +325,7 @@ end
 
 @testset "One lean plan shared by concurrent tasks" begin
     A0 = _lean_convection_diffusion(40)
-    plan = KW.build_lean_plan(A0)
+    plan = KW._build_lean_plan(A0)
     h = _lean_plan_hash(plan)
     serial = [_lean_task(plan, A0, t) for t in 1:4]
     tasks = [Threads.@spawn _lean_task(plan, A0, t) for t in 1:4]
@@ -339,7 +339,7 @@ end
     m = 40
     T = spdiagm(0 => fill(2.0, m), 1 => fill(-0.7, m - 1), -1 => fill(-1.3, m - 1))
     A0 = kron(sparse(1.0I, m, m), T) + kron(T, sparse(1.0I, m, m))
-    plan = KW.build_lean_plan(A0)
+    plan = KW._build_lean_plan(A0)
     phash(p) = hash(Tuple(getfield(p, f) for f in fieldnames(typeof(p))))
     h = phash(plan)
     function run(t)
