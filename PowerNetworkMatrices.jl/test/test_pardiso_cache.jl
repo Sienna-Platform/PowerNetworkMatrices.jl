@@ -86,8 +86,8 @@ end
             !(all(isfinite, x) &&
                 LinearAlgebra.norm(x - v) <= 1e-6 * LinearAlgebra.norm(v))
         catch e
-            typeof(e) == Pardiso.PardisoException ||
-                typeof(e) == Pardiso.PardisoPosDefException
+            typeof(e) == LinearAlgebra.SingularException ||
+                typeof(e) == Pardiso.PardisoException
         end
         @test detected
     end
@@ -111,7 +111,7 @@ end
             PNM.full_factor!(cache, L)
             !PNM.factorization_ok(cache, L)
         catch e
-            e isa Pardiso.PardisoException || e isa Pardiso.PardisoPosDefException
+            e isa LinearAlgebra.SingularException || e isa Pardiso.PardisoException
         end
         @test flagged
     end

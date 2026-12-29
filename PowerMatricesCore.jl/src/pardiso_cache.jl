@@ -1,48 +1,56 @@
 """
     PardisoLinSolveCache{T}
 
-An MKL Pardiso factorization of a square sparse matrix with element type `T`
-(`Float64` or `ComplexF64`). The `MKLPardisoExt` extension implements
-`symbolic_factor!`, `numeric_refactor!`, `full_factor!`, and `solve!` for it.
-Load `Pardiso` to use them. MKL Pardiso runs on x86_64 Linux and Windows only.
+The MKL Pardiso [`LinearSolverCache`](@ref), with element type `T` (`Float64` or
+`ComplexF64`). The `MKLPardisoExt` extension implements it. Load `Pardiso` to use it. MKL
+Pardiso runs on x86_64 Linux and Windows only.
 
-The cache keeps a reference to the matrix of the last factorization, because
-Pardiso reads the matrix again in the solve phase for iterative refinement.
-`numeric_refactor!` requires the sparsity pattern of the last
-`symbolic_factor!`, and throws an `ArgumentError` for a different pattern.
-
-Not thread-safe: share one cache per task.
+The cache keeps a copy of the factored matrix, because Pardiso reads the matrix again in the
+solve phase for iterative refinement. The analysis of Pardiso depends on the values, so the
+cache makes it again after `remember_order!` and `start_sequence!`.
 """
-mutable struct PardisoLinSolveCache{T <: Union{Float64, ComplexF64}} <: LinearSolverCache
+mutable struct PardisoLinSolveCache{T <: Union{Float64, ComplexF64}} <: PivotingCache{T}
     # A `Pardiso.MKLPardisoSolver`. Its type is not available without the extension.
-    ps::Any
-    # The index type is free: PowerFlows factors Int32-indexed Jacobians.
-    A::SparseArrays.SparseMatrixCSC{T}
-    colptr::Vector{Int}
-    rowval::Vector{Int}
+    const ps::Any
+    # The pattern is never written after construction, so workers share it.
+    const A::SparseArrays.SparseMatrixCSC{T, Int32}
+    analyzed::Bool
     is_factored::Bool
     scratch::Vector{T}
     scratch_mat::Matrix{T}
+    const column_seen::Vector{Bool}
     # Task inside a method; see `_with_owner`.
-    owner::Threads.Atomic{UInt}
+    const owner::Threads.Atomic{UInt}
 end
 
 # One lock for the library.
 const _PARDISO_LOCK = ReentrantLock()
+_library_lock(::PardisoLinSolveCache) = _PARDISO_LOCK
 
-# Run an MKL Pardiso operation: one task for each cache, and one call in the library.
-function _in_pardiso(f, cache::PardisoLinSolveCache)
-    return _with_owner(cache) do
-        return @lock _PARDISO_LOCK f()
-    end
+Base.size(cache::PardisoLinSolveCache) = size(cache.A)
+Base.size(cache::PardisoLinSolveCache, d::Integer) = size(cache.A, d)
+Base.eltype(::Type{PardisoLinSolveCache{T}}) where {T} = T
+
+function _check_matrix(
+    cache::PardisoLinSolveCache,
+    A::SparseArrays.SparseMatrixCSC,
+    op::AbstractString,
+)
+    size(A) == size(cache.A) || throw(
+        DimensionMismatch("Cannot $op: cache is $(size(cache.A)) but A is $(size(A))."),
+    )
+    (
+        SparseArrays.getcolptr(A) == SparseArrays.getcolptr(cache.A) &&
+        rowvals(A) == rowvals(cache.A)
+    ) || throw(ArgumentError("Cannot $op: matrix has different sparsity structure."))
+    return nothing
 end
 
 """
     PardisoLinSolveCache(A::SparseMatrixCSC{T}) -> PardisoLinSolveCache{T}
 
-Build an MKL Pardiso cache for `A` without a factorization. Call `full_factor!`
-before `solve!`. Throws when the `Pardiso` package is not loaded or when MKL is
-not available on this platform.
+A cache for the pattern of the square sparse matrix `A`, without a factorization. Throws when
+the `Pardiso` package is not loaded or when MKL is not available on this platform.
 """
 function PardisoLinSolveCache(
     A::SparseArrays.SparseMatrixCSC{T},

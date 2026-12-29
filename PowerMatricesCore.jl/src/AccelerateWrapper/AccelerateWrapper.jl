@@ -24,8 +24,10 @@ module AccelerateWrapper
 import SparseArrays
 import SparseArrays: SparseMatrixCSC, getcolptr, rowvals, nonzeros, nzrange
 import LinearAlgebra
-import ..LinearSolverCache, .._with_owner
-import ..solve!, ..is_factored
+import ..LinearSolverCache, ..PivotingCache, .._with_owner, .._in_library
+import ..factor!, ..start_sequence!, ..worker_cache, ..solve!, ..is_factored
+import .._check_matrix, .._numeric_factor!, .._drop_factor!, .._drop_analysis!
+import .._library_lock
 
 export AAFactorCache,
     aa_factorize,

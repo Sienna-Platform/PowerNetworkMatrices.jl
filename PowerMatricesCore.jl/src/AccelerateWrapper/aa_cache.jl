@@ -2,37 +2,24 @@
 const _ACCELERATE_LOCK = ReentrantLock()
 
 """
-A cached libSparse linear solver for repeated solves against the same sparse
-matrix structure. `numeric_refactor!` and `solve!` allocate nothing once the
-cache is built.
+The Apple Accelerate [`LinearSolverCache`](@ref): a libSparse LU of a general sparse matrix,
+with threshold partial pivoting and Inf-norm equilibration scaling. The element type `T` is
+`Float64` or `ComplexF64`. `solve_sparse!` supports `Float64` only. It needs macOS 15.5 or
+newer (see `linalg_settings.jl`).
 
-Cache the symbolic and numeric factorizations of a general (unsymmetric) sparse
-matrix (LU with threshold partial pivoting + Inf-norm equilibration scaling) and
-reuse them across many solves. The full CSC pattern of `A` is stored and the
-libSparse structure view is marked `ATT_ORDINARY`. No symmetry requirement
-(matches KLU's pivoting model).
-
-The element type `T` is `Float64` or `ComplexF64`. `solve_sparse!` supports
-`Float64` only. Requires macOS 15.5+ (enforced by the backend selection in
-`linalg_settings.jl`).
-
-`reuse_symbolic` controls whether `symbolic_refactor!` keeps the analysis;
-`check_pattern` adds a structural-equality check on refactor calls and is
-only consulted when reusing.
+The symbolic analysis depends only on the pattern, so the cache keeps it between two calls of
+`factor!`. Each `factor!` selects new pivots.
 """
-mutable struct AAFactorCache{T <: Union{Float64, ComplexF64}} <: LinearSolverCache
-    # Apple-side 0-based, narrower-integer copies of the full input CSC pattern.
-    # Reused as-is across `numeric_refactor!` calls.
-    columnStarts::Vector{Clong}
-    rowIndices::Vector{Cint}
-    nzval::Vector{T}
-    n::Int
-    # Count of stored entries: full `nnz(A)`.
-    nnz::Int
+mutable struct AAFactorCache{T <: Union{Float64, ComplexF64}} <: PivotingCache{T}
+    # 0-based pattern in the integer types of Apple. It is never written after construction,
+    # so workers share it.
+    const columnStarts::Vector{Clong}
+    const rowIndices::Vector{Cint}
+    # A copy of the values of the last factored matrix.
+    const nzval::Vector{T}
+    const n::Int
     symbolic::SparseOpaqueSymbolicFactorization
     numeric::SparseOpaqueFactorization_t
-    reuse_symbolic::Bool
-    check_pattern::Bool
     # Bounded reusable scratch for `solve_sparse!`. Lazy-grown on first call.
     scratch::Matrix{T}
     col_map::Vector{Int}
@@ -42,20 +29,14 @@ mutable struct AAFactorCache{T <: Union{Float64, ComplexF64}} <: LinearSolverCac
     # Float64 storage chosen for 16-byte alignment; length is in Float64s.
     solve_workspace::Vector{Float64}
     # Scaling method passed to libSparse at numeric-factor time.
-    # `SparseScalingEquilibriationInf` reduces fill on symmetric SPD-ish inputs
-    # like ABA (~4× faster multi-RHS solve, residual still O(1e-13)). Set via
-    # the `scaling` kwarg of `AAFactorCache` / `aa_factorize`.
-    scaling::SparseScaling_t
+    # `SparseScalingEquilibriationInf` reduces fill on near-symmetric matrices.
+    const scaling::SparseScaling_t
+    const column_seen::Vector{Bool}
     # Task inside a method; see `_with_owner`.
-    owner::Threads.Atomic{UInt}
+    const owner::Threads.Atomic{UInt}
 end
 
-# Run a libSparse operation: one task for each cache, and one call in the library.
-function _in_library(f, cache::AAFactorCache)
-    return _with_owner(cache) do
-        return @lock _ACCELERATE_LOCK f()
-    end
-end
+_library_lock(::AAFactorCache) = _ACCELERATE_LOCK
 
 @inline _dim(cache::AAFactorCache) = cache.n
 
@@ -73,7 +54,7 @@ Base.eltype(::Type{AAFactorCache{T}}) where {T} = T
     is_factored(cache::AAFactorCache) -> Bool
 
 `true` when `cache` holds a valid numeric factorization ready for `solve!` /
-`solve_sparse!`. `false` after construction (before `full_factor!`) or after
+`solve_sparse!`. `false` after construction (before `factor!`) or after
 the libSparse handles have been finalized.
 """
 function is_factored(cache::AAFactorCache)
@@ -81,97 +62,64 @@ function is_factored(cache::AAFactorCache)
 end
 
 """
-    AAFactorCache(A; reuse_symbolic=true, check_pattern=true,
-                  scaling=SparseScalingEquilibriationInf)
+    AAFactorCache(A; scaling = SparseScalingEquilibriationInf)
 
-Build a cache for the square sparse matrix `A`. Allocates the Apple-side
-structural arrays (`columnStarts`, `rowIndices`, `nzval`) but does **not**
-factorize. Call `full_factor!` (or `symbolic_factor!` followed by
-`numeric_refactor!`) before `solve!`.
-
-The arrays are sized to the full pattern of `A` (general/LU mode). No symmetry
-requirement — matches KLU's pivoting model.
+A cache for the pattern of the square sparse matrix `A`, without a factorization.
 
 A finalizer frees libSparse handles on GC; call `Base.finalize(cache)` to
 release them eagerly.
 """
 function AAFactorCache(
-    A::SparseMatrixCSC{T, Int};
-    reuse_symbolic::Bool = true,
-    check_pattern::Bool = true,
+    A::SparseMatrixCSC{T};
     scaling::SparseScaling_t = SparseScalingEquilibriationInf,
 ) where {T <: Union{Float64, ComplexF64}}
     n = size(A, 1)
     n == size(A, 2) || throw(DimensionMismatch("matrix must be square; got $(size(A))"))
-    stored_nnz = SparseArrays.nnz(A)
+    columnStarts = Clong.(getcolptr(A) .- 1)
+    rowIndices = Cint.(rowvals(A) .- 1)
+    return _new_aa_cache(T, columnStarts, rowIndices, n, scaling)
+end
+
+function _new_aa_cache(
+    ::Type{T}, columnStarts::Vector{Clong}, rowIndices::Vector{Cint}, n::Int,
+    scaling::SparseScaling_t,
+) where {T}
     cache = AAFactorCache{T}(
-        Vector{Clong}(undef, n + 1),
-        Vector{Cint}(undef, stored_nnz),
-        Vector{T}(undef, 0),
+        columnStarts,
+        rowIndices,
+        Vector{T}(undef, length(rowIndices)),
         n,
-        stored_nnz,
         _null_symbolic(),
         _null_factorization(),
-        reuse_symbolic,
-        check_pattern,
         Matrix{T}(undef, 0, 0),
         Int[],
         Float64[],
         scaling,
+        zeros(Bool, n),
         Threads.Atomic{UInt}(0),
     )
-    _populate_pattern!(cache, A)
     finalizer(_finalize_aa_handles!, cache)
     return cache
 end
 
-# --- general (LU) mode helpers ----------------------------------------------
-
-# Copy A's full CSC pattern into `cache.columnStarts` / `cache.rowIndices`
-# as 0-based narrowed indices. Caller sized these to (n+1) and nnz.
-function _populate_pattern!(cache::AAFactorCache{T}, A::SparseMatrixCSC{T, Int}) where {T}
-    cp = getcolptr(A)
-    rv = rowvals(A)
-    @inbounds for k in eachindex(cp)
-        cache.columnStarts[k] = Clong(cp[k] - 1)
-    end
-    @inbounds for k in eachindex(rv)
-        cache.rowIndices[k] = Cint(rv[k] - 1)
-    end
-    return cache
-end
-
-# Snapshot the full nonzeros into `cache.nzval`, growing if needed.
-function _populate_values!(cache::AAFactorCache{T}, A::SparseMatrixCSC{T, Int}) where {T}
-    if length(cache.nzval) != cache.nnz
-        resize!(cache.nzval, cache.nnz)
-    end
-    copyto!(cache.nzval, nonzeros(A))
-    return cache
+function worker_cache(F::AAFactorCache{T}) where {T}
+    return _new_aa_cache(T, F.columnStarts, F.rowIndices, F.n, F.scaling)
 end
 
 # --- pattern guard ----------------------------------------------------------
 
-# Pattern-match guard for `numeric_refactor!`: assert the incoming CSC's
-# stored pattern is identical to what was analyzed (full pattern, LU mode).
-# Apple's arrays are 0-based but we always store them 0-based — no flipping.
-function _check_pattern_match(
-    cache::AAFactorCache{T},
-    A::SparseMatrixCSC{T, Int},
-    op::AbstractString,
-) where {T}
+function _check_matrix(cache::AAFactorCache, A::SparseMatrixCSC, op::AbstractString)
     n = cache.n
-    if size(A, 1) != n || size(A, 2) != n
+    size(A) == (n, n) ||
         throw(DimensionMismatch("Cannot $op: cache is $(n)×$(n) but A is $(size(A))."))
-    end
     cp = getcolptr(A)
     rv = rowvals(A)
-    length(rv) == cache.nnz || return _pattern_mismatch(op)
+    length(rv) == length(cache.rowIndices) || return _pattern_mismatch(op)
     @inbounds for k in eachindex(cp)
-        cache.columnStarts[k] == Clong(cp[k] - 1) || return _pattern_mismatch(op)
+        cache.columnStarts[k] == cp[k] - 1 || return _pattern_mismatch(op)
     end
     @inbounds for k in eachindex(rv)
-        cache.rowIndices[k] == Cint(rv[k] - 1) || return _pattern_mismatch(op)
+        cache.rowIndices[k] == rv[k] - 1 || return _pattern_mismatch(op)
     end
     return nothing
 end
@@ -184,10 +132,7 @@ Release the libSparse numeric and symbolic handles held by `cache`, leaving
 Julia-side state intact. Idempotent.
 """
 function _free_handles!(cache::AAFactorCache{T}) where {T}
-    if cache.numeric.status == SparseStatusOk
-        _sparse_cleanup_factor!(T, cache.numeric)
-        cache.numeric = _null_factorization()
-    end
+    _drop_factor!(cache)
     if cache.symbolic.status == SparseStatusOk
         _sparse_cleanup_symbolic!(cache.symbolic)
         cache.symbolic = _null_symbolic()
@@ -258,137 +203,77 @@ function _matrix_view(cache::AAFactorCache{T}) where {T}
     return SparseMatrix_t{T}(_structure_view(cache), pointer(cache.nzval))
 end
 
-"""
-    symbolic_factor!(cache, A)
+# --- factorization ----------------------------------------------------------
 
-Free any cached symbolic/numeric factor, replace the structural arrays with
-`A`'s full pattern, and analyze. Subsequent `numeric_refactor!` calls reuse
-the analysis.
-"""
-function symbolic_factor!(cache::AAFactorCache{T}, A::SparseMatrixCSC{T, Int}) where {T}
-    return _in_library(cache) do
-        n = cache.n
-        if size(A, 1) != n || size(A, 2) != n
-            throw(
-                DimensionMismatch("Cannot factor: cache is $(n)×$(n) but A is $(size(A))."),
-            )
-        end
-        _free_handles!(cache)
-        new_nnz = SparseArrays.nnz(A)
-        if new_nnz != cache.nnz
-            resize!(cache.rowIndices, new_nnz)
-            cache.nnz = new_nnz
-        end
-        if length(cache.columnStarts) != n + 1
-            resize!(cache.columnStarts, n + 1)
-        end
-        _populate_pattern!(cache, A)
-        sym = _sparse_symbolic_factor(
-            T,
-            SparseFactorizationLU,
-            _structure_view(cache),
-            SparseSymbolicFactorOptions(),
-        )
-        if sym.status != SparseStatusOk
-            # libSparse may have allocated C-side state before deciding to fail —
-            # release it before throwing so we don't leak per failed factor.
-            _sparse_cleanup_symbolic!(sym)
-            _libsparse_throw(sym.status, "symbolic factor")
-        end
-        cache.symbolic = sym
-        return cache
+function _drop_factor!(cache::AAFactorCache{T}) where {T}
+    if cache.numeric.status == SparseStatusOk
+        _sparse_cleanup_factor!(T, cache.numeric)
+        cache.numeric = _null_factorization()
     end
+    return nothing
 end
 
-"""
-    numeric_refactor!(cache, A)
+_drop_analysis!(cache::AAFactorCache) = _drop_factor!(cache)
 
-Refresh the numeric factor on top of the existing symbolic analysis. Errors
-if `symbolic_factor!` has not been called yet.
-"""
-function numeric_refactor!(cache::AAFactorCache{T}, A::SparseMatrixCSC{T, Int}) where {T}
-    return _in_library(cache) do
-        cache.symbolic.status == SparseStatusOk ||
-            error("AAFactorCache: call symbolic_factor! before numeric_refactor!.")
-        cache.check_pattern && _check_pattern_match(cache, A, "numeric_refactor")
-        _populate_values!(cache, A)
-        if cache.numeric.status == SparseStatusOk
-            _sparse_cleanup_factor!(T, cache.numeric)
-            cache.numeric = _null_factorization()
-        end
-        num = _sparse_numeric_factor(
-            cache.symbolic,
-            _matrix_view(cache),
-            SparseNumericFactorOptions(cache.scaling),
-        )
-        if num.status != SparseStatusOk
-            # Same rationale as in symbolic_factor!: release before throwing.
-            _sparse_cleanup_factor!(T, num)
-            _libsparse_throw(num.status, "numeric factor")
-        end
-        cache.numeric = num
-        return cache
-    end
-end
-
-"""
-    symbolic_refactor!(cache, A)
-
-If `cache.reuse_symbolic`, optionally verify the structure matches and reuse
-the existing analysis. Otherwise, rerun `symbolic_factor!`.
-"""
-function symbolic_refactor!(cache::AAFactorCache{T}, A::SparseMatrixCSC{T, Int}) where {T}
-    if !cache.reuse_symbolic
-        return symbolic_factor!(cache, A)
-    end
-    cache.check_pattern && _check_pattern_match(cache, A, "symbolic_refactor")
-    return cache
-end
-
-"""
-    full_factor!(cache, A) -> cache
-
-Run a fresh symbolic analysis followed by a numeric factorization on `A`.
-"""
-function full_factor!(cache::AAFactorCache{T}, A::SparseMatrixCSC{T, Int}) where {T}
-    symbolic_factor!(cache, A)
-    numeric_refactor!(cache, A)
-    return cache
-end
-
-"""
-    full_refactor!(cache, A) -> cache
-
-Refresh both factorizations on `A`. Defers to `symbolic_refactor!` (which
-reuses the existing analysis when `cache.reuse_symbolic` is set) followed by
-`numeric_refactor!`.
-"""
-function full_refactor!(cache::AAFactorCache{T}, A::SparseMatrixCSC{T, Int}) where {T}
-    symbolic_refactor!(cache, A)
-    numeric_refactor!(cache, A)
-    return cache
-end
-
-"""
-    aa_factorize(A; reuse_symbolic=true, check_pattern=true,
-                  scaling=SparseScalingEquilibriationInf) -> AAFactorCache
-
-Build a cache for `A` and immediately compute the full LU factorization. See
-`AAFactorCache` for the kwarg semantics.
-"""
-function aa_factorize(
-    A::SparseMatrixCSC{T, Int};
-    reuse_symbolic::Bool = true,
-    check_pattern::Bool = true,
-    scaling::SparseScaling_t = SparseScalingEquilibriationInf,
-) where {T <: Union{Float64, ComplexF64}}
-    cache = AAFactorCache(
-        A;
-        reuse_symbolic = reuse_symbolic,
-        check_pattern = check_pattern,
-        scaling = scaling,
+function _analyze!(cache::AAFactorCache{T}) where {T}
+    sym = _sparse_symbolic_factor(
+        T,
+        SparseFactorizationLU,
+        _structure_view(cache),
+        SparseSymbolicFactorOptions(),
     )
-    return full_factor!(cache, A)
+    if sym.status != SparseStatusOk
+        # libSparse may have allocated C-side state before deciding to fail —
+        # release it before throwing so we don't leak per failed factor.
+        _sparse_cleanup_symbolic!(sym)
+        _libsparse_throw(sym.status, "symbolic factor")
+    end
+    cache.symbolic = sym
+    return nothing
+end
+
+function _numeric_factor!(cache::AAFactorCache{T}, A::SparseMatrixCSC{T}) where {T}
+    cache.symbolic.status == SparseStatusOk || _analyze!(cache)
+    copyto!(cache.nzval, nonzeros(A))
+    num = _sparse_numeric_factor(
+        cache.symbolic,
+        _matrix_view(cache),
+        SparseNumericFactorOptions(cache.scaling),
+    )
+    if num.status != SparseStatusOk
+        # Same rationale as in _analyze!: release before throwing.
+        _sparse_cleanup_factor!(T, num)
+        _libsparse_throw(num.status, "numeric factor")
+    end
+    cache.numeric = num
+    return nothing
+end
+
+# --- Old names. They stay until their callers use `factor!`. ----------------
+
+function symbolic_factor!(cache::AAFactorCache, A::SparseMatrixCSC)
+    _check_matrix(cache, A, "symbolic_factor!")
+    return start_sequence!(cache)
+end
+
+function symbolic_refactor!(cache::AAFactorCache, A::SparseMatrixCSC)
+    _check_matrix(cache, A, "symbolic_refactor!")
+    return cache
+end
+
+function numeric_refactor!(cache::AAFactorCache, A::SparseMatrixCSC)
+    factor!(cache, A)
+    return cache
+end
+
+full_factor!(cache::AAFactorCache, A::SparseMatrixCSC) = numeric_refactor!(cache, A)
+full_refactor!(cache::AAFactorCache, A::SparseMatrixCSC) = numeric_refactor!(cache, A)
+
+function aa_factorize(
+    A::SparseMatrixCSC;
+    scaling::SparseScaling_t = SparseScalingEquilibriationInf,
+)
+    return numeric_refactor!(AAFactorCache(A; scaling = scaling), A)
 end
 
 """

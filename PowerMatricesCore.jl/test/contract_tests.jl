@@ -7,10 +7,18 @@ import Random
 import SparseArrays
 import SparseArrays: SparseMatrixCSC, nonzeros
 
-# What a backend keeps between two calls of `factor!`.
+# What a backend keeps between two calls of `factor!`, and which operations it has.
+_ct_reuses_pivots(::PMC.LinearSolverType) = false
 _ct_reuses_pivots(::PMC.KLUSolver) = true
 _ct_has_static_order(::PMC.KLUSolver, ::Type{Float64}) = true
 _ct_has_static_order(::PMC.LinearSolverType, ::Type) = false
+_ct_has_tsolve(::PMC.LinearSolverType) = false
+_ct_has_tsolve(::PMC.KLUSolver) = true
+_ct_has_condest(::PMC.LinearSolverType, ::Type) = false
+_ct_has_condest(::PMC.KLUSolver, ::Type{Float64}) = true
+# Pardiso.jl allocates in each call of the library.
+_ct_solve_allocates(::PMC.LinearSolverType) = false
+_ct_solve_allocates(::PMC.MKLPardisoSolver) = true
 
 _ct_matrix(::Type{Tv}, ::Type{Ti}, M) where {Tv, Ti} =
     SparseMatrixCSC{Tv, Ti}(SparseArrays.sparse(Tv.(M)))
@@ -64,13 +72,12 @@ end
 _ct_adjoint_solve(M, b) = adjoint(M) \ b
 
 # `klu_condest` is an estimate of the 1-norm condition number, from below.
-function _ct_check_condest(F, A::SparseMatrixCSC{Float64}, dense)
+function _ct_check_condest(F, A, dense)
     exact = LinearAlgebra.cond(dense, 1)
     estimate = PMC.condest!(F, A)
     @test 0.3 * exact <= estimate <= 1.01 * exact
     return
 end
-_ct_check_condest(F, A, dense) = @test_throws ArgumentError PMC.condest!(F, A)
 
 _ct_residual(A, x, b) = norm(A * x - b) / norm(b)
 _ct_rhs(A) = A * ones(eltype(A), size(A, 1))
@@ -343,15 +350,23 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
             if static && hold
                 @test used == PMC.Pivoting.REUSED
             end
-            @test PMC.tsolve!(F, copy(B)) ≈ transpose(dense) \ B rtol = 1e-10
-            @test PMC.tsolve!(F, B[:, 1]) ≈ transpose(dense) \ B[:, 1] rtol = 1e-10
-            @test PMC.tsolve!(F, B[:, 1]; conjugate = true) ≈
-                  _ct_adjoint_solve(dense, B[:, 1]) rtol = 1e-10
-            x = B[:, 2]
-            _ct_tsolve_alloc(F, x)
-            @test iszero(_ct_tsolve_alloc(F, x))
             before = _ct_solve(F, B[:, 3])
-            _ct_check_condest(F, A, dense)
+            if _ct_has_tsolve(backend)
+                @test PMC.tsolve!(F, copy(B)) ≈ transpose(dense) \ B rtol = 1e-10
+                @test PMC.tsolve!(F, B[:, 1]) ≈ transpose(dense) \ B[:, 1] rtol = 1e-10
+                @test PMC.tsolve!(F, B[:, 1]; conjugate = true) ≈
+                      _ct_adjoint_solve(dense, B[:, 1]) rtol = 1e-10
+                x = B[:, 2]
+                _ct_tsolve_alloc(F, x)
+                @test iszero(_ct_tsolve_alloc(F, x))
+            else
+                @test_throws ArgumentError PMC.tsolve!(F, B[:, 1])
+            end
+            if _ct_has_condest(backend, Tv)
+                _ct_check_condest(F, A, dense)
+            else
+                @test_throws ArgumentError PMC.condest!(F, A)
+            end
             @test _ct_solve(F, B[:, 3]) == before
         end
     end
@@ -454,11 +469,15 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
                 PMC.remember_order!(F, A)
             end
             PMC.factor!(F, A)
-            @test PMC.factor!(F, A) == PMC.Pivoting.REUSED
-            _ct_factor_alloc(F, A)
-            _ct_solve_alloc(F, x)
-            @test iszero(_ct_factor_alloc(F, A))
-            @test iszero(_ct_solve_alloc(F, x))
+            if reuses
+                @test PMC.factor!(F, A) == PMC.Pivoting.REUSED
+                _ct_factor_alloc(F, A)
+                @test iszero(_ct_factor_alloc(F, A))
+            end
+            if !_ct_solve_allocates(backend)
+                _ct_solve_alloc(F, x)
+                @test iszero(_ct_solve_alloc(F, x))
+            end
             PMC.start_sequence!(F; exchange = exchange)
             _ct_start_alloc(F, exchange)
             @test iszero(_ct_start_alloc(F, exchange))

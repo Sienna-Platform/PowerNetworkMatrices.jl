@@ -7,6 +7,23 @@
 # for both the KLU and `AAFactorCache` backends. Distinct caches need no
 # process-wide lock (see `_LIBKLU_LOCK` in `KLUWrapper.jl`, Windows only).
 
+function LinearSolverCache(
+    backend::AppleAccelerateLUSolver,
+    A::SparseArrays.SparseMatrixCSC;
+    single_block::Bool = false,
+)
+    linear_solver_backend(backend)
+    return AAFactorCache(A)
+end
+
+function LinearSolverCache(
+    ::MKLPardisoSolver,
+    A::SparseArrays.SparseMatrixCSC;
+    single_block::Bool = false,
+)
+    return PardisoLinSolveCache(A)
+end
+
 """
     with_solver(f, K, work_ba_col, temp_data, solver_lock) -> result
 

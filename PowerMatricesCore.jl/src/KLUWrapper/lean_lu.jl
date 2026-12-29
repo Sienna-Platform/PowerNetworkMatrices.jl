@@ -123,20 +123,6 @@ function amd_order(A::SparseMatrixCSC)
     return order .+ Int32(1)
 end
 
-# `seen[c]` is true for the columns in `last_columns`.
-function _check_last_columns(n::Int, last_columns::AbstractVector{<:Integer})
-    seen = falses(n)
-    for c in last_columns
-        (1 <= c <= n && !seen[c]) || throw(
-            ArgumentError(
-                "last_columns: $c is a duplicate or outside 1:$n.",
-            ),
-        )
-        seen[c] = true
-    end
-    return seen
-end
-
 """
     build_lean_plan(A::SparseMatrixCSC{Float64}, last_columns = Int[]) -> LeanLUPlan
 

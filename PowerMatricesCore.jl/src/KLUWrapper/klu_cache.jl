@@ -462,22 +462,10 @@ function KLULinSolveCache(
     return _new_cache(Tv, colptr, rowval, Cint(btf))
 end
 
-"""
-    LinearSolverCache(backend::LinearSolverType, A; single_block = false)
-
-A cache on `backend` for the pattern of `A`, without a factorization.
-`single_block = true` makes KLU factor `A` as one block, which `HalfSolves` needs.
-"""
 function LinearSolverCache(::KLUSolver, A::SparseMatrixCSC; single_block::Bool = false)
     return KLULinSolveCache(A; btf = !single_block)
 end
 
-"""
-    worker_cache(F) -> F2
-
-A cache for a second task, with the pattern and the held order of `F`. It does not take
-ownership of `F`, so tasks can call it while another task uses `F`.
-"""
 function worker_cache(F::KLULinSolveCache{Tv, Ti}) where {Tv, Ti}
     held = @atomic F.held
     worker = _new_cache(Tv, F.colptr, F.rowval, _common(F)[].btf)
@@ -597,17 +585,6 @@ end
 # Orders and sequences
 # ---------------------------------------------------------------------------
 
-"""
-    remember_order!(F, A; last_columns = Int[]) -> F
-
-Make an elimination order from `A` and hold it in `F`. It replaces the held order. The
-columns in `last_columns` are eliminated last, in that order; the other columns come first.
-`F` is not factored after the call, and a new sequence starts.
-
-A backend without a static order only checks the arguments. Throws `ArgumentError` for an
-index out of range or a duplicate in `last_columns`, and `SingularException` when `A` is
-singular; the earlier held order then stays.
-"""
 function remember_order!(
     F::KLULinSolveCache{Tv, Ti},
     A::SparseMatrixCSC{Tv, Ti};
@@ -634,43 +611,12 @@ function _make_order!(
     return nothing
 end
 
-"""
-    start_sequence!(F; exchange = (), fresh = false) -> F
-
-Start the matrices of one solve on the held order. The results then depend, bit for bit,
-only on this order, the arguments and the matrices that follow. `F` is not factored after
-the call.
-
-`exchange` lists pairs of columns that exchange their roles until the next sequence. A pair
-whose columns differ in pattern stays in place; the pivot test judges the result.
-`fresh = true` ignores the held order for this sequence.
-"""
 function start_sequence!(F::KLULinSolveCache; exchange = (), fresh::Bool = false)
     return _with_owner(F) do
-        fresh && !isempty(exchange) &&
-            throw(
-                ArgumentError("start_sequence!: fresh = true takes no exchange."),
-            )
-        _check_exchange(F, exchange)
+        _check_sequence!(F.column_seen, exchange, fresh)
         _begin_sequence!(F, exchange, fresh)
         return F
     end
-end
-
-function _check_exchange(F::KLULinSolveCache, exchange)
-    n = Int(_dim(F))
-    seen = fill!(F.column_seen, false)
-    for (a, b) in exchange
-        (1 <= a <= n && 1 <= b <= n) || throw(
-            ArgumentError("start_sequence!: the pair ($a, $b) is outside 1:$n."),
-        )
-        (a != b && !seen[a] && !seen[b]) || throw(
-            ArgumentError("start_sequence!: a column of ($a, $b) is in two places."),
-        )
-        seen[a] = true
-        seen[b] = true
-    end
-    return nothing
 end
 
 function _begin_sequence!(F::KLULinSolveCache, exchange, fresh::Bool)
@@ -737,20 +683,6 @@ end
 # Factorization
 # ---------------------------------------------------------------------------
 
-"""
-    factor!(F, A) -> Pivoting.Value
-
-Factor `A`, which has the pattern of `F`, and test the pivots:
-
-  - `REUSED`: the current pivots passed. The call does not allocate.
-  - `REPLACED`: they failed. The call selected new pivots, which stay until the next
-    sequence.
-  - `FRESH`: there were no pivots to test.
-
-Throws `DimensionMismatch` or `ArgumentError` for another size or pattern, and the present
-factor stays. Throws `ArgumentError` for a `NaN` or `Inf` in `A` where the call selects new
-pivots, and `SingularException` when new pivots also fail; `F` then has no factor.
-"""
 function factor!(
     F::KLULinSolveCache{Tv, Ti},
     A::SparseMatrixCSC{Tv, Ti},
@@ -808,12 +740,6 @@ function _kept_factor!(F::KLULinSolveCache{Tv, Ti}, nzval::Vector{Tv}) where {Tv
     return true
 end
 
-function _check_finite(nzval::AbstractVector)
-    all(isfinite, nzval) ||
-        throw(ArgumentError("the matrix holds a NaN or an Inf."))
-    return nothing
-end
-
 function _analyze!(cache::KLULinSolveCache{Tv, Ti}) where {Tv, Ti}
     common = _common(cache)
     sym = GC.@preserve cache _analyze_call(
@@ -856,15 +782,6 @@ factor_epoch(cache::KLULinSolveCache) = cache.factor_epoch
 # Diagnostics
 # ---------------------------------------------------------------------------
 
-"""
-    condest!(F, A) -> Float64
-
-The estimate of the 1-norm condition number from libklu's `klu_condest`. `A` must be the
-matrix of the last `factor!`. Cost is about two solves. `Float64` only.
-
-`klu_condest` cannot read a static factor. The call then factors `A` in a temporary cache,
-which it frees before it returns, and does not change `F`.
-"""
 function condest!(
     cache::KLULinSolveCache{Float64, Ti},
     A::SparseMatrixCSC{Float64, Ti},

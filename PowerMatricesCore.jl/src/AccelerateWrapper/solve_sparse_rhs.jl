@@ -45,8 +45,8 @@ function solve_sparse!(
         _ensure_scratch!(cache, block)
         # Size the libSparse solve workspace to the *maximum* chunk size once.
         # Sizing it per chunk would `resize!` on every short tail block, churning
-        # allocations in the hot PTDF loop. At 10k nodes a 64-RHS block needs
-        # ~15 MiB of scratch; without this, libSparse mallocs+frees it per call.
+        # allocations. A 64-column block of a matrix with 10,000 rows needs about
+        # 15 MiB of scratch; without this, libSparse mallocs and frees it per call.
         ws = _ensure_solve_workspace!(cache, block)
         scratch = cache.scratch
         col_map = cache.col_map

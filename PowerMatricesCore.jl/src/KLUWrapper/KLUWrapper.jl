@@ -19,6 +19,7 @@ module KLUWrapper
 
 import LinearAlgebra
 import ..LinearSolverCache, ..Pivoting, ..KLUSolver, .._with_owner
+import .._check_finite, .._check_last_columns, .._check_sequence!
 import ..factor!, ..remember_order!, ..start_sequence!, ..worker_cache
 import ..solve!, ..tsolve!, ..condest!, ..is_factored
 import SparseArrays
