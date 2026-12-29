@@ -86,7 +86,7 @@ Return `true` when [`HalfSolves`](@ref) can use the current factorization of `fa
 `Float64` KLU cache with a lean factorization, or with a KLU factorization of one block.
 
 KLU can split a matrix into several blocks. To get one block, build the cache with
-`make_linear_solver_cache(KLUSolver(), A; single_block = true)`.
+`LinearSolverCache(KLUSolver(), A; single_block = true)`.
 """
 supports_half_solves(::LinearSolverCache) = false
 supports_half_solves(factor::KLULinSolveCache{Float64}) =
@@ -106,7 +106,7 @@ function reload!(h::HalfSolves)
     supports_half_solves(c) || throw(
         ArgumentError(
             "HalfSolves: the cache must be factored, as one block. Factor it first, and " *
-            "build it with make_linear_solver_cache(KLUSolver(), A; single_block = true) " *
+            "build it with LinearSolverCache(KLUSolver(), A; single_block = true) " *
             "if KLU splits the matrix.",
         ),
     )

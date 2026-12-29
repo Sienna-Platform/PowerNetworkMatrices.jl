@@ -243,7 +243,7 @@ function _extract_lu_factors_once(
 )::SparseLUFactors where {Ti <: Union{Int32, Int64}}
     c = KLULinSolveCache(A; btf = false)
     try
-        full_factor!(c, A)
+        factor!(c, A)
         isone(_sort_call(c)) || klu_throw(_common(c)[], "klu_sort")
         return extract_lu_factors!(LUFactorExtractor{Ti}(), c)
     finally

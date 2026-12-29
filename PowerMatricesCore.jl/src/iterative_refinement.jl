@@ -18,22 +18,16 @@ improving. `X` must be pre-allocated by the caller with the same shape as
 This is the non-allocating variant. For a one-shot allocating variant that
 returns a fresh `X`, see `solve_w_refinement`.
 
-Supports `cache::KLULinSolveCache` (KLU backend, any `{Tv, Ti}`) and
-`cache::AAFactorCache` (Apple Accelerate backend, `Cdouble` only). The
-cache must already be factored (`is_factored(cache) == true`). The function
-does not mutate `cache`'s factor; it only triggers in-place `solve!` calls
-on a residual buffer.
+`cache` is a [`LinearSolverCache`](@ref) with a factor. The function does not change the
+factor; it only calls `solve!` on a residual buffer.
 
 `max_iters` caps the refinement loop (default
 `DEFAULT_REFINEMENT_MAX_ITER`). `A`, `X`, `B` and the cache's factor must share one element
 type `Tv`; a mismatch raises an `ArgumentError`. The default `tol` is `sqrt(eps(real(Tv)))`,
-which is conservative for power-flow Newton-Raphson Jacobians.
+which is conservative.
 
-Useful when the cached factor is of an ill-conditioned matrix — e.g.,
-a Newton-Raphson Jacobian near a saddle point or a network reduction
-interface — where a single back-solve carries enough error to slow NR
-convergence. Cost per refinement iteration: one sparse matrix-vector
-product plus one `solve!` against the cached factor.
+Useful when the matrix is ill-conditioned, where one back-solve carries a large error. The
+cost of one refinement iteration is one sparse matrix-vector product and one `solve!`.
 """
 function solve_w_refinement!(
     cache::LinearSolverCache,
@@ -51,7 +45,7 @@ function solve_w_refinement!(
     )
     is_factored(cache) || error(
         "solve_w_refinement!: cache must be factored. " *
-        "Call `full_factor!(cache, A)` first.",
+        "Call `factor!(cache, A)` first.",
     )
     size(X) == size(B) ||
         throw(DimensionMismatch("X is $(size(X)); B is $(size(B))."))
