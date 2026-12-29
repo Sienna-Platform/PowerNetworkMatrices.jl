@@ -83,6 +83,9 @@ mutable struct KLULinSolveCache{
     # `true` right after a fresh `klu_factor`, `false` after a `klu_refactor`;
     # `checked_refactor!` reads its baseline from a fresh factorization only.
     numeric_fresh::Bool
+    # Counts each change of the current factors (KLU or lean). A reader of a copy of the
+    # factors compares it to find out that the copy is stale.
+    value_epoch::Int
 end
 
 # Returns true when this call took ownership and must release it, false on
@@ -522,7 +525,7 @@ function KLULinSolveCache(
         Ti[],
         Threads.Atomic{UInt}(0),
         _NO_LEAN_PLAN, _NO_LEAN_VALUES, false, false, false, false, 0, 0, 0, 0, 0,
-        Int32[], Tuple{Int, Int}[], 0, 0.0, -1, false,
+        Int32[], Tuple{Int, Int}[], 0, 0.0, -1, false, 0,
     )
     finalizer(_finalize_klu_handles!, cache)
     return cache
@@ -552,6 +555,7 @@ end
 # Free the numeric handle only; the next `numeric_refactor!` then runs a fresh,
 # pivoting `klu_factor` instead of a `klu_refactor` on the old pivots.
 function _drop_numeric!(cache::KLULinSolveCache{Tv, Ti}) where {Tv, Ti}
+    cache.value_epoch += 1
     if cache.numeric != C_NULL
         num_ref = Ref(cache.numeric)
         _free_numeric!(Tv, Ti, num_ref, _common(cache))
@@ -642,6 +646,7 @@ function _recover_factorization!(
         num == C_NULL && klu_throw(common[], "klu_factor (recovery)")
         cache.numeric = num
         cache.factor_epoch += 1
+        cache.value_epoch += 1
         cache.numeric_fresh = true
         return cache
     end
@@ -861,6 +866,7 @@ function numeric_refactor!(
         _check_matrix_dims(cache, A, "numeric_refactor")
         cache.check_pattern && _check_pattern_match(cache, A, "numeric_refactor")
         Anz = nonzeros(A)
+        cache.value_epoch += 1
         if cache.has_lean_plan && !cache.lean_paused
             _lean_numeric!(cache, Anz)
         end
@@ -1251,6 +1257,7 @@ function _pivoted_factor_unchecked!(
     num == C_NULL && klu_throw(common[], "klu_factor")
     cache.numeric = num
     cache.factor_epoch += 1
+    cache.value_epoch += 1
     cache.numeric_fresh = true
     snapshot && _snapshot_values!(cache, Anz)
     return cache
@@ -1336,6 +1343,7 @@ function checked_refactor!(
             end
         end
         common = _common(cache)
+        cache.value_epoch += 1
         ok = GC.@preserve cache Anz _refactor_call(
             Float64, Ti,
             pointer(cache.colptr), pointer(cache.rowval),
@@ -1384,6 +1392,15 @@ function _require_klu_numeric(cache::KLULinSolveCache, op::AbstractString)
         "$op: the current factorization is a lean LU, which supports solve! only.",
     )
     return
+end
+
+# True when `L`, `U`, `p`, `q` and `Rs` describe the whole current factorization: a lean LU,
+# or a KLU numeric factorization of one BTF block.
+function _has_single_block(cache::KLULinSolveCache{Float64, Ti})::Bool where {Ti}
+    cache.lean_active && return true
+    (cache.symbolic == C_NULL || cache.numeric == C_NULL) && return false
+    head = GC.@preserve cache unsafe_load(Ptr{KluSymbolicHead{Ti}}(cache.symbolic))
+    return isone(head.nblocks) && iszero(head.nzoff)
 end
 
 """

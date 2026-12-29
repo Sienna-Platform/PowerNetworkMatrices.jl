@@ -11,6 +11,8 @@ export get_branch_alpha
 export get_branch_arc_count
 export branch_flows
 export LinearSolverCache
+export LinearSolverType
+export linear_solver_backend
 export AutoTolerance
 export discover_data_precision
 export AdjacencyMatrix
@@ -155,9 +157,8 @@ import PowerMatricesCore:
     AppleAccelerateLUSolver,
     resolve_linear_solver,
     _has_mkl_pardiso_ext,
-    _mkl_pardiso_install_error,
     _has_apple_accelerate_backend,
-    _apple_accelerate_unavailable_error,
+    linear_solver_backend,
     _default_linear_solver,
     PardisoLinSolveCache,
     with_solver,

@@ -11,7 +11,7 @@ function _create_factorization(
     ::AppleAccelerateLUSolver,
     ABA::SparseArrays.SparseMatrixCSC{Float64, Int},
 )
-    _has_apple_accelerate_backend() || error(_apple_accelerate_unavailable_error())
+    linear_solver_backend(AppleAccelerateLUSolver())
     return AccelerateWrapper.aa_factorize(ABA)
 end
 

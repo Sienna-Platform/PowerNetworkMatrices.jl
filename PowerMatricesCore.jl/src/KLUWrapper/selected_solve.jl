@@ -231,6 +231,8 @@ struct SelectedRowsSolve
     end
 end
 
+_workspace_size(s::SelectedRowsSolve) = size(s.f.L, 1)
+
 """
     closure_size(s::SelectedRowsSolve) -> Int
 
@@ -239,6 +241,8 @@ Return the number of nodes in `s.norder`, the closure of the selected rows.
 function closure_size(s::SelectedRowsSolve)::Int
     return length(s.norder)
 end
+
+_workspace_size(n::Int) = n
 
 """
     SelectedRowsWorkspace
@@ -259,8 +263,8 @@ mutable struct SelectedRowsWorkspace
     ptr::Vector{Int}
     post_f::Vector{Int}
 
-    function SelectedRowsWorkspace(s::SelectedRowsSolve)
-        n = size(s.f.L, 1)
+    function SelectedRowsWorkspace(s::Union{SelectedRowsSolve, Int})
+        n = _workspace_size(s)
         return new(
             zeros(Float64, n),
             zeros(Float64, n),
@@ -274,10 +278,10 @@ mutable struct SelectedRowsWorkspace
 end
 
 """
-    _reach!(ws, colptr, rowval, B, j, qinv) -> Int
+    _reach!(ws, colptr, rowval, B, js, qinv) -> Int
 
 Run iterative depth-first search from the seeds `qinv[r]`, where `r` runs over
-the stored rows of column `j` of `B`, through the pattern `(colptr, rowval)` of
+the stored rows of the columns `js` (one index or a range) of `B`, through the pattern `(colptr, rowval)` of
 `transpose(U)`, which holds no diagonal entries. From node `k`, follow
 `rowval[colptr[k]:(colptr[k + 1] - 1)]`. `ws.ptr[t]` keeps the edge cursor of
 the node at stack depth `t` while the search descends. Mark visited nodes with `ws.stamp` and reset `ws.mark` only
@@ -290,7 +294,7 @@ function _reach!(
     colptr::Vector{Int},
     rowval::Vector{Int},
     B::SparseMatrixCSC{Float64, <:Integer},
-    j::Int,
+    js::Union{Int, AbstractUnitRange{Int}},
     qinv::Vector{Int},
 )::Int
     if ws.stamp == typemax(Int)
@@ -305,7 +309,8 @@ function _reach!(
     post_f = ws.post_f
     Brow = rowvals(B)
     len = 0
-    @inbounds for idx in nzrange(B, j)
+    Bptr = getcolptr(B)
+    @inbounds for idx in Bptr[first(js)]:(Bptr[last(js) + 1] - 1)
         k = qinv[Brow[idx]]
         mark[k] == stamp && continue
         mark[k] = stamp

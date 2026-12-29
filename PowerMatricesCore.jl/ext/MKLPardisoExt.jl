@@ -6,6 +6,8 @@ import SparseArrays
 import SparseArrays: SparseMatrixCSC, getcolptr, rowvals
 import LinearAlgebra
 
+PMC._mkl_is_available() = Pardiso.mkl_is_available()
+
 """
 Function for internal use only.
 

@@ -12,24 +12,27 @@ solve!(c::AAFactorCache, b::StridedVecOrMat) = AccelerateWrapper.solve!(c, b)
 is_factored(c::AAFactorCache) = AccelerateWrapper.is_factored(c)
 
 """
-    make_linear_solver_cache(backend::LinearSolverType, A; snapshot_values = true)
+    make_linear_solver_cache(backend::LinearSolverType, A; snapshot_values = true, single_block = false)
 
 Return an unfactored cache for `A` on `backend`: `KLULinSolveCache` for `KLUSolver`,
 `AAFactorCache` for `AppleAccelerateLUSolver`, `PardisoLinSolveCache` for `MKLPardisoSolver`.
-Only the KLU cache uses `snapshot_values`. The other backends ignore it.
+Only the KLU cache uses `snapshot_values` and `single_block`. The other backends ignore them.
+`single_block = true` makes KLU factor `A` as one block, which [`HalfSolves`](@ref) needs.
 """
 function make_linear_solver_cache(
     ::KLUSolver,
     A::SparseArrays.SparseMatrixCSC;
     snapshot_values::Bool = true,
+    single_block::Bool = false,
 )
-    return KLULinSolveCache(A; snapshot_values = snapshot_values)
+    return KLULinSolveCache(A; snapshot_values = snapshot_values, btf = !single_block)
 end
 
 function make_linear_solver_cache(
     ::AppleAccelerateLUSolver,
     A::SparseArrays.SparseMatrixCSC;
     snapshot_values::Bool = true,
+    single_block::Bool = false,
 )
     return AAFactorCache(A)
 end
@@ -38,6 +41,7 @@ function make_linear_solver_cache(
     ::MKLPardisoSolver,
     A::SparseArrays.SparseMatrixCSC;
     snapshot_values::Bool = true,
+    single_block::Bool = false,
 )
     return PardisoLinSolveCache(A)
 end

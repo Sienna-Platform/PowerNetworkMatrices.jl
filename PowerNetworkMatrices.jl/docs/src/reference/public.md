@@ -13,6 +13,8 @@ Public = true
 Modules = [PowerMatricesCore]
 Filter = t -> t in (
     PowerMatricesCore.LinearSolverCache,
+    PowerMatricesCore.LinearSolverType,
+    PowerMatricesCore.linear_solver_backend,
     PowerMatricesCore.AutoTolerance,
     PowerMatricesCore.discover_data_precision,
     PowerMatricesCore.ArcModification,

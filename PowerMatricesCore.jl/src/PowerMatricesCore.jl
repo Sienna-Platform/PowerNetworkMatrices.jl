@@ -48,6 +48,7 @@ include("iterative_refinement.jl")
                     """
 
 include("linear_solver_generic.jl")
+include("half_solves.jl")
 include("aba_matrix.jl")
 include("common.jl")
 include("auto_tolerance.jl")

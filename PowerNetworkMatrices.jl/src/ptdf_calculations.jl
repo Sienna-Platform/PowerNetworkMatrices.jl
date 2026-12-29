@@ -66,7 +66,7 @@ function _buildptdf_from_matrices(
     ref_bus_positions::Set{Int},
     dist_slack::Vector{Float64},
     ::MKLPardisoSolver)
-    _has_mkl_pardiso_ext() || error(_mkl_pardiso_install_error())
+    linear_solver_backend(MKLPardisoSolver())
     return _calculate_PTDF_matrix_MKLPardiso(A, BA, ref_bus_positions, dist_slack)
 end
 
@@ -76,7 +76,7 @@ function _buildptdf_from_matrices(
     ref_bus_positions::Set{Int},
     dist_slack::Vector{Float64},
     ::AppleAccelerateLUSolver)
-    _has_apple_accelerate_backend() || error(_apple_accelerate_unavailable_error())
+    linear_solver_backend(AppleAccelerateLUSolver())
     return _calculate_PTDF_matrix_AppleAccelerate(A, BA, ref_bus_positions, dist_slack)
 end
 
