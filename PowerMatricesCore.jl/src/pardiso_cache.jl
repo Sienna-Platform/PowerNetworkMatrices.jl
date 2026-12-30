@@ -37,7 +37,7 @@ function _check_matrix(
     A::SparseArrays.SparseMatrixCSC,
     op::AbstractString,
 )
-    _check_size(size(cache.A, 1), A, op)
+    _check_size(size(cache.A), A, op)
     (
         SparseArrays.getcolptr(A) == SparseArrays.getcolptr(cache.A) &&
         rowvals(A) == rowvals(cache.A)

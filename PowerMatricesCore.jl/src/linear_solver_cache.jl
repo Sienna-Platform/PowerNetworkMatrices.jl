@@ -135,7 +135,7 @@ function solve_sparse! end
 
 function Base.size(F::LinearSolverCache, d::Integer)
     if d <= 2
-        return first(size(F))
+        return size(F)[d]
     end
     return 1
 end
@@ -231,9 +231,10 @@ end
 
 # --- Pattern checks ---
 
-function _check_size(n::Int, A, op::AbstractString)
-    size(A) == (n, n) ||
-        throw(DimensionMismatch("Cannot $op: cache is $(n)×$(n) but A is $(size(A))."))
+function _check_size(dims::Tuple{Int, Int}, A, op::AbstractString)
+    size(A) == dims || throw(
+        DimensionMismatch("Cannot $op: cache is $(dims[1])×$(dims[2]) but A is $(size(A))."),
+    )
     return nothing
 end
 
@@ -253,18 +254,12 @@ function _offset_pattern_equal(
     return ok
 end
 
-# `colptr` and `rowval` are the 0-based pattern of a cache.
+# `dims`, `colptr` and `rowval` are the size and the 0-based pattern of a cache.
 function _check_pattern(
-    colptr::Vector, rowval::Vector, A::SparseArrays.SparseMatrixCSC, op::AbstractString,
+    dims::Tuple{Int, Int}, colptr::Vector, rowval::Vector, A::SparseArrays.SparseMatrixCSC,
+    op::AbstractString,
 )
-    _check_size(length(colptr) - 1, A, op)
-    return _check_entries(colptr, rowval, A, op)
-end
-
-# The part of `_check_pattern` that a matrix with more rows than columns also needs.
-function _check_entries(
-    colptr::Vector, rowval::Vector, A::SparseArrays.SparseMatrixCSC, op::AbstractString,
-)
+    _check_size(dims, A, op)
     Acolptr = SparseArrays.getcolptr(A)
     Arowval = rowvals(A)
     (
@@ -279,8 +274,9 @@ end
 
 # --- Backends that select their pivots in each factorization ---
 
-# A backend without a static order. It has the fields `owner`, `column_seen`, `probe_v` and
-# `probe_x` (see `_probe_buffers`), and the methods `_library_lock(F)`,
+# A backend without a static order. It has the fields `owner` and `column_seen`. The default
+# `_in_library` also needs `_library_lock(F)`, and the default `_check_factor` needs the fields
+# `probe_v` and `probe_x` (see `_probe_buffers`). It has the methods
 # `_check_matrix(F, A, op)`, `_numeric_factor!(F, A)`, `_drop_factor!(F)`,
 # `_drop_analysis!(F)`, `solve!`, `is_factored` and `worker_cache`.
 # `_drop_analysis!` also drops what the backend kept from the values of an earlier matrix.

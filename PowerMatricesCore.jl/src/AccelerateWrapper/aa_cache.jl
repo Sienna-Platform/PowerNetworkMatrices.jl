@@ -94,7 +94,7 @@ function worker_cache(F::AAFactorCache{T}) where {T}
 end
 
 function _check_matrix(cache::AAFactorCache, A::SparseMatrixCSC, op::AbstractString)
-    return _check_pattern(cache.columnStarts, cache.rowIndices, A, op)
+    return _check_pattern(size(cache), cache.columnStarts, cache.rowIndices, A, op)
 end
 
 """
