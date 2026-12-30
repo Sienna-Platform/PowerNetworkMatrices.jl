@@ -37,12 +37,16 @@ A sparse QR cache accepts a singular matrix: `solve!` then gives a least-squares
 other backends, these rules apply.
 
 `A` is singular when a pivot is exactly zero, or when a probe solve fails: `A x = A v` for a
-known `v` must return `v`. KLU probes reused pivots with a ratio below 1e-8, and selects new
-pivots when the probe fails. It probes new pivots only with a ratio below `eps(Float64)`, so it
+known `v` must return `v`. KLU probes new pivots only with a ratio below `eps(Float64)`, so it
 can reject a regular matrix whose rows and columns both have scales that differ by a factor of
 1e16 or more. Accelerate and MKL Pardiso probe every factorization, so they also reject a regular
 matrix with a condition number above about 1e11 to 1e12. A matrix that is singular within
 rounding can still pass: a caller that needs an accuracy checks the residual.
+
+KLU also tests reused pivots with a probe solve. It compares the backward error of each row with
+the error of the factorization that selected the pivots, and selects new pivots when the error is
+larger. A held order needs the probe solve only when a pivot is much smaller than another value
+of its row or column.
 
 Throws `DimensionMismatch` or `ArgumentError` for another size or pattern, and the present
 factor stays. Throws `ArgumentError` for a `NaN` or `Inf` in `A`, and `SingularException`
@@ -233,7 +237,9 @@ end
 
 function _check_size(dims::Tuple{Int, Int}, A, op::AbstractString)
     size(A) == dims || throw(
-        DimensionMismatch("Cannot $op: cache is $(dims[1])×$(dims[2]) but A is $(size(A))."),
+        DimensionMismatch(
+            "Cannot $op: cache is $(dims[1])×$(dims[2]) but A is $(size(A)).",
+        ),
     )
     return nothing
 end

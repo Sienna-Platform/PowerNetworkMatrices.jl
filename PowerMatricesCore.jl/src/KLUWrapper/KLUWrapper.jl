@@ -87,6 +87,7 @@ export KLULinSolveCache,
     is_factored
 
 include("klu_jll_bindings.jl")
+include("backward_error.jl")
 include("lean_lu.jl")
 include("klu_cache.jl")
 include("lu_factors.jl")

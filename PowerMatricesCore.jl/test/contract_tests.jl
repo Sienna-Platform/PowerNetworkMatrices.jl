@@ -76,6 +76,10 @@ _ct_factor_alloc(F, A) = @allocated PMC.factor!(F, A)
 _ct_solve_alloc(F, x) = @allocated PMC.solve!(F, x)
 _ct_start_alloc(F, exchange) = @allocated PMC.start_sequence!(F; exchange = exchange)
 
+# Only a backend that reuses pivots needs many random matrices.
+_ct_trials(::PMC.LinearSolverType) = 20
+_ct_trials(::PMC.KLUSolver) = 300
+
 # False when the backend rejects `A` as singular.
 function _ct_factors(F, A)
     try
@@ -240,35 +244,49 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         end
     end
 
-    # The scales of the columns hide a bad pivot from the pivot ratio. The error is measured on the
-    # unknowns without these scales, and compared with the error of new pivots: KLU can lose
-    # accuracy on such a matrix with new pivots too.
-    @testset "reused pivots are as good as new ones for each column scale" begin
+    # The scales of the rows and columns hide a bad pivot from the pivot ratio. The error is
+    # measured on the unknowns without these scales, and compared with the error of new pivots:
+    # KLU can lose accuracy on such a matrix with new pivots too. `small` is the exponent range of
+    # the entries that almost vanish.
+    @testset "reused pivots are as good as new ones: n = $n, columns 1e$cols, rows 1e$rows" for (
+        n, density, cols, rows, small, share,
+    ) in (
+        (3, 1.0, 14, 0, 16, 0.3), (4, 1.0, 6, 0, 10, 0.3), (10, 0.5, 14, 0, 16, 0.2),
+        (20, 0.25, 14, 0, 14, 0.1), (20, 0.25, 0, 0, 14, 0.2), (4, 1.0, 0, 14, 16, 0.3),
+        (20, 0.25, 0, 8, 12, 0.2),
+    )
         rng = Random.MersenneTwister(470)
-        n = 20
         n_bad = 0
-        for _ in 1:500
-            pattern = SparseArrays.sprand(rng, n, n, 0.25) + LinearAlgebra.I
-            D = LinearAlgebra.Diagonal(10.0 .^ (14 .* (rand(rng, n) .- 0.5)))
-            random_values() = _ct_matrix(Tv, Ti, _ct_perturbed(rng, pattern, 40.0))
-            A0, M = random_values(), random_values()
-            nonzeros(M)[rand(rng, SparseArrays.nnz(M)) .< 0.1] .*= 1e-14
-            LinearAlgebra.cond(Matrix(M)) < 1e5 || continue
-            A0, A1 = SparseMatrixCSC{Tv, Ti}(A0 * D), SparseMatrixCSC{Tv, Ti}(M * D)
+        n_compared = [0, 0]
+        for _ in 1:_ct_trials(backend)
+            pattern = SparseArrays.sprand(rng, n, n, density) + LinearAlgebra.I
+            random_values() = _ct_perturbed(rng, pattern, 40.0)
+            good, bad = random_values(), random_values()
+            for k in eachindex(nonzeros(bad))
+                if rand(rng) < share
+                    nonzeros(bad)[k] *= 10.0^(-small * rand(rng))
+                end
+            end
+            LinearAlgebra.cond(Matrix(bad)) < 1e5 || continue
+            D = LinearAlgebra.Diagonal(10.0 .^ (cols .* (rand(rng, n) .- 0.5)))
+            R = LinearAlgebra.Diagonal(10.0 .^ (rows .* (rand(rng, n) .- 0.5)))
+            A0 = SparseMatrixCSC{Tv, Ti}(R * good * D)
+            A1 = SparseMatrixCSC{Tv, Ti}(R * bad * D)
             y = randn(rng, Tv, n)
-            error_of(F) = norm(D * PMC.solve!(F, M * y) - y) / norm(y)
+            error_of(F) = norm(D * PMC.solve!(F, R * (bad * y)) - y) / norm(y)
             fresh = new_cache(A1)
             _ct_factors(fresh, A1) || continue
             limit = max(1e-6, 100 * error_of(fresh))
-            for hold in (false, true)
+            for (i, hold) in enumerate((false, true))
                 F = new_cache(A0)
                 _ct_factors(F, A0) || continue
                 if hold
                     PMC.remember_order!(F, A0)
                 end
                 # A backend that probes each factorization can reject a matrix near its limit.
-                # A `NaN` error is bad.
                 if _ct_factors(F, A1)
+                    n_compared[i] += 1
+                    # A `NaN` error is bad.
                     n_bad += !(error_of(F) <= limit)
                 else
                     n_bad += reuses
@@ -276,6 +294,37 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
             end
         end
         @test iszero(n_bad)
+        if reuses
+            @test all(>(0), n_compared)
+        end
+    end
+
+    # The size of the matrix and the place of a bad pivot do not hide it.
+    if reuses
+        @testset "a bad pivot in a large matrix ($place)" for place in (:first, :last)
+            n = 2000
+            good, bad = [4.0 1.0; 1.0 4.0], [1e-9 1.0; 1.0 4.0]
+            # The scale hides the pivot: 1e-9 * 1e9 = 1.
+            D = LinearAlgebra.Diagonal([1e9, 1.0])
+            rest = SparseArrays.sparse(1.0 * LinearAlgebra.I, n - 2, n - 2)
+            function in_large(M)
+                block = SparseArrays.sparse(M * D)
+                if place == :first
+                    return SparseMatrixCSC{Tv, Ti}(SparseArrays.blockdiag(block, rest))
+                end
+                return SparseMatrixCSC{Tv, Ti}(SparseArrays.blockdiag(rest, block))
+            end
+            A0, A1 = in_large(good), in_large(bad)
+            for hold in (false, true)
+                F = new_cache(A0)
+                if hold
+                    PMC.remember_order!(F, A0)
+                end
+                PMC.factor!(F, A0)
+                @test PMC.factor!(F, A0) == PMC.Pivoting.REUSED
+                @test PMC.factor!(F, A1) == PMC.Pivoting.REPLACED
+            end
+        end
     end
 
     @testset "NaN and Inf are an ArgumentError" begin
