@@ -138,9 +138,31 @@ end
 
 _drop_analysis!(F::QRLinSolveCache) = _drop_factor!(F)
 
+# --- Errors ---
+
+# The error handler of `SparseArrays` throws from inside the library. The library then does not
+# restore its workspace, and the next call can crash. Without the handler, the library cleans up
+# and reports the error in its return value and in `status`.
+function _without_error_handler(f)
+    common = CHOLMOD.getcommon(Int)
+    handler = common[].error_handler
+    common[].error_handler = C_NULL
+    try
+        return f(common)
+    finally
+        common[].error_handler = handler
+    end
+end
+
+function _throw_spqr(op::AbstractString)
+    status = CHOLMOD.getcommon(Int)[].status
+    status == CHOLMOD.CHOLMOD_OUT_OF_MEMORY && throw(OutOfMemoryError())
+    return error("SuiteSparseQR could not $op: status = $status.")
+end
+
 # --- Factorization ---
 
-function _analyze!(F::QRLinSolveCache)
+function _analyze!(F::QRLinSolveCache, common)
     F.factors = ccall(
         (:SuiteSparseQR_C_symbolic, SuiteSparse_jll.libspqr),
         Ptr{Cvoid},
@@ -148,17 +170,17 @@ function _analyze!(F::QRLinSolveCache)
         _SPQR_ORDERING_DEFAULT,
         true,
         Ref(F.matrix),
-        CHOLMOD.getcommon(Int),
+        common,
     )
-    F.factors == C_NULL && error("SuiteSparseQR could not analyze the matrix.")
+    F.factors == C_NULL && _throw_spqr("analyze the matrix")
     return nothing
 end
 
 function _numeric_factor!(F::QRLinSolveCache, A::SparseArrays.SparseMatrixCSC{Float64})
     nzval = SparseArrays.nonzeros(A)
-    GC.@preserve F nzval begin
+    GC.@preserve F nzval _without_error_handler() do common
         F.matrix.x = pointer(nzval)
-        F.factors == C_NULL && _analyze!(F)
+        F.factors == C_NULL && _analyze!(F, common)
         ok = ccall(
             (:SuiteSparseQR_C_numeric, SuiteSparse_jll.libspqr),
             Cint,
@@ -166,10 +188,11 @@ function _numeric_factor!(F::QRLinSolveCache, A::SparseArrays.SparseMatrixCSC{Fl
             _SPQR_DEFAULT_TOL,
             Ref(F.matrix),
             F.factors,
-            CHOLMOD.getcommon(Int),
+            common,
         )
+        isone(ok) || _throw_spqr("factorize the matrix")
+        return nothing
     end
-    isone(ok) || error("SuiteSparseQR could not factorize the matrix.")
     F.is_factored = true
     return nothing
 end
@@ -210,8 +233,7 @@ _leading_dimension(B::StridedMatrix) = stride(B, 2)
 
 function _least_squares!(X::StridedVecOrMat, F::QRLinSolveCache, B::StridedVecOrMat)
     _is_column_major(B) || return _least_squares!(X, F, Array(B))
-    common = CHOLMOD.getcommon(Int)
-    GC.@preserve F B begin
+    GC.@preserve F B _without_error_handler() do common
         rhs = F.rhs
         rhs.nrow = size(B, 1)
         rhs.ncol = size(B, 2)
@@ -227,7 +249,7 @@ function _least_squares!(X::StridedVecOrMat, F::QRLinSolveCache, B::StridedVecOr
             Ref(rhs),
             common,
         )
-        rotated == C_NULL && error("SuiteSparseQR could not apply Q to the right side.")
+        rotated == C_NULL && _throw_spqr("apply Q to the right side")
         solution = Ptr{CHOLMOD.cholmod_dense}(C_NULL)
         try
             solution = ccall(
@@ -239,12 +261,13 @@ function _least_squares!(X::StridedVecOrMat, F::QRLinSolveCache, B::StridedVecOr
                 rotated,
                 common,
             )
-            solution == C_NULL && error("SuiteSparseQR could not solve with R.")
+            solution == C_NULL && _throw_spqr("solve with R")
             _copy_dense!(X, solution)
         finally
             CHOLMOD.free!(rotated)
             solution == C_NULL || CHOLMOD.free!(solution)
         end
+        return nothing
     end
     return nothing
 end

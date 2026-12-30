@@ -60,10 +60,9 @@ mutable struct KLULinSolveCache{
     # Counts each change of the current factors. A reader of a copy of the factors compares
     # it to find out that the copy is stale.
     value_epoch::Int
-    # Buffers of `_column_probe_passes`.
-    const probe_v::Vector{Tv}
-    const probe_x::Vector{Tv}
-    const probe_scale::Vector{Float64}
+    # The backward error of the KLU pivots of this sequence, for the matrix that selected them.
+    error0::Float64
+    const probe::ProbeBuffers{Tv}
 end
 
 @inline _dim(cache::KLULinSolveCache{Tv, Ti}) where {Tv, Ti} =
@@ -427,8 +426,8 @@ function _new_cache(
         colptr, rowval, common, Ptr{Cvoid}(C_NULL), Ptr{Cvoid}(C_NULL),
         Matrix{Tv}(undef, 0, 0), Ti[], Threads.Atomic{UInt}(0),
         _NO_LEAN_PLAN, _NO_LEAN_PLAN, Tuple{Int, Int}[], zeros(Bool, n),
-        _NO_LEAN_VALUES, false, 0.0, 0, 0,
-        Vector{Tv}(undef, n), Vector{Tv}(undef, n), Vector{Float64}(undef, n),
+        _NO_LEAN_VALUES, false, 0.0, 0, 0, 0.0,
+        ProbeBuffers{Tv}(n),
     )
     finalizer(_finalize_klu_handles!, cache)
     return cache
@@ -666,17 +665,6 @@ function _pivots_pass(ratio::Float64, reference::Float64)
     return ratio >= max(LEAN_REJECT_RATIO * reference, eps(Float64))
 end
 
-# One column with a large scale makes the pivot ratio small for all pivots, and the ratio then
-# cannot show a bad one. A probe solve decides below this ratio. In tests on random matrices, no
-# reused factorization with a larger ratio had an error above 1e-6 that new pivots correct.
-const REUSE_PROBE_RATIO = 1e-8
-
-function _accept_reused!(F::KLULinSolveCache, A::SparseMatrixCSC, ratio::Float64)
-    F.factored = true
-    ratio < REUSE_PROBE_RATIO || return true
-    return _column_probe_passes(F, A)
-end
-
 _static_factor!(::KLULinSolveCache{ComplexF64}, ::SparseMatrixCSC) = false
 
 function _static_factor!(F::KLULinSolveCache{Float64}, A::SparseMatrixCSC{Float64})
@@ -686,7 +674,10 @@ function _static_factor!(F::KLULinSolveCache{Float64}, A::SparseMatrixCSC{Float6
     end
     ratio = lean_refactor!(F.vals, plan, nonzeros(A))
     _pivots_pass(ratio, plan.rcond0) || return false
-    return _accept_reused!(F, A, ratio)
+    F.factored =
+        _pivots_dominate(F.vals, plan) ||
+        _errors_pass(_static_errors!(F.probe, F.vals, plan, A), plan.errors0)
+    return F.factored
 end
 
 function _kept_factor!(
@@ -701,7 +692,8 @@ function _kept_factor!(
     isone(ok) || return false
     r = _rcond!(F)
     _pivots_pass(r, F.baseline) || return false
-    return _accept_reused!(F, A, r)
+    F.factored = _errors_pass(_kept_error!(F, A), F.error0)
+    return F.factored
 end
 
 function _analyze!(cache::KLULinSolveCache{Tv, Ti}) where {Tv, Ti}
@@ -735,41 +727,46 @@ function _new_pivots!(
     F.factor_epoch += 1
     F.factored = true
     r < eps(Float64) && _probe_new_pivots!(F, A)
+    F.error0 = 0.0
+    F.error0 = _kept_error!(F, A)
+    F.factored = true
     return nothing
 end
 
-# A singular matrix can have a small pivot that is not zero, and so can a regular matrix with a
-# wide scaling: a probe solve decides.
-function _probe_new_pivots!(F::KLULinSolveCache, A::SparseMatrixCSC)
-    _column_probe_passes(F, A) && return nothing
-    _drop_numeric!(F)
-    throw(LinearAlgebra.SingularException(0))
+# The backward error of the KLU factors in `F`. `F` is not factored after the call, also when the
+# solve throws.
+function _kept_error!(F::KLULinSolveCache, A::SparseMatrixCSC)
+    F.factored = true
+    try
+        return backward_error!(Base.Fix1(solve!, F), F.probe, A, Returns(1.0))
+    finally
+        F.factored = false
+    end
 end
 
-# Each entry of the known vector is divided by the largest value of its column, so a scaling of
-# the columns alone, or of the rows alone, does not change the result. Both together can: an error
-# is then better than a wrong solution. `F` stays factored only when the probe passes, also when
-# the solve throws.
-function _column_probe_passes(F::KLULinSolveCache, A::SparseMatrixCSC)
-    n = Int(_dim(F))
-    scale = F.probe_scale
-    v = F.probe_v
+# A singular matrix can have a small pivot that is not zero, and so can a regular matrix with a
+# wide scaling: a probe solve decides. Each entry of the known vector is divided by the largest
+# value of its column, so a scaling of the columns alone, or of the rows alone, does not change
+# the result. Both together can: an error is then better than a wrong solution.
+function _probe_new_pivots!(F::KLULinSolveCache, A::SparseMatrixCSC)
+    (; v, x, scale) = F.probe
     nzval = nonzeros(A)
-    @inbounds for j in 1:n
-        largest = 0.0
-        for k in nzrange(A, j)
-            largest = max(largest, abs(nzval[k]))
-        end
-        scale[j] = largest
-        v[j] = (j / n) / largest
+    for j in eachindex(scale)
+        scale[j] = maximum(abs, view(nzval, nzrange(A, j)); init = 0.0)
     end
+    v .= (eachindex(v) ./ length(v)) ./ scale
     passed = false
     try
-        passed = _probe_passes(F, A, v, F.probe_x, Base.Fix1(getindex, scale))
+        passed = _probe_passes(F, A, v, x, Base.Fix1(getindex, scale))
     finally
-        F.factored = passed
+        # Also when the probe solve throws: no factor stays.
+        if !passed
+            F.factored = false
+            _drop_numeric!(F)
+        end
     end
-    return passed
+    passed || throw(LinearAlgebra.SingularException(0))
+    return nothing
 end
 
 """The count of `klu_factor` calls that made a new numeric factorization for `cache`.

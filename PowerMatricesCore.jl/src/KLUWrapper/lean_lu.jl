@@ -36,6 +36,8 @@ struct LeanLUPlan
     # min|pivot| / max|pivot| of the unscaled factorization of the build matrix, in the
     # units `lean_refactor!` returns.
     rcond0::Float64
+    # `_static_errors!` of the build matrix.
+    errors0::NTuple{2, Float64}
     p::Vector{Int32}
     q::Vector{Int32}
     lkind::Vector{UInt8}
@@ -57,13 +59,15 @@ end
 
 # The same plan with the column order `q`.
 _with_column_order(plan::LeanLUPlan, q::Vector{Int32}) = LeanLUPlan(
-    plan.n, plan.rcond0, plan.p, q, plan.lkind, plan.lptr, plan.lvp, plan.lrow,
+    plan.n, plan.rcond0, plan.errors0, plan.p, q, plan.lkind, plan.lptr, plan.lvp,
+    plan.lrow,
     plan.lquad,
     plan.ukind, plan.uptr, plan.uvp, plan.urow, plan.a_row, plan.a_colptr, plan.a_rowval,
 )
 
 LeanLUPlan() = LeanLUPlan(
-    Int32(0), 0.0, Int32[], Int32[], UInt8[], Int32[1], Int32[1], Int32[], Bool[],
+    Int32(0), 0.0, (0.0, 0.0), Int32[], Int32[], UInt8[], Int32[1], Int32[1], Int32[],
+    Bool[],
     UInt8[],
     Int32[1], Int32[1], Int32[], Int32[], Int32[1], Int32[],
 )
@@ -239,14 +243,71 @@ function _lean_plan_from_factors(
     lkind, lptr, lvp, lrow = _paired_columns(n, lrows, _is_l_pair, SparseArrays.nnz(L) - n)
     ukind, uptr, uvp, urow = _paired_columns(n, urows, _is_u_pair, SparseArrays.nnz(U) - n)
     lquad = _nested_pairs(n, lkind, lptr, lrow)
-    make_plan(rcond0) = LeanLUPlan(
-        n, rcond0, Vector{Int32}(p) .+ Int32(1), Vector{Int32}(q) .+ Int32(1),
+    make_plan(rcond0, errors0) = LeanLUPlan(
+        n, rcond0, errors0, Vector{Int32}(p) .+ Int32(1), Vector{Int32}(q) .+ Int32(1),
         lkind, lptr, lvp, lrow, lquad, ukind, uptr, uvp, urow, a_row, a_colptr, a_rowval,
     )
-    draft = make_plan(0.0)
-    rcond0 = lean_refactor!(LeanLUValues(draft), draft, ax)
+    draft = make_plan(0.0, (0.0, 0.0))
+    vals = LeanLUValues(draft)
+    rcond0 = lean_refactor!(vals, draft, ax)
     iszero(rcond0) && throw(LinearAlgebra.SingularException(0))
-    return make_plan(rcond0)
+    A = SparseMatrixCSC(Int(n), Int(n), a_colptr, a_rowval, ax)
+    return make_plan(rcond0, _static_errors!(ProbeBuffers{Float64}(Int(n)), vals, draft, A))
+end
+
+# The backward errors of a static factorization of `A`: for the scales of the columns, and for the
+# scales of the columns after a division of each row by its largest value. A static factorization
+# does not scale the rows, so wide row scales need the second one.
+function _static_errors!(
+    buffers::ProbeBuffers, vals::LeanLUValues, plan::LeanLUPlan, A::SparseMatrixCSC,
+)
+    solve(x) = lean_solve!(x, plan, vals)
+    by_column = backward_error!(solve, buffers, A, Returns(1.0))
+    weight = _row_weights!(buffers.scale, A)
+    by_row = backward_error!(solve, buffers, A, Base.Fix1(getindex, weight))
+    return (by_column, by_row)
+end
+
+# A pivot is bad only when it is much smaller than its column (a large value of L) or than its row
+# (a large value of U against the pivot of its row). No scaling of the rows and columns can hide
+# both. The pivots of a power flow Jacobian with 20000 unknowns reach 5e3. In tests, a limit of 1e5
+# or less let none of 1187 bad factorizations pass, and a limit of 1e6 let one pass.
+const PIVOT_DOMINANCE_LIMIT = 1e5
+
+# True when a static factorization needs no probe solve.
+function _pivots_dominate(vals::LeanLUValues, plan::LeanLUPlan)
+    good = true
+    l = vals.l
+    @inbounds @simd for t in eachindex(l)
+        good &= abs(l[t]) <= PIVOT_DOMINANCE_LIMIT
+    end
+    good || return false
+    u = vals.u
+    d = vals.d
+    urow = plan.urow
+    k = 1
+    @inbounds while k <= plan.n
+        v = Int(plan.uvp[k])
+        rows = Int(plan.uptr[k]):(Int(plan.uptr[k + 1]) - 1)
+        if plan.ukind[k] == 0x00
+            for t in rows
+                good &= abs(u[v]) <= PIVOT_DOMINANCE_LIMIT * abs(d[urow[t]])
+                v += 1
+            end
+            k += 1
+        else
+            # A pair stores U(k, k + 1), then U(r, k + 1), U(r, k) for each row `r`.
+            good &= abs(u[v]) <= PIVOT_DOMINANCE_LIMIT * abs(d[k])
+            v += 1
+            for t in rows
+                limit = PIVOT_DOMINANCE_LIMIT * abs(d[urow[t]])
+                good &= (abs(u[v]) <= limit) & (abs(u[v + 1]) <= limit)
+                v += 2
+            end
+            k += 2
+        end
+    end
+    return good
 end
 
 # `a` and `b` are the sorted rows of columns `k` and `k + 1`.

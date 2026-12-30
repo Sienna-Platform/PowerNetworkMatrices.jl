@@ -177,3 +177,20 @@ end
     )
     @test_throws "Unsupported linear solver" PMC.resolve_linear_solver("SparseQR")
 end
+
+@testset "QR cache: an error of the library does not damage the task" begin
+    # No computer can give the workspace for these rows.
+    huge = SparseArrays.spzeros(2^62, 3)
+    A = _tall_matrix(12, 8)
+    b = randn(_RNG, 12)
+    F = _qr_cache(huge)
+    for _ in 1:2
+        @test_throws OutOfMemoryError PMC.factor!(F, huge)
+        @test !PMC.is_factored(F)
+        G = _qr_cache(A)
+        PMC.factor!(G, A)
+        @test _qr_solve(G, b) ≈ Matrix(A) \ b
+        # The error handler of `SparseArrays` is in place again.
+        @test LinearAlgebra.qr(A) \ b ≈ Matrix(A) \ b
+    end
+end
