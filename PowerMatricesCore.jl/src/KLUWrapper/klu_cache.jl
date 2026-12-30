@@ -60,7 +60,7 @@ mutable struct KLULinSolveCache{
     # Counts each change of the current factors. A reader of a copy of the factors compares
     # it to find out that the copy is stale.
     value_epoch::Int
-    # Buffers of `_column_probe_passes`, empty until the first probe solve.
+    # Buffers of `_column_probe_passes`.
     const probe_v::Vector{Tv}
     const probe_x::Vector{Tv}
     const probe_scale::Vector{Float64}
@@ -427,7 +427,8 @@ function _new_cache(
         colptr, rowval, common, Ptr{Cvoid}(C_NULL), Ptr{Cvoid}(C_NULL),
         Matrix{Tv}(undef, 0, 0), Ti[], Threads.Atomic{UInt}(0),
         _NO_LEAN_PLAN, _NO_LEAN_PLAN, Tuple{Int, Int}[], zeros(Bool, n),
-        _NO_LEAN_VALUES, false, 0.0, 0, 0, Tv[], Tv[], Float64[],
+        _NO_LEAN_VALUES, false, 0.0, 0, 0,
+        Vector{Tv}(undef, n), Vector{Tv}(undef, n), Vector{Float64}(undef, n),
     )
     finalizer(_finalize_klu_handles!, cache)
     return cache
@@ -672,10 +673,8 @@ const REUSE_PROBE_RATIO = 1e-8
 
 function _accept_reused!(F::KLULinSolveCache, A::SparseMatrixCSC, ratio::Float64)
     F.factored = true
-    if ratio < REUSE_PROBE_RATIO
-        F.factored = _column_probe_passes(F, A)
-    end
-    return F.factored
+    ratio < REUSE_PROBE_RATIO || return true
+    return _column_probe_passes(F, A)
 end
 
 _static_factor!(::KLULinSolveCache{ComplexF64}, ::SparseMatrixCSC) = false
@@ -742,28 +741,19 @@ end
 # A singular matrix can have a small pivot that is not zero, and so can a regular matrix with a
 # wide scaling: a probe solve decides.
 function _probe_new_pivots!(F::KLULinSolveCache, A::SparseMatrixCSC)
-    passed = false
-    try
-        passed = _column_probe_passes(F, A)
-    finally
-        if !passed
-            F.factored = false
-            _drop_numeric!(F)
-        end
-    end
-    passed || throw(LinearAlgebra.SingularException(0))
-    return nothing
+    _column_probe_passes(F, A) && return nothing
+    _drop_numeric!(F)
+    throw(LinearAlgebra.SingularException(0))
 end
 
 # Each entry of the known vector is divided by the largest value of its column, so a scaling of
 # the columns alone, or of the rows alone, does not change the result. Both together can: an error
-# is then better than a wrong solution. The buffers stay in the cache, so a warm call does not
-# allocate.
+# is then better than a wrong solution. `F` stays factored only when the probe passes, also when
+# the solve throws.
 function _column_probe_passes(F::KLULinSolveCache, A::SparseMatrixCSC)
     n = Int(_dim(F))
-    scale = resize!(F.probe_scale, n)
-    v = resize!(F.probe_v, n)
-    x = resize!(F.probe_x, n)
+    scale = F.probe_scale
+    v = F.probe_v
     nzval = nonzeros(A)
     @inbounds for j in 1:n
         largest = 0.0
@@ -773,7 +763,13 @@ function _column_probe_passes(F::KLULinSolveCache, A::SparseMatrixCSC)
         scale[j] = largest
         v[j] = (j / n) / largest
     end
-    return _probe_passes(F, A, v, x, Base.Fix1(getindex, scale))
+    passed = false
+    try
+        passed = _probe_passes(F, A, v, F.probe_x, Base.Fix1(getindex, scale))
+    finally
+        F.factored = passed
+    end
+    return passed
 end
 
 """The count of `klu_factor` calls that made a new numeric factorization for `cache`.

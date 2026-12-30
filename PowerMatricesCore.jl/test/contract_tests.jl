@@ -266,8 +266,13 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
                 if hold
                     PMC.remember_order!(F, A0)
                 end
-                _ct_factors(F, A1) || continue
-                n_bad += error_of(F) > limit
+                # A backend that probes each factorization can reject a matrix near its limit.
+                # A `NaN` error is bad.
+                if _ct_factors(F, A1)
+                    n_bad += !(error_of(F) <= limit)
+                else
+                    n_bad += reuses
+                end
             end
         end
         @test iszero(n_bad)
@@ -610,6 +615,13 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
             end
             PMC.factor!(F, A)
             if reuses
+                # The first reused factorization of a kept order does not allocate.
+                if !hold
+                    _ct_factor_alloc(F, A)
+                    G = new_cache(A)
+                    PMC.factor!(G, A)
+                    @test iszero(_ct_factor_alloc(G, A))
+                end
                 @test PMC.factor!(F, A) == PMC.Pivoting.REUSED
                 _ct_factor_alloc(F, A)
                 @test iszero(_ct_factor_alloc(F, A))
