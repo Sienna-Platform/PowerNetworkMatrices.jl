@@ -65,9 +65,11 @@ number is above about 1e11 to 1e12. KLU can reject a regular matrix whose rows a
 have scales that differ by a factor of 1e16 or more. A matrix that is singular within rounding
 can still pass. When you need a given accuracy, check the residual.
 
-The pivot test compares the smallest pivot with the largest one. It rejects a ratio far below
-the ratio of the factorization that selected the pivots, or below `eps(Float64)`. It is not a
-bound on the error of a solution. Use [`solve_w_refinement`](@ref) when the matrix is ill-conditioned.
+The pivot test compares the smallest pivot with the largest one. It rejects a ratio far below the
+ratio of the factorization that selected the pivots, or below `eps(Float64)`. A column with a
+large scale makes the ratio small for all pivots. Below a ratio of 1e-8, a probe solve thus
+decides whether the pivots stay. The test is not a bound on the error of a solution. Use
+[`solve_w_refinement`](@ref) when the matrix is ill-conditioned.
 
 ## Hold an elimination order
 

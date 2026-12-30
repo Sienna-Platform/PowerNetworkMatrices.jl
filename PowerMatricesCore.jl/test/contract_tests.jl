@@ -76,6 +76,17 @@ _ct_factor_alloc(F, A) = @allocated PMC.factor!(F, A)
 _ct_solve_alloc(F, x) = @allocated PMC.solve!(F, x)
 _ct_start_alloc(F, exchange) = @allocated PMC.start_sequence!(F; exchange = exchange)
 
+# False when the backend rejects `A` as singular.
+function _ct_factors(F, A)
+    try
+        PMC.factor!(F, A)
+    catch e
+        e isa LinearAlgebra.SingularException || rethrow()
+        return false
+    end
+    return true
+end
+
 # One sequence for each matrix, so the result of a matrix does not depend on its task.
 function _ct_run(workers, matrices, exchanges, b; delay_seed)
     n_task = length(workers)
@@ -227,6 +238,44 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
                 @test PMC.solve!(F, A * expected) ≈ expected rtol = 1e-12
             end
         end
+    end
+
+    # The scales of the columns hide a bad pivot from the pivot ratio. The error is measured on the
+    # unknowns without these scales, and compared with the error of new pivots: KLU can lose
+    # accuracy on such a matrix with new pivots too.
+    @testset "reused pivots are as good as new ones for each column scale" begin
+        rng = Random.MersenneTwister(470)
+        n = 20
+        n_bad = 0
+        for _ in 1:500
+            pattern = SparseArrays.sprand(rng, n, n, 0.25) + LinearAlgebra.I
+            D = LinearAlgebra.Diagonal(10.0 .^ (14 .* (rand(rng, n) .- 0.5)))
+            random_values() = _ct_matrix(Tv, Ti, _ct_perturbed(rng, pattern, 40.0))
+            A0, M = random_values(), random_values()
+            nonzeros(M)[rand(rng, SparseArrays.nnz(M)) .< 0.1] .*= 1e-14
+            LinearAlgebra.cond(Matrix(M)) < 1e5 || continue
+            A0, A1 = SparseMatrixCSC{Tv, Ti}(A0 * D), SparseMatrixCSC{Tv, Ti}(M * D)
+            y = randn(rng, Tv, n)
+            error_of(F) = norm(D * PMC.solve!(F, M * y) - y) / norm(y)
+            fresh = new_cache(A1)
+            _ct_factors(fresh, A1) || continue
+            limit = max(1e-6, 100 * error_of(fresh))
+            for hold in (false, true)
+                F = new_cache(A0)
+                _ct_factors(F, A0) || continue
+                if hold
+                    PMC.remember_order!(F, A0)
+                end
+                # A backend that probes each factorization can reject a matrix near its limit.
+                # A `NaN` error is bad.
+                if _ct_factors(F, A1)
+                    n_bad += !(error_of(F) <= limit)
+                else
+                    n_bad += reuses
+                end
+            end
+        end
+        @test iszero(n_bad)
     end
 
     @testset "NaN and Inf are an ArgumentError" begin
@@ -549,9 +598,14 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         end
     end
 
-    @testset "warm calls do not allocate" begin
+    # The second scale makes KLU probe the reused pivots.
+    @testset "warm calls do not allocate (column scale $scale)" for scale in (1.0, 1e-10)
         rng = Random.MersenneTwister(13)
         A = _block_matrix(rng, Tv, Ti, 40)
+        if !reuses && scale != 1.0
+            continue
+        end
+        nonzeros(A)[SparseArrays.nzrange(A, 1)] .*= scale
         x = randn(rng, Tv, size(A, 1))
         exchange = [(1, 2), (5, 6)]
         for hold in (false, true)
@@ -561,6 +615,13 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
             end
             PMC.factor!(F, A)
             if reuses
+                # The first reused factorization of a kept order does not allocate.
+                if !hold
+                    _ct_factor_alloc(F, A)
+                    G = new_cache(A)
+                    PMC.factor!(G, A)
+                    @test iszero(_ct_factor_alloc(G, A))
+                end
                 @test PMC.factor!(F, A) == PMC.Pivoting.REUSED
                 _ct_factor_alloc(F, A)
                 @test iszero(_ct_factor_alloc(F, A))

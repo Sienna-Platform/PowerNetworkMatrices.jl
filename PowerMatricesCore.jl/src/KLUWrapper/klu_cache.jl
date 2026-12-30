@@ -60,6 +60,10 @@ mutable struct KLULinSolveCache{
     # Counts each change of the current factors. A reader of a copy of the factors compares
     # it to find out that the copy is stale.
     value_epoch::Int
+    # Buffers of `_column_probe_passes`.
+    const probe_v::Vector{Tv}
+    const probe_x::Vector{Tv}
+    const probe_scale::Vector{Float64}
 end
 
 @inline _dim(cache::KLULinSolveCache{Tv, Ti}) where {Tv, Ti} =
@@ -424,6 +428,7 @@ function _new_cache(
         Matrix{Tv}(undef, 0, 0), Ti[], Threads.Atomic{UInt}(0),
         _NO_LEAN_PLAN, _NO_LEAN_PLAN, Tuple{Int, Int}[], zeros(Bool, n),
         _NO_LEAN_VALUES, false, 0.0, 0, 0,
+        Vector{Tv}(undef, n), Vector{Tv}(undef, n), Vector{Float64}(undef, n),
     )
     finalizer(_finalize_klu_handles!, cache)
     return cache
@@ -641,14 +646,14 @@ function factor!(
         # A `NaN` that reaches no pivot passes the pivot test.
         _check_finite(nzval)
         if F.numeric != C_NULL
-            _kept_factor!(F, nzval) && return Pivoting.REUSED
+            _kept_factor!(F, A) && return Pivoting.REUSED
         elseif !iszero(F.active.n)
-            _static_factor!(F, nzval) && return Pivoting.REUSED
+            _static_factor!(F, A) && return Pivoting.REUSED
         else
-            _new_pivots!(F, nzval)
+            _new_pivots!(F, A)
             return Pivoting.FRESH
         end
-        _new_pivots!(F, nzval)
+        _new_pivots!(F, A)
         return Pivoting.REPLACED
     end
 end
@@ -661,21 +666,34 @@ function _pivots_pass(ratio::Float64, reference::Float64)
     return ratio >= max(LEAN_REJECT_RATIO * reference, eps(Float64))
 end
 
-_static_factor!(::KLULinSolveCache{ComplexF64}, nzval) = false
+# One column with a large scale makes the pivot ratio small for all pivots, and the ratio then
+# cannot show a bad one. A probe solve decides below this ratio. In tests on random matrices, no
+# reused factorization with a larger ratio had an error above 1e-6 that new pivots correct.
+const REUSE_PROBE_RATIO = 1e-8
 
-function _static_factor!(F::KLULinSolveCache{Float64}, nzval::Vector{Float64})
+function _accept_reused!(F::KLULinSolveCache, A::SparseMatrixCSC, ratio::Float64)
+    F.factored = true
+    ratio < REUSE_PROBE_RATIO || return true
+    return _column_probe_passes(F, A)
+end
+
+_static_factor!(::KLULinSolveCache{ComplexF64}, ::SparseMatrixCSC) = false
+
+function _static_factor!(F::KLULinSolveCache{Float64}, A::SparseMatrixCSC{Float64})
     plan = F.active
     if F.vals === _NO_LEAN_VALUES
         F.vals = LeanLUValues(plan)
     end
-    ratio = lean_refactor!(F.vals, plan, nzval)
+    ratio = lean_refactor!(F.vals, plan, nonzeros(A))
     _pivots_pass(ratio, plan.rcond0) || return false
-    F.factored = true
-    return true
+    return _accept_reused!(F, A, ratio)
 end
 
-function _kept_factor!(F::KLULinSolveCache{Tv, Ti}, nzval::Vector{Tv}) where {Tv, Ti}
+function _kept_factor!(
+    F::KLULinSolveCache{Tv, Ti}, A::SparseMatrixCSC{Tv, Ti},
+) where {Tv, Ti}
     common = _common(F)
+    nzval = nonzeros(A)
     ok = GC.@preserve F nzval _refactor_call(
         Tv, Ti, pointer(F.colptr), pointer(F.rowval), pointer(nzval),
         F.symbolic, F.numeric, common,
@@ -683,8 +701,7 @@ function _kept_factor!(F::KLULinSolveCache{Tv, Ti}, nzval::Vector{Tv}) where {Tv
     isone(ok) || return false
     r = _rcond!(F)
     _pivots_pass(r, F.baseline) || return false
-    F.factored = true
-    return true
+    return _accept_reused!(F, A, r)
 end
 
 function _analyze!(cache::KLULinSolveCache{Tv, Ti}) where {Tv, Ti}
@@ -697,7 +714,10 @@ function _analyze!(cache::KLULinSolveCache{Tv, Ti}) where {Tv, Ti}
     return nothing
 end
 
-function _new_pivots!(F::KLULinSolveCache{Tv, Ti}, nzval::Vector{Tv}) where {Tv, Ti}
+function _new_pivots!(
+    F::KLULinSolveCache{Tv, Ti}, A::SparseMatrixCSC{Tv, Ti},
+) where {Tv, Ti}
+    nzval = nonzeros(A)
     _drop_numeric!(F)
     F.symbolic == C_NULL && _analyze!(F)
     common = _common(F)
@@ -714,31 +734,42 @@ function _new_pivots!(F::KLULinSolveCache{Tv, Ti}, nzval::Vector{Tv}) where {Tv,
     F.baseline = r
     F.factor_epoch += 1
     F.factored = true
-    r < eps(Float64) && _probe_new_pivots!(F, nzval)
+    r < eps(Float64) && _probe_new_pivots!(F, A)
     return nothing
 end
 
 # A singular matrix can have a small pivot that is not zero, and so can a regular matrix with a
-# wide scaling: a probe solve decides. Each entry of the known vector is divided by the largest
-# value of its column, so a scaling of the columns alone, or of the rows alone, does not change
-# the result. Both together can: an error is then better than a wrong solution.
-function _probe_new_pivots!(F::KLULinSolveCache{Tv}, nzval::Vector{Tv}) where {Tv}
+# wide scaling: a probe solve decides.
+function _probe_new_pivots!(F::KLULinSolveCache, A::SparseMatrixCSC)
+    _column_probe_passes(F, A) && return nothing
+    _drop_numeric!(F)
+    throw(LinearAlgebra.SingularException(0))
+end
+
+# Each entry of the known vector is divided by the largest value of its column, so a scaling of
+# the columns alone, or of the rows alone, does not change the result. Both together can: an error
+# is then better than a wrong solution. `F` stays factored only when the probe passes, also when
+# the solve throws.
+function _column_probe_passes(F::KLULinSolveCache, A::SparseMatrixCSC)
+    n = Int(_dim(F))
+    scale = F.probe_scale
+    v = F.probe_v
+    nzval = nonzeros(A)
+    @inbounds for j in 1:n
+        largest = 0.0
+        for k in nzrange(A, j)
+            largest = max(largest, abs(nzval[k]))
+        end
+        scale[j] = largest
+        v[j] = (j / n) / largest
+    end
     passed = false
     try
-        n = Int(_dim(F))
-        A = SparseMatrixCSC(n, n, F.colptr .+ 1, F.rowval .+ 1, nzval)
-        scale = [maximum(abs, view(nzval, nzrange(A, j))) for j in 1:n]
-        v, x = _probe_buffers(Tv, n)
-        v ./= scale
-        passed = _probe_passes(F, A, v, x, Base.Fix1(getindex, scale))
+        passed = _probe_passes(F, A, v, F.probe_x, Base.Fix1(getindex, scale))
     finally
-        if !passed
-            F.factored = false
-            _drop_numeric!(F)
-        end
+        F.factored = passed
     end
-    passed || throw(LinearAlgebra.SingularException(0))
-    return nothing
+    return passed
 end
 
 """The count of `klu_factor` calls that made a new numeric factorization for `cache`.
