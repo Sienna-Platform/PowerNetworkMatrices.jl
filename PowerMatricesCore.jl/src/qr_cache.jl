@@ -90,12 +90,6 @@ end
 worker_cache(F::QRLinSolveCache) = _new_qr_cache(F.dims, F.colptr, F.rowval)
 
 Base.size(F::QRLinSolveCache) = F.dims
-function Base.size(F::QRLinSolveCache, d::Integer)
-    if d <= 2
-        return F.dims[d]
-    end
-    return 1
-end
 Base.eltype(::Type{QRLinSolveCache}) = Float64
 
 is_factored(F::QRLinSolveCache) = F.is_factored
@@ -108,10 +102,7 @@ function _check_matrix(
     A::SparseArrays.SparseMatrixCSC,
     op::AbstractString,
 )
-    size(A) == F.dims || throw(
-        DimensionMismatch("Cannot $op: cache is $(F.dims) but A is $(size(A))."),
-    )
-    return _check_entries(F.colptr, F.rowval, A, op)
+    return _check_pattern(F.dims, F.colptr, F.rowval, A, op)
 end
 
 # --- Handle ---
