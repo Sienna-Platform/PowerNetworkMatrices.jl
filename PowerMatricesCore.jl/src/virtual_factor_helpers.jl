@@ -10,7 +10,7 @@ function _create_factorization(
 end
 
 function _create_factorization(
-    solver::DenseSolver,
+    solver::Union{DenseSolver, SparseQRSolver},
     ::SparseArrays.SparseMatrixCSC{Float64, Int},
 )
     return error(

@@ -22,6 +22,7 @@ import .AccelerateWrapper: AAFactorCache
 
 include("linalg_settings.jl")
 include("pardiso_cache.jl")
+include("qr_cache.jl")
 include("solver_dispatch.jl")
 include("iterative_refinement.jl")
 

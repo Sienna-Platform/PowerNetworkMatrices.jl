@@ -20,6 +20,10 @@ _ct_has_condest(::PMC.KLUSolver, ::Type{Float64}) = true
 _ct_solve_allocates(::PMC.LinearSolverType) = false
 _ct_solve_allocates(::PMC.MKLPardisoSolver) = true
 
+# Results of two factorizations of one matrix. The threads of Accelerate change the last bits.
+_ct_same(::PMC.LinearSolverType, x, y) = x == y
+_ct_same(::PMC.AppleAccelerateLUSolver, x, y) = isapprox(x, y; rtol = 1e-12)
+
 _ct_matrix(::Type{Tv}, ::Type{Ti}, M) where {Tv, Ti} =
     SparseMatrixCSC{Tv, Ti}(SparseArrays.sparse(Tv.(M)))
 
@@ -264,7 +268,7 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         G = new_cache(A0)
         PMC.factor!(G, A1)
         PMC.factor!(G, A2)
-        @test x == _ct_solve(G, b)
+        @test _ct_same(backend, x, _ct_solve(G, b))
         if reuses
             @test used == PMC.Pivoting.REUSED
         end
@@ -282,7 +286,7 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         G = new_cache(A)
         PMC.remember_order!(G, A)
         @test used == PMC.factor!(G, A)
-        @test _ct_solve(F, b) == _ct_solve(G, b)
+        @test _ct_same(backend, _ct_solve(F, b), _ct_solve(G, b))
         # `fresh = true` ignores the held order also after a SingularException.
         PMC.start_sequence!(F; fresh = true)
         @test_throws LinearAlgebra.SingularException PMC.factor!(F, S)
@@ -329,7 +333,7 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         @test PMC.factor!(F, M) == PMC.Pivoting.FRESH
         G = new_cache(A)
         PMC.factor!(G, M)
-        @test _ct_solve(F, b) == _ct_solve(G, b)
+        @test _ct_same(backend, _ct_solve(F, b), _ct_solve(G, b))
     end
 
     # Brief test 6.
@@ -375,7 +379,7 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         _, x0_again = period(A0)
         @test _ct_residual(A1, x1, b) < 1e-12
         @test _ct_residual(A1, y1, b) < 1e-12
-        @test x0_again == x0
+        @test _ct_same(backend, x0_again, x0)
         if static
             @test used == PMC.Pivoting.REUSED
             @test without == PMC.Pivoting.REPLACED
@@ -396,7 +400,7 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         kept = _ct_solve(G, b)
         PMC.start_sequence!(G; exchange = ((1, 2),))
         PMC.factor!(G, sparse_pv)
-        @test _ct_solve(G, b) == kept
+        @test _ct_same(backend, _ct_solve(G, b), kept)
     end
 
     @testset "remember_order! on a singular matrix keeps the earlier order" begin
@@ -485,7 +489,7 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         )
         for n_task in (2, 8)
             out, used = _ct_run(workers[1:n_task], matrices, exchanges, b; delay_seed = 2)
-            @test out == one_task
+            @test all(_ct_same.(Ref(backend), out, one_task))
             @test used == one_used
         end
         wait(other)

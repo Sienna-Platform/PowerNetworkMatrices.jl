@@ -38,12 +38,12 @@ old matrix.
 | `Pivoting.REUSED`   | The current pivots passed the test. The call does not allocate.   |
 | `Pivoting.REPLACED` | The current pivots failed the test. The call selected new pivots. |
 
-Only KLU reuses pivots. Apple Accelerate and MKL Pardiso always return `FRESH`. They test each
-factor with one solve.
+Only KLU reuses pivots. The other backends always return `FRESH`. Apple Accelerate and MKL Pardiso
+test each factor with one solve.
 
 | Case                                                   | What happens                                                  |
 |:------------------------------------------------------ |:------------------------------------------------------------- |
-| The matrix is singular                                 | `SingularException`. `F` then has no factor.                  |
+| The matrix is singular (not for `"SparseQR"`)          | `SingularException`. `F` then has no factor.                  |
 | A `NaN` or `Inf` in the matrix                         | `ArgumentError`. `F` then has no factor.                      |
 | Another size or another pattern                        | `DimensionMismatch` or `ArgumentError`. `F` keeps its factor. |
 | `PNM.solve!` without a factor                          | `ErrorException`. It never returns an old result.             |
@@ -85,7 +85,8 @@ factor!(F, A)
 ```
 
 Call [`start_sequence!`](@ref) before the matrices of one independent solve. Its results then
-do not depend on what the cache did before.
+do not depend on what the cache did before. On Apple Accelerate, two factorizations of one matrix can
+still differ in the last bits, because the library uses several threads.
 
 ```@example reuse
 start_sequence!(F)
@@ -115,6 +116,25 @@ tasks = map(matrices) do M
 end
 fetch.(tasks)
 ```
+
+## Singular matrices and least squares
+
+The `"SparseQR"` backend gives a least-squares solution. Use it when the matrix can be singular, or
+when it has more rows than columns. PNM never changes to this backend: you select it.
+
+```@example reuse
+S = sparse([2.0 -1.0 -1.0; -1.0 2.0 -1.0; -1.0 -1.0 2.0])
+Q = LinearSolverCache(linear_solver_backend("SparseQR"), S)
+factor!(Q, S)
+PNM.solve!(Q, [1.0, 0.0, -1.0])
+```
+
+`PNM.solve!(F, b)` needs a square matrix. For a matrix with more rows than columns, give the
+solution its own vector: `PNM.solve!(x, F, b)`.
+
+The factorization drops the columns that depend on others. The tolerance is relative to the
+largest column, so scale the columns if their sizes are very different. The cache holds `Float64`
+values only. SuiteSparseQR allocates its own workspace in each `factor!` and `PNM.solve!`.
 
 ## Other operations
 
