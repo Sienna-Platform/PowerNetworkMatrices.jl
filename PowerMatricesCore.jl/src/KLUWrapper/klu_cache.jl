@@ -519,7 +519,7 @@ Base.finalize(cache::KLULinSolveCache) =
     _with_owner(() -> _free_klu_handles!(cache), cache)
 
 function _check_matrix(cache::KLULinSolveCache, A::SparseMatrixCSC, op::AbstractString)
-    return _check_pattern(cache.colptr, cache.rowval, A, op)
+    return _check_pattern(size(cache), cache.colptr, cache.rowval, A, op)
 end
 
 # ---------------------------------------------------------------------------
