@@ -158,7 +158,7 @@ end
 _drop_analysis!(cache::AAFactorCache) = _drop_factor!(cache)
 
 function _analyze!(cache::AAFactorCache{T}) where {T}
-    sym = _sparse_symbolic_factor(
+    sym = GC.@preserve cache _sparse_symbolic_factor(
         T,
         SparseFactorizationLU,
         _structure_view(cache),
@@ -177,7 +177,7 @@ end
 function _numeric_factor!(cache::AAFactorCache{T}, A::SparseMatrixCSC{T}) where {T}
     cache.symbolic.status == SparseStatusOk || _analyze!(cache)
     copyto!(cache.nzval, nonzeros(A))
-    num = _sparse_numeric_factor(
+    num = GC.@preserve cache _sparse_numeric_factor(
         cache.symbolic,
         _matrix_view(cache),
         SparseNumericFactorOptions(cache.scaling),

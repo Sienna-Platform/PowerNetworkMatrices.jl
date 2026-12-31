@@ -10,7 +10,7 @@ function solve!(cache::AAFactorCache{T}, B::StridedMatrix{T}) where {T}
         # Workspace-aware overload — caller-supplied scratch avoids a per-call
         # malloc/free inside libSparse.
         ws = _ensure_solve_workspace!(cache, size(B, 2))
-        GC.@preserve cache _sparse_solve_matrix_ws!(cache.numeric, _dense_matrix(B), ws)
+        GC.@preserve cache B _sparse_solve_matrix_ws!(cache.numeric, _dense_matrix(B), ws)
         return B
     end
 end
@@ -23,7 +23,7 @@ function solve!(cache::AAFactorCache{T}, b::StridedVector{T}) where {T}
             throw(DimensionMismatch("length(b) = $(length(b)), cache n = $(n)"))
         stride(b, 1) == 1 || throw(ArgumentError("b must have unit stride."))
         ws = _ensure_solve_workspace!(cache, 1)
-        GC.@preserve cache _sparse_solve_vector_ws!(cache.numeric, _dense_vector(b), ws)
+        GC.@preserve cache b _sparse_solve_vector_ws!(cache.numeric, _dense_vector(b), ws)
         return b
     end
 end

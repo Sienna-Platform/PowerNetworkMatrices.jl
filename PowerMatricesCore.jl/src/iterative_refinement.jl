@@ -7,6 +7,17 @@ Default iteration cap for `solve_w_refinement!`.
 """
 const DEFAULT_REFINEMENT_MAX_ITER = 25
 
+# The residual of a least-squares solution does not go to zero.
+function _check_refinable(cache::LinearSolverCache)
+    size(cache, 1) == size(cache, 2) || throw(
+        ArgumentError(
+            "solve_w_refinement: the matrix has size $(size(cache)), with more rows than " *
+            "columns. Refinement needs a square matrix; call solve!(X, F, B) instead.",
+        ),
+    )
+    return nothing
+end
+
 """
     solve_w_refinement!(cache, A, X, B; tol=…, max_iters=…) -> X
 
@@ -18,8 +29,10 @@ improving. `X` must be pre-allocated by the caller with the same shape as
 This is the non-allocating variant. For a one-shot allocating variant that
 returns a fresh `X`, see `solve_w_refinement`.
 
-`cache` is a [`LinearSolverCache`](@ref) with a factor. The function does not change the
-factor; it only calls `solve!` on a residual buffer.
+`cache` is a [`LinearSolverCache`](@ref) with a factor. It must have as many rows as
+columns: a least-squares residual does not go to zero, so a tall cache throws an
+`ArgumentError`. The function does not change the factor; it only calls `solve!` on a
+residual buffer.
 
 `max_iters` caps the refinement loop (default
 `DEFAULT_REFINEMENT_MAX_ITER`). `A`, `X`, `B` and the cache's factor must share one element
@@ -37,6 +50,7 @@ function solve_w_refinement!(
     tol::Real = sqrt(eps(real(Tv))),
     max_iters::Int = DEFAULT_REFINEMENT_MAX_ITER,
 ) where {Tv}
+    _check_refinable(cache)
     eltype(cache) == Tv || throw(
         ArgumentError(
             "solve_w_refinement!: cache factors $(eltype(cache)) values; " *
@@ -92,6 +106,7 @@ function solve_w_refinement(
     tol::Real = sqrt(eps(real(Tv))),
     max_iters::Int = DEFAULT_REFINEMENT_MAX_ITER,
 ) where {Tv}
+    _check_refinable(cache)
     X = similar(B)
     return solve_w_refinement!(
         cache, A, X, B;

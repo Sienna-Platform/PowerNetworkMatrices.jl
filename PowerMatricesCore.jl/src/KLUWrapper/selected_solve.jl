@@ -191,6 +191,7 @@ struct SelectedRowsSolve
     sel::Vector{Int}
     qinv::Vector{Int}
     norder::Vector{Int}
+    inclosure::Vector{Bool}
     ut_colptr::Vector{Int}
     ut_rowval::Vector{Int}
     lnz::Int
@@ -223,6 +224,7 @@ struct SelectedRowsSolve
             sel,
             qinv,
             nodes,
+            Vector{Bool}(seen),
             ut_colptr,
             ut_rowval,
             SparseArrays.nnz(f.L),
@@ -249,7 +251,10 @@ _workspace_size(n::Int) = n
     SelectedRowsWorkspace(s::SelectedRowsSolve)
 
 Scratch buffers for one `selected_tsolve!` session, built from `s`.
-`w` and `v` hold the intermediate solve vectors and stay all zero between calls.
+`w` and `v` hold the intermediate solve vectors and stay all zero between calls. `block` is
+a `HALF_SOLVE_WIDTH × n` matrix for one pass of a block of right-hand sides: one row for each
+right-hand side, one column for each unknown. Each workspace that needs it holds
+`HALF_SOLVE_WIDTH` values for each unknown; the first call that needs it allocates it.
 `mark`, `stamp`, `stack`, `ptr`, and `post_f` drive the reachability search for
 one right-hand-side column. Build one workspace per thread; a workspace is not
 thread-safe.
@@ -262,6 +267,7 @@ mutable struct SelectedRowsWorkspace
     stack::Vector{Int}
     ptr::Vector{Int}
     post_f::Vector{Int}
+    block::Matrix{Float64}
 
     function SelectedRowsWorkspace(s::Union{SelectedRowsSolve, Int})
         n = _workspace_size(s)
@@ -273,6 +279,7 @@ mutable struct SelectedRowsWorkspace
             Vector{Int}(undef, n),
             Vector{Int}(undef, n),
             Vector{Int}(undef, n),
+            zeros(Float64, 0, 0),
         )
     end
 end
@@ -419,6 +426,7 @@ function selected_tsolve!(
         Base.mightalias(X, nonzeros(B)) ||
         Base.mightalias(X, ws.w) ||
         Base.mightalias(X, ws.v) ||
+        Base.mightalias(X, ws.block) ||
         Base.mightalias(X, f.Rs) ||
         Base.mightalias(X, nonzeros(f.L)) ||
         Base.mightalias(X, nonzeros(f.U))
@@ -427,29 +435,114 @@ function selected_tsolve!(
     )
     sel = s.sel
     isempty(sel) && return X
-    Urow = rowvals(f.U)
-    Uvals = nonzeros(f.U)
-    Lrow = rowvals(f.L)
-    Lvals = nonzeros(f.L)
-    Brow = rowvals(B)
-    Bvals = nonzeros(B)
-    w = ws.w
-    v = ws.v
-    Rs = f.Rs
-    norder = s.norder
-    post_f = ws.post_f
-    ut_colptr = s.ut_colptr
-    ut_rowval = s.ut_rowval
-    qinv = s.qinv
-    @inbounds for j in 1:size(B, 2)
-        rb = nzrange(B, j)
-        if isempty(rb)
-            for i in eachindex(sel)
-                X[i, j] = 0.0
+    if size(ws.block, 2) != n && size(B, 2) >= SELECTED_BLOCK_MIN
+        ws.block = zeros(Float64, HALF_SOLVE_WIDTH, n)
+    end
+    for cols in Iterators.partition(1:size(B, 2), HALF_SOLVE_WIDTH)
+        if length(cols) < SELECTED_BLOCK_MIN
+            for j in cols
+                _tsolve_column!(X, s, B, ws, j)
             end
-            continue
+        else
+            _tsolve_block!(X, s, B, ws, cols)
         end
-        nf = _reach!(ws, ut_colptr, ut_rowval, B, j, qinv)
+    end
+    # A column writes `v[k]` for every `k` in `norder` before it reads it.
+    v = ws.v
+    @inbounds for k in s.norder
+        v[k] = 0.0
+    end
+    return X
+end
+
+# One pass over `norder` solves the columns `cols` of `B`, at most `HALF_SOLVE_WIDTH`. Each
+# column does its own `Uᵀ` phase; the `Lᵀ` phase then reads each column of `L` once for all of
+# them. `ws.block` is zero outside the pass: a pass clears the rows it wrote.
+function _tsolve_block!(
+    X::StridedMatrix{Float64},
+    s::SelectedRowsSolve,
+    B::SparseMatrixCSC{Float64, <:Integer},
+    ws::SelectedRowsWorkspace,
+    cols::AbstractUnitRange{Int},
+)
+    f = s.f
+    Urow, Uvals = rowvals(f.U), nonzeros(f.U)
+    Lrow, Lvals = rowvals(f.L), nonzeros(f.L)
+    Brow, Bvals = rowvals(B), nonzeros(B)
+    w, V, post_f = ws.w, ws.block, ws.post_f
+    qinv, inclosure = s.qinv, s.inclosure
+    nc = length(cols)
+    @inbounds for (c, j) in enumerate(cols)
+        rb = nzrange(B, j)
+        isempty(rb) && continue
+        nf = _reach!(ws, s.ut_colptr, s.ut_rowval, B, j, qinv)
+        for idx in rb
+            w[qinv[Brow[idx]]] += Bvals[idx]
+        end
+        for t in nf:-1:1
+            k = post_f[t]
+            acc = 0.0
+            r = nzrange(f.U, k)
+            diag = Uvals[last(r)]
+            for idx in first(r):(last(r) - 1)
+                acc += Uvals[idx] * w[Urow[idx]]
+            end
+            w[k] = (w[k] - acc) / diag
+        end
+        for t in 1:nf
+            k = post_f[t]
+            if inclosure[k]
+                V[c, k] = w[k]
+            end
+            w[k] = 0.0
+        end
+    end
+    @inbounds for k in s.norder
+        r = nzrange(f.L, k)
+        for idx in (first(r) + 1):last(r)
+            l, row = Lvals[idx], Lrow[idx]
+            @simd for c in 1:nc
+                V[c, k] -= l * V[c, row]
+            end
+        end
+    end
+    @inbounds for (c, j) in enumerate(cols), i in eachindex(s.sel)
+        kk = s.sel[i]
+        X[i, j] = V[c, kk] / f.Rs[kk]
+    end
+    @inbounds for k in s.norder
+        for c in 1:nc
+            V[c, k] = 0.0
+        end
+    end
+    return X
+end
+
+# One column of `B`, as a vector. It leaves `ws.v` dirty. A block with fewer than
+# `SELECTED_BLOCK_MIN` columns uses it, because the strided rows of `ws.block` cost more
+# than the shared reads of `L` save.
+function _tsolve_column!(
+    X::StridedMatrix{Float64},
+    s::SelectedRowsSolve,
+    B::SparseMatrixCSC{Float64, <:Integer},
+    ws::SelectedRowsWorkspace,
+    j::Int,
+)
+    f = s.f
+    Urow, Uvals = rowvals(f.U), nonzeros(f.U)
+    Lrow, Lvals = rowvals(f.L), nonzeros(f.L)
+    Brow, Bvals = rowvals(B), nonzeros(B)
+    w, v, post_f = ws.w, ws.v, ws.post_f
+    sel, qinv, norder = s.sel, s.qinv, s.norder
+    rb = nzrange(B, j)
+    if isempty(rb)
+        @inbounds for i in eachindex(sel)
+            X[i, j] = 0.0
+        end
+        return X
+    end
+    @inbounds begin
+        nf = _reach!(ws, s.ut_colptr, s.ut_rowval, B, j, qinv)
         for idx in rb
             w[qinv[Brow[idx]]] += Bvals[idx]
         end
@@ -473,15 +566,11 @@ function selected_tsolve!(
         end
         for i in eachindex(sel)
             kk = sel[i]
-            X[i, j] = v[kk] / Rs[kk]
+            X[i, j] = v[kk] / f.Rs[kk]
         end
         for t in 1:nf
             w[post_f[t]] = 0.0
         end
-    end
-    # Each column writes v[k] for every k in norder before it reads it.
-    @inbounds for k in norder
-        v[k] = 0.0
     end
     return X
 end

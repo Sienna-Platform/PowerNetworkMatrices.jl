@@ -87,17 +87,17 @@ function _post_contingency_bus_labels(
     modifications::Vector{ArcModification},
     n_bus::Int,
 )::Vector{Int}
-    removed = Set{Int}()
+    removed = falses(size(BA, 2))
     for m in modifications
         if _removes_arc(arc_sus, m)
-            push!(removed, m.arc_index)
+            removed[m.arc_index] = true
         end
     end
 
     rv = SparseArrays.rowvals(BA)
     uf = collect(1:n_bus)
     for e in 1:size(BA, 2)
-        e in removed && continue
+        removed[e] && continue
         # Union the arc's endpoints (a BA column has 2 nonzeros; chain if more).
         rng = SparseArrays.nzrange(BA, e)
         @inbounds for k in first(rng):(last(rng) - 1)

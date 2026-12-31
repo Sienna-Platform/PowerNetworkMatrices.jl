@@ -5,7 +5,8 @@ const SPARSE_RHS_DEFAULT_BLOCK = 64
 
 Solve `A · X = B` for a `SparseMatrixCSC` right-hand side, writing the
 result into `out`. Empty columns of `B` are not solved — `out`'s
-corresponding columns are zeroed. Non-empty columns within each chunk of
+corresponding columns get zeros; every other column gets its solution, so `out`
+needs no initial values. Non-empty columns within each chunk of
 `block` consecutive RHS columns are packed into a dense scratch and solved
 in a single libSparse call.
 
@@ -37,7 +38,6 @@ function solve_sparse!(
 
         nb = size(B, 2)
         nb == 0 && return out
-        fill!(out, zero(Cdouble))
 
         Browval = rowvals(B)
         Bnzval = nonzeros(B)
@@ -55,10 +55,15 @@ function solve_sparse!(
         @inbounds while j_start <= nb
             j_end = min(j_start + block - 1, nb)
 
+            # A structurally empty column is not solved; its column of `out` gets zeros.
+            # Every other column of `out` gets its solution.
             npack = 0
             for j in j_start:j_end
                 rng = nzrange(B, j)
-                isempty(rng) && continue
+                if isempty(rng)
+                    fill!(view(out, :, j), zero(Cdouble))
+                    continue
+                end
                 npack += 1
                 col_map[npack] = j
                 fill!(view(scratch, :, npack), zero(Cdouble))

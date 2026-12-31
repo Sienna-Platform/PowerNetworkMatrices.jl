@@ -33,8 +33,10 @@ Factor `A`, which has the pattern of `F`:
 
 Only KLU reuses pivots. The other backends always return `FRESH`.
 
-A sparse QR cache accepts a singular matrix: `solve!` then gives a least-squares solution. For the
-other backends, these rules apply.
+A sparse QR cache accepts a singular matrix: `solve!` then gives a basic solution, where the
+unknowns of the dropped columns are zero. It is not the solution with the smallest norm.
+`LinearAlgebra.rank(F)` returns the number of columns that the factorization kept. For the other
+backends, these rules apply.
 
 `A` is singular when a pivot is exactly zero, or when a probe solve fails: `A x = A v` for a
 known `v` must return `v`. KLU probes new pivots only with a ratio below `eps(Float64)`, so it
@@ -43,10 +45,11 @@ can reject a regular matrix whose rows and columns both have scales that differ 
 matrix with a condition number above about 1e11 to 1e12. A matrix that is singular within
 rounding can still pass: a caller that needs an accuracy checks the residual.
 
-KLU also tests reused pivots with a probe solve. It compares the backward error of each row with
-the error of the factorization that selected the pivots, and selects new pivots when the error is
-larger. A held order needs the probe solve only when a pivot is much smaller than another value
-of its row or column.
+KLU also tests reused pivots with a probe solve. It rejects each backward error above 1e-6, and
+an error above the larger of 1e-10 and 10 times the error that the present pivots had after an
+earlier rejection, or for the matrix of the held order. It then selects new pivots. The probe
+solve runs only when a pivot is more than 5e5 times smaller than another value of its row or
+column. This rule holds for a held order and for kept KLU pivots.
 
 Throws `DimensionMismatch` or `ArgumentError` for another size or pattern, and the present
 factor stays. Throws `ArgumentError` for a `NaN` or `Inf` in `A`, and `SingularException`
@@ -61,13 +64,26 @@ function factor! end
 
 Make an elimination order from `A` and hold it in `F`. It replaces the held order. The
 columns in `last_columns` are eliminated last, in that order; the other columns come first.
-`F` is not factored after the call, and a new sequence starts.
+A list with each column once is the exact order, and the caller owns it. `F` is not factored
+after the call, and a new sequence starts.
 
 Only a `Float64` KLU cache holds an order. The others only check the arguments. Throws
 `ArgumentError` for an index out of range or a duplicate in `last_columns`, and
-`SingularException` when a pivot of `A` is exactly zero; the earlier held order then stays.
+`SingularException` when a pivot of `A` is exactly zero, or when the reciprocal of a pivot is not
+finite; the earlier held order then stays.
 """
 function remember_order! end
+
+"""
+    amd_order(A::SparseMatrixCSC) -> Vector{Int}
+
+The approximate minimum degree (AMD) order of the pattern of `A + A'`. A `Float64` KLU cache
+uses this order when `remember_order!` has no `last_columns`. Only the pattern of `A` counts,
+so the element type is free. The pattern does not need to be symmetric.
+
+Throws `DimensionMismatch` when `A` is not square.
+"""
+function amd_order end
 
 """
     start_sequence!(F; exchange = (), fresh = false) -> F
@@ -133,7 +149,9 @@ end
 """
     solve_sparse!(F, B, out) -> out
 
-Solve `A * X = B` for a sparse `B` into the dense `out`.
+Solve `A * X = B` for a sparse `B` into the dense `out`. A sparse QR cache can have more rows
+than columns. Then `out` has the size `(size(F, 2), size(B, 2))`, and the result is the
+least-squares solution. That method allocates the dense right side.
 """
 function solve_sparse! end
 

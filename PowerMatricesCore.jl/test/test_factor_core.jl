@@ -1,4 +1,5 @@
 import LinearAlgebra
+import Random
 import SparseArrays
 
 @testset "FactorCore: PTDF row matches a dense solve on a 5-bus case" begin
@@ -154,4 +155,120 @@ end
         e
     end
     @test !occursin("arc susceptances", sprint(showerror, err))
+end
+
+# Two chains of `n` buses with random susceptances. Bus 1 is the reference of the first
+# chain, so the second has none and ABA has rank one below its size.
+function _island_without_reference(rng, n)
+    f = Int[]
+    t = Int[]
+    b = Float64[]
+    for s in 0:1
+        o = s * n
+        for i in 2:n
+            push!(f, o + rand(rng, max(1, i - 5):(i - 1)))
+            push!(t, o + i)
+            push!(b, 1 + rand(rng))
+        end
+        for _ in 1:(n ÷ 2)
+            i, j = rand(rng, 1:n, 2)
+            i == j && continue
+            push!(f, o + i)
+            push!(t, o + j)
+            push!(b, 1 + rand(rng))
+        end
+    end
+    m = length(f)
+    A = SparseArrays.sparse([1:m; 1:m], [f; t], [ones(m); -ones(m)], m, 2n)
+    L = A' * LinearAlgebra.Diagonal(b) * A
+    return SparseArrays.SparseMatrixCSC{Float64, Int}(L[2:end, 2:end])
+end
+
+@testset "_create_factorization: KLU holds a static order" begin
+    core = _five_bus_core()
+    ABA = PMC.calculate_ABA_matrix(core.A, core.BA, Set([1]))
+    K = PMC._create_factorization(PMC.KLUSolver(), ABA)
+    @test K.numeric == C_NULL
+    @test PMC.supports_half_solves(K)
+    plain = PMC.LinearSolverCache(PMC.KLUSolver(), ABA)
+    PMC.factor!(plain, ABA)
+    rhs = collect(1.0:size(ABA, 1))
+    @test PMC.solve!(K, copy(rhs)) ≈ PMC.solve!(plain, copy(rhs)) rtol = 1e-12
+
+    # A singular matrix has no order, and `factor!` reports it as it did before.
+    singular = SparseArrays.sparse([1.0 -1.0; -1.0 1.0])
+    expected = LinearAlgebra.SingularException(2)
+    @test_throws expected PMC.factor!(
+        PMC.LinearSolverCache(PMC.KLUSolver(), singular), singular)
+    @test_throws expected PMC._create_factorization(PMC.KLUSolver(), singular)
+    @test_throws "singular (column $(expected.info))" PMC._create_verified_factorization(
+        PMC.KLUSolver(), singular,
+    )
+
+    # A rounding-singular matrix has an order and no zero pivot: only the check solve rejects it.
+    ABA = _island_without_reference(Random.MersenneTwister(5), 6)
+    @test LinearAlgebra.rank(Matrix(ABA)) < size(ABA, 1)
+    held = PMC.LinearSolverCache(PMC.KLUSolver(), ABA)
+    PMC.remember_order!(held, ABA)
+    PMC.factor!(held, ABA)
+    @test PMC.is_factored(held)
+    @test_throws LinearAlgebra.SingularException(0) PMC._create_factorization(
+        PMC.KLUSolver(), ABA)
+    msg = try
+        PMC._create_verified_factorization(PMC.KLUSolver(), ABA)
+        ""
+    catch e
+        sprint(showerror, e)
+    end
+    @test occursin("is singular. A susceptance", msg)
+
+    # A worker core holds the same order and gives the same rows bit for bit.
+    worker = PMC.worker_core(core, nothing)
+    for e in 1:size(core.BA, 2)
+        @test PMC.ptdf_row(worker, e) == PMC.ptdf_row(core, e)
+    end
+end
+
+@testset "remember_order_and_factor!: the result of remember_order! and factor!" begin
+    core = _five_bus_core()
+    ABA = PMC.calculate_ABA_matrix(core.A, core.BA, Set([1]))
+    rhs = collect(1.0:size(ABA, 1))
+    both = PMC.LinearSolverCache(PMC.KLUSolver(), ABA)
+    PMC.KLUWrapper.remember_order_and_factor!(both, ABA)
+    two = PMC.LinearSolverCache(PMC.KLUSolver(), ABA)
+    PMC.remember_order!(two, ABA)
+    @test !PMC.is_factored(two)
+    @test PMC.factor!(two, ABA) == PMC.Pivoting.REUSED
+    @test PMC.is_factored(both)
+    @test PMC.solve!(both, copy(rhs)) == PMC.solve!(two, copy(rhs))
+
+    # New values still run the factorization on the held order.
+    scaled = copy(ABA)
+    SparseArrays.nonzeros(scaled) .*= 1.5
+    @test PMC.factor!(both, scaled) == PMC.Pivoting.REUSED
+    @test PMC.solve!(both, copy(rhs)) ≈ Matrix(scaled) \ rhs rtol = 1e-12
+
+    # A new sequence drops the factor and keeps the order.
+    PMC.start_sequence!(both)
+    @test !PMC.is_factored(both)
+    @test PMC.factor!(both, ABA) == PMC.Pivoting.REUSED
+    @test PMC.solve!(both, copy(rhs)) == PMC.solve!(two, copy(rhs))
+end
+
+# `I - z z'` with `z` orthogonal to `ones` is singular, and `ones` is in its range: a solve
+# for `ones` has a small residual and a solution of normal size.
+@testset "_create_factorization: a singular matrix whose range holds ones" begin
+    for n in (8, 50), seed in 1:20
+        rng = Random.MersenneTwister(seed)
+        z = randn(rng, n)
+        z .-= sum(z) / n
+        z ./= LinearAlgebra.norm(z)
+        M = SparseArrays.SparseMatrixCSC{Float64, Int}(
+            SparseArrays.sparse(LinearAlgebra.I - z * z'),
+        )
+        @test LinearAlgebra.norm(M * ones(n) - ones(n)) < 1e-12
+        @test_throws LinearAlgebra.SingularException PMC._create_factorization(
+            PMC.KLUSolver(), M,
+        )
+    end
 end

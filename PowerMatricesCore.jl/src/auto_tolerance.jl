@@ -207,23 +207,29 @@ function _hager_invnorm1(applyB!, n::Int; itmax::Int = 5)
     return γ
 end
 
-# κ₁(ABA) = ‖ABA‖₁ · ‖ABA⁻¹‖₁. KLU has a native estimate; AA reuses the existing
-# factorization through the symmetric Hager estimator above. The annotation
-# restores inference, since the untyped libklu cache pointers make `condest!`
-# infer as Any.
-_condition_estimate(
+# κ₁(ABA) = ‖ABA‖₁ · ‖ABA⁻¹‖₁, from the symmetric Hager estimator above on the existing
+# factorization. `condest!` would factor ABA again for a static KLU factor, which holds
+# no KLU numeric object. The annotation restores inference, since the untyped libklu cache
+# pointers make a KLU `solve!` infer as Any.
+function _condition_estimate(
     cache::KLULinSolveCache{Float64, Int},
     aba::SparseArrays.SparseMatrixCSC{Float64, Int},
-)::Float64 = condest!(cache, aba)
+)::Float64
+    return _condition_estimate_by_solves(Base.Fix1(solve!, cache), aba)
+end
 
 function _condition_estimate(
     cache::AAFactorCache,
     aba::SparseArrays.SparseMatrixCSC{Float64, Int},
 )
     # AccelerateWrapper.solve! overwrites its vector argument with ABA⁻¹·v.
-    applyB! = let c = cache
-        v -> AccelerateWrapper.solve!(c, v)
-    end
+    return _condition_estimate_by_solves(Base.Fix1(AccelerateWrapper.solve!, cache), aba)
+end
+
+function _condition_estimate_by_solves(
+    applyB!::F,
+    aba::SparseArrays.SparseMatrixCSC{Float64, Int},
+) where {F}
     return LinearAlgebra.opnorm(aba, 1) * _hager_invnorm1(applyB!, size(aba, 2))
 end
 

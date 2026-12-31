@@ -69,10 +69,11 @@ The pivot test has two parts. The first part compares the smallest pivot with th
 rejects a ratio far below the ratio of the factorization that selected the pivots, or below
 `eps(Float64)`. The scales of the rows and columns can hide a bad pivot from this ratio.
 
-The second part is a probe solve, which measures the backward error of each row. It rejects an
-error above 1e-10 that is also more than 10 times the error of the factorization that selected the
-pivots, and each error above 1e-6. A held order needs the probe solve only when a pivot is more
-than 1e5 times smaller than another value of its row or column.
+The second part is a probe solve, which measures the backward error of each row. It rejects each
+error above 1e-6. It also rejects an error above the larger of 1e-10 and 10 times the error that
+the present pivots had after an earlier rejection, or for the matrix of the held order. The probe
+solve runs only when a pivot is more than 5e5 times smaller than another value of its row or
+column. This rule holds for a held order and for kept KLU pivots.
 
 The test is not a bound on the error of a solution. One probe vector can miss an error, and an
 unknown whose column is much smaller than the others can have a large relative error although the
@@ -91,6 +92,24 @@ for some values.
 ```@example reuse
 remember_order!(F, A; last_columns = [3])
 factor!(F, A)
+```
+
+PNM accepts orderings, and the caller owns them. A list with each column once is the exact
+order. Many columns at the end of a partial list add much fill, so a caller with many delayed
+columns gives a complete list.
+
+[`amd_order`](@ref) returns the AMD order of the pattern of a square matrix. A model with two
+unknowns for each node orders the node graph, then expands each node to its two columns. Give
+the complete list to `remember_order!`.
+
+```@example reuse
+G = sparse([0 1 0 0; 1 0 1 0; 0 1 0 1; 0 0 1 0])
+nodes = amd_order(G)
+columns = [2node - k for node in nodes for k in (1, 0)]
+M = kron(G + spdiagm(0 => ones(4)), ones(2, 2)) + spdiagm(0 => fill(8.0, 8))
+F2 = LinearSolverCache(linear_solver_backend("KLU"), M)
+remember_order!(F2, M; last_columns = columns)
+factor!(F2, M)
 ```
 
 Call [`start_sequence!`](@ref) before the matrices of one independent solve. Its results then
@@ -141,12 +160,33 @@ PNM.solve!(Q, [1.0, 0.0, -1.0])
 `PNM.solve!(F, b)` needs a square matrix. For a matrix with more rows than columns, give the
 solution its own vector: `PNM.solve!(x, F, b)`.
 
-The factorization drops the columns that depend on others. The tolerance is relative to the
-largest column, so scale the columns if their sizes are very different. The cache holds `Float64`
-values only. SuiteSparseQR allocates its own workspace in each `factor!` and `PNM.solve!`.
+The factorization drops the columns that depend on others. For a singular matrix, `PNM.solve!`
+returns a basic solution: the unknowns of the dropped columns are zero. It is not the solution
+with the smallest norm. The solution above shows this: the matrix has rank 2, and the unknown of
+the dropped column is zero.
+
+`rank(F)` returns the number of columns that the last `factor!` kept. A value below `size(F, 2)`
+shows that a column was dropped. This is the only sign: a zero in the solution can be a true
+value. For example, in `[1 1e-14; 0 1e-14]` the second column is small, and the solution has
+`x[2] = 0.0` without any warning.
+
+```@example reuse
+using LinearAlgebra
+T = sparse([1.0 1e-14; 0.0 1e-14])
+Q2 = LinearSolverCache(linear_solver_backend("SparseQR"), T)
+factor!(Q2, T)
+(rank(Q2), PNM.solve!(Q2, [1.0, 1.0]))
+```
+
+The default tolerance is relative to the largest column, so scale the columns if their sizes are
+very different. To set the tolerance, give `tol`, which must be zero or more:
+`LinearSolverCache(linear_solver_backend("SparseQR"), T; tol = 1e-16)`. A smaller `tol` keeps
+more columns. `worker_cache` keeps the `tol` of the cache. The cache holds `Float64` values only.
+SuiteSparseQR allocates its own workspace in each `factor!` and `PNM.solve!`.
 
 ## Other operations
 
   - [`tsolve!`](@ref) solves with the transpose of `A`. KLU only.
-  - [`condest!`](@ref) estimates the condition number of `A`. `Float64` KLU only.
+  - [`condest!`](@ref) estimates the condition number of `A`. `Float64` KLU only. A cache with a
+    held order has no KLU factors, so `condest!` makes a temporary KLU factorization of `A`.
   - [`HalfSolves`](@ref) computes `c' * inv(A) * b` for many sparse `c` and `b`. KLU only.

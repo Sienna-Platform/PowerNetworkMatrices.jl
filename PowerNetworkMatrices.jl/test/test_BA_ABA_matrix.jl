@@ -110,10 +110,7 @@ end
                 tap = 1.05,
                 alpha = α,
                 r = 0.01,
-                x = 0.2,
-                
-                
-                rating = 1.0,
+                x = 0.2, rating = 1.0,
                 base_power = 100.0,
                 base_voltage_primary = 1.0,
             ),
@@ -325,7 +322,7 @@ end
     elseif Pardiso.mkl_is_available()
         aba_klu = ABA_Matrix(sys; factorize = true, linear_solver = "KLU")
         aba_p = ABA_Matrix(sys; factorize = true, linear_solver = "MKLPardiso")
-        @test typeof(aba_p.K) == PNM.PardisoLinSolveCache{Float64}
+        @test _is_pardiso_cache(aba_p.K, Float64)
         @test is_factorized(aba_p)
         b = collect(range(1.0, 2.0; length = size(aba_p.data, 1)))
         x_p = copy(b)

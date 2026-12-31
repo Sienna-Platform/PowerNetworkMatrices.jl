@@ -444,7 +444,7 @@ function _check_format_version(a::HDF5.Attributes, budget::ReadBudget)
 end
 
 # Every bus that has no row in the ABA matrix is a reference bus.
-_ref_bus_positions(core::FactorCore) = setdiff(1:length(core.axes[2]), core.valid_ix)
+_ref_bus_positions(core::FactorCore) = findall(iszero, core.bus_to_valid_idx)
 
 """
     write_factor_core(f::FactorFile, core::FactorCore; shift_injection, dist_slack,

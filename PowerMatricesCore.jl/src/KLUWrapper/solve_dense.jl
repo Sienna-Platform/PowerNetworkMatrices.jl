@@ -27,7 +27,7 @@ function _dense_solve!(
     B::StridedVecOrMat{Tv},
 ) where {Tv, Ti}
     cache.numeric == C_NULL && return _each_column!(lean_solve!, cache, B)
-    ok = _solve_call(
+    ok = GC.@preserve cache B _solve_call(
         Tv, Ti, cache.symbolic, cache.numeric, _dim(cache), size(B, 2), pointer(B),
         cache.common,
     )
@@ -37,6 +37,9 @@ end
 
 _each_column!(kernel!::K, cache::KLULinSolveCache, b::StridedVector) where {K} =
     kernel!(b, cache.active, cache.vals)
+
+_each_column!(::typeof(lean_solve!), cache::KLULinSolveCache, B::StridedMatrix) =
+    lean_solve!(B, cache.active, cache.vals)
 
 function _each_column!(kernel!::K, cache::KLULinSolveCache, B::StridedMatrix) where {K}
     for j in axes(B, 2)
@@ -55,7 +58,7 @@ function tsolve!(
         nrhs = size(B, 2)
         nrhs == 0 && return B
         cache.numeric == C_NULL && return _each_column!(lean_tsolve!, cache, B)
-        ok = _tsolve_call(
+        ok = GC.@preserve cache B _tsolve_call(
             Tv, Ti, cache.symbolic, cache.numeric, n, nrhs, pointer(B), cache.common;
             conjugate = conjugate,
         )

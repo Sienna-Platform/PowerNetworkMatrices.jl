@@ -15,6 +15,7 @@ export LinearSolverType
 export linear_solver_backend
 export factor!
 export remember_order!
+export amd_order
 export start_sequence!
 export worker_cache
 export Pivoting
@@ -155,6 +156,7 @@ import PowerMatricesCore:
     Pivoting,
     factor!,
     remember_order!,
+    amd_order,
     start_sequence!,
     worker_cache,
     HalfSolves,

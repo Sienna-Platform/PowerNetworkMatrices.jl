@@ -66,6 +66,7 @@ Filter = t -> t in (
     PowerMatricesCore.Pivoting.Value,
     PowerMatricesCore.factor!,
     PowerMatricesCore.remember_order!,
+    PowerMatricesCore.amd_order,
     PowerMatricesCore.start_sequence!,
     PowerMatricesCore.worker_cache,
     PowerMatricesCore.solve!,
