@@ -55,3 +55,23 @@ end
         @test all(isnan, buf[:, 1]) && all(isnan, buf[:, end])
     end
 end
+
+# A matrix whose column axis starts at 0.
+struct _ZeroColumns <: AbstractMatrix{Float64}
+    parent::Matrix{Float64}
+end
+Base.size(A::_ZeroColumns) = size(A.parent)
+Base.axes(A::_ZeroColumns) = (axes(A.parent, 1), Base.IdentityUnitRange(0:(size(A, 2) - 1)))
+
+@testset "solve_sparse!: scratch size and axes of out" begin
+    n = 60
+    rng = Random.MersenneTwister(21)
+    A = SparseArrays.sprand(rng, n, n, 0.05) + 10.0 * LinearAlgebra.I
+    B = _sso_rhs(rng, n, 1, Set{Int}())
+    for cache in _sso_caches(A)
+        PMC.solve_sparse!(cache, B, zeros(n, 1))
+        @test size(cache.scratch, 2) == 1
+        @test_throws ArgumentError PMC.solve_sparse!(
+            cache, B, _ZeroColumns(zeros(n, 1)))
+    end
+end

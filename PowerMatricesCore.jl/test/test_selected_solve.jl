@@ -619,3 +619,17 @@ end
     @test X_1 == [0.5;;]
     @test all(iszero, ws_1.w) && all(iszero, ws_1.v)
 end
+
+@testset "selected_tsolve!: a block of the wrong height is replaced" begin
+    n = 60
+    A = _ss_matrix(n)
+    s = PMC.KLUWrapper.SelectedRowsSolve(
+        PMC.KLUWrapper.extract_lu_factors(A), _ss_rows(n))
+    ws = PMC.KLUWrapper.SelectedRowsWorkspace(s)
+    ws.block = zeros(8, n)
+    B = _ss_rhs(n, 16)
+    X = zeros(length(_ss_rows(n)), 16)
+    PMC.KLUWrapper.selected_tsolve!(X, s, B, ws)
+    @test _matches_dense_reference(X, A, B, _ss_rows(n))
+    @test size(ws.block) == (PMC.KLUWrapper.HALF_SOLVE_WIDTH, n)
+end

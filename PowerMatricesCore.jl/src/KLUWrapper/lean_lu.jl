@@ -128,7 +128,9 @@ function _check_values(vals::LeanLUValues, plan::LeanLUPlan)
 end
 
 function _int32_or_error(x::Integer, what::AbstractString)
-    x <= typemax(Int32) || throw(OverflowError("lean LU: $what = $x exceeds Int32."))
+    # A 1-based column pointer holds the count plus one.
+    x < typemax(Int32) ||
+        throw(OverflowError("lean LU: $what = $x does not fit in Int32 indices."))
     return Int32(x)
 end
 
@@ -181,6 +183,7 @@ function _build_lean_plan_and_values(
     n = size(A, 1)
     n == size(A, 2) || throw(DimensionMismatch("matrix must be square; got $(size(A))"))
     is_last = _check_last_columns(n, last_columns)
+    _check_pivot_rows(is_last, last_columns, pivot_rows)
     n32 = _int32_or_error(n, "n")
     _int32_or_error(SparseArrays.nnz(A), "nnz(A)")
     # A complete list is the whole order: skip the AMD order that it would replace.
@@ -446,9 +449,9 @@ end
 Numeric LU of the matrix with `plan`'s pattern and values `nzval` (in the matrix's CSC
 storage order) on the plan's frozen pivot order, into `vals`. `ratio` is
 min|pivot| / max|pivot|, or `0.0` when any pivot is zero, non-finite, or has a non-finite
-reciprocal; in that case
+reciprocal, or when the ratio underflows to zero; in that case
 `vals` must not be used for a solve. `dominant` is true when every |L| is at most
-`PIVOT_DOMINANCE_LIMIT` and every |U| is at most `PIVOT_DOMINANCE_LIMIT` times the
+`PIVOT_DOMINANCE_LIMIT` and every |U| is less than `PIVOT_DOMINANCE_LIMIT` times the
 pivot of its row, and false when `ratio` is `0.0`. The first call grows the work vector of
 `vals`. Later calls allocate nothing.
 """
@@ -493,10 +496,11 @@ function lean_refactor!(
         end
     end
     # The reciprocal of the smallest pivot is the largest one. A subnormal pivot overflows.
-    if bad || !isfinite(1.0 / pmin)
+    ratio = pmin / pmax
+    if bad || !isfinite(1.0 / pmin) || !(0.0 < ratio <= 1.0)
         return 0.0, false
     end
-    return pmin / pmax, good
+    return ratio, good
 end
 
 # Folds the pivot size `a` into the non-finite flag and the min/max pivot sizes.
@@ -523,7 +527,8 @@ end
         _apply_columns!(Val(1), x, plan, l, rows, 0)
         for t in rows
             i = _slot(urow[t], 0)
-            good &= abs(x[i]) <= PIVOT_DOMINANCE_LIMIT * abs(vals.d[urow[t]])
+            # Strict: a limit that overflows must not accept an infinite U.
+            good &= abs(x[i]) < PIVOT_DOMINANCE_LIMIT * abs(vals.d[urow[t]])
             u[v] = x[i]
             x[i] = 0.0
             v += 1
@@ -588,7 +593,7 @@ end
         for t in rows
             i = _slot(urow[t], o + 1)
             limit = PIVOT_DOMINANCE_LIMIT * abs(vals.d[urow[t]])
-            good &= (abs(x[i]) <= limit) & (abs(x[i - 1]) <= limit)
+            good &= (abs(x[i]) < limit) & (abs(x[i - 1]) < limit)
             u[v] = x[i]
             u[v + 1] = x[i - 1]
             x[i] = 0.0
@@ -596,7 +601,7 @@ end
             v += 2
         end
         piv, inv = _finish_pivot!(vals, x, k, o)
-        good &= abs(uk) <= PIVOT_DOMINANCE_LIMIT * abs(piv)
+        good &= abs(uk) < PIVOT_DOMINANCE_LIMIT * abs(piv)
         bad, pmin, pmax = _pivot_stats(abs(piv), bad, pmin, pmax)
         if plan.lkind[k] == 0x01
             piv, inv, pair_good = _finish_pair!(vals, x, plan, k, uk, inv, o)

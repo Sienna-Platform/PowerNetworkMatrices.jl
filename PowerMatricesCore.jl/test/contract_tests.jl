@@ -28,6 +28,11 @@ _ct_matrix(::Type{Tv}, ::Type{Ti}, M) where {Tv, Ti} =
     SparseMatrixCSC{Tv, Ti}(SparseArrays.sparse(Tv.(M)))
 
 # The 2 x 2 matrix `[1 1; 1 2]` with entry (1, 1) set to `v`, on the same pattern.
+# Only a `Float64` KLU cache reads a native handle for this query.
+_ct_half_solve_owner(F) = nothing
+_ct_half_solve_owner(F::PMC.KLULinSolveCache{Float64}) =
+    @test_throws ErrorException PMC.supports_half_solves(F)
+
 function _ct_small(::Type{Tv}, ::Type{Ti}, v = 1) where {Tv, Ti}
     A = _ct_matrix(Tv, Ti, [1 1; 1 2])
     nonzeros(A)[1] = v
@@ -610,6 +615,7 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         @test_throws ErrorException PMC.solve!(F, copy(b))
         @test_throws ErrorException PMC.remember_order!(F, A)
         @test_throws ErrorException PMC.start_sequence!(F)
+        _ct_half_solve_owner(F)
         # A worker takes no ownership of its parent.
         @test PMC.worker_cache(F) isa typeof(F)
         put!(leave, nothing)

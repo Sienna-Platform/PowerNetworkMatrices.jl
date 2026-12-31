@@ -40,19 +40,22 @@ function solve_sparse!(
                 ),
             )
 
+        Base.require_one_based_indexing(out)
         nb = size(B, 2)
         nb == 0 && return out
+        # A new name: an assignment to `block` would box it in this closure.
+        width = min(block, nb)
 
         Browval = rowvals(B)
         Bnzval = nonzeros(B)
 
-        _ensure_scratch!(cache, block)
+        _ensure_scratch!(cache, width)
         scratch = cache.scratch
         col_map = cache.col_map
 
         j_start = 1
         @inbounds while j_start <= nb
-            j_end = min(j_start + block - 1, nb)
+            j_end = min(j_start + width - 1, nb)
 
             # Expand non-empty columns of `B[:, j_start:j_end]` into dense columns
             # of `scratch`, recording the original column index of each packed

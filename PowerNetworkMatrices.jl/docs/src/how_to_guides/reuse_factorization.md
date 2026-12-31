@@ -71,9 +71,10 @@ rejects a ratio far below the ratio of the factorization that selected the pivot
 
 The second part is a probe solve, which measures the backward error of each row. It rejects each
 error above 1e-6. It also rejects an error above the larger of 1e-10 and 10 times the error that
-the present pivots had after an earlier rejection, or for the matrix of the held order. The probe
-solve runs only when a pivot is more than 5e5 times smaller than another value of its row or
-column. This rule holds for a held order and for kept KLU pivots.
+the present pivots had after an earlier rejection, or for the matrix of the held order. With
+kept KLU pivots, the probe solve runs in each call that passes the pivot ratio test. With a held
+order, it runs only when a pivot is more than 5e5 times smaller than another value of its row or
+column.
 
 The test is not a bound on the error of a solution. One probe vector can miss an error, and an
 unknown whose column is much smaller than the others can have a large relative error although the

@@ -209,12 +209,11 @@ end
 
 # κ₁(ABA) = ‖ABA‖₁ · ‖ABA⁻¹‖₁, from the symmetric Hager estimator above on the existing
 # factorization. `condest!` would factor ABA again for a static KLU factor, which holds
-# no KLU numeric object. The annotation restores inference, since the untyped libklu cache
-# pointers make a KLU `solve!` infer as Any.
+# no KLU numeric object.
 function _condition_estimate(
     cache::Union{KLULinSolveCache{Float64, Int}, AAFactorCache},
     aba::SparseArrays.SparseMatrixCSC{Float64, Int},
-)::Float64
+)
     # `solve!` overwrites its vector argument with ABA⁻¹·v.
     return LinearAlgebra.opnorm(aba, 1) *
            _hager_invnorm1(Base.Fix1(solve!, cache), size(aba, 2))

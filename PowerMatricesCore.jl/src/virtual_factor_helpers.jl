@@ -19,8 +19,45 @@ function _create_factorization(
 )
     F = LinearSolverCache(backend, ABA)
     _order_and_factor_or_skip!(F, ABA)
+    _check_grounded_blocks(ABA)
     _check_factor_solves(F, ABA)
     return F
+end
+
+# A column of `ABA` sums to the susceptance from its bus to the reference bus. A connected
+# block where every sum is zero within rounding has its indicator as a null vector. Rounding
+# noise in the smallest pivot can hide this from a solve. The pattern of `ABA` is symmetric,
+# so a walk from the columns with a nonzero sum reaches every other bus of a regular matrix.
+function _check_grounded_blocks(ABA::SparseArrays.SparseMatrixCSC{Float64, Int})
+    n = size(ABA, 1)
+    rows = SparseArrays.rowvals(ABA)
+    values = SparseArrays.nonzeros(ABA)
+    reached = falses(n)
+    pending = Int[]
+    for j in 1:n
+        column = SparseArrays.nzrange(ABA, j)
+        total = 0.0
+        magnitude = 0.0
+        for p in column
+            total += values[p]
+            magnitude += abs(values[p])
+        end
+        if abs(total) > length(column) * eps() * magnitude
+            reached[j] = true
+            push!(pending, j)
+        end
+    end
+    while !isempty(pending)
+        for p in SparseArrays.nzrange(ABA, pop!(pending))
+            i = rows[p]
+            if !reached[i] && !iszero(values[p])
+                reached[i] = true
+                push!(pending, i)
+            end
+        end
+    end
+    all(reached) || throw(LinearAlgebra.SingularException(0))
+    return nothing
 end
 
 # Limits of `_check_factor_solves`. A valid `ABA` with a condition number up to 1e13 passes.
@@ -85,9 +122,10 @@ function _scaled_row_norm(
     return maximum(sums)
 end
 
-# A `NaN` fails the comparison with a limit.
+# A `NaN` fails the comparison with a limit. The infinity norm does not dilute an error on a
+# few buses of a large network.
 function _relative_difference(x, v)
-    return LinearAlgebra.norm(x - v) / LinearAlgebra.norm(v)
+    return LinearAlgebra.norm(x - v, Inf) / LinearAlgebra.norm(v, Inf)
 end
 
 function _order_and_factor_or_skip!(
@@ -97,7 +135,8 @@ function _order_and_factor_or_skip!(
     try
         KLUWrapper.remember_order_and_factor!(F, ABA)
     catch e
-        _is_singular_error(e) || rethrow()
+        # With a held order, `factor!` already rejected the matrix.
+        (_is_singular_error(e) && iszero(F.active.n)) || rethrow()
         factor!(F, ABA)
     end
     return F
@@ -197,11 +236,12 @@ end
 # factorization of the same ABA matrix as one block costs less than the solves it saves.
 # The result is a plain vector, so the second cache is freed at once.
 function _ptdf_a_diag_full(
-    ::KLULinSolveCache{Float64},
+    K::KLULinSolveCache{Float64},
     BA::SparseArrays.SparseMatrixCSC{Float64, Int},
     A::SparseArrays.SparseMatrixCSC{Int8, Int},
     valid_ix::Vector{Int},
 )
+    is_factored(K) || error("_get_PTDF_A_diag: the cache is not factored.")
     ABA = (BA * A)[valid_ix, valid_ix]
     K1 = LinearSolverCache(KLUSolver(), ABA; single_block = true)
     try
@@ -257,11 +297,21 @@ function _ptdf_a_diag_blocks(
     diag_ = zeros(n_branches)
     Bv = BA[valid_ix, :]
     At = SparseArrays.sparse(transpose(A[:, valid_ix]))
+    b_rows = SparseArrays.rowvals(Bv)
+    b_values = SparseArrays.nonzeros(Bv)
+    a_rows = SparseArrays.rowvals(At)
+    a_values = SparseArrays.nonzeros(At)
+    buffer = Matrix{Float64}(
+        undef, length(valid_ix), min(PTDF_A_DIAG_BLOCK_WIDTH, n_branches))
     for cols in Iterators.partition(1:n_branches, PTDF_A_DIAG_BLOCK_WIDTH)
-        X = Matrix(Bv[:, cols])
-        _solve_factorization(K, X)
+        X = view(buffer, :, 1:length(cols))
+        fill!(X, 0.0)
+        for (c, e) in enumerate(cols), k in SparseArrays.nzrange(Bv, e)
+            X[b_rows[k], c] = b_values[k]
+        end
+        solve!(K, X)
         for (c, e) in enumerate(cols), k in SparseArrays.nzrange(At, e)
-            diag_[e] += SparseArrays.nonzeros(At)[k] * X[SparseArrays.rowvals(At)[k], c]
+            diag_[e] += a_values[k] * X[a_rows[k], c]
         end
     end
     return diag_

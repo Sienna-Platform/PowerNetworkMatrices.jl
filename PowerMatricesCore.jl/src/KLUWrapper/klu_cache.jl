@@ -869,10 +869,12 @@ end
 # True when `L`, `U`, `p`, `q` and `Rs` describe the whole current factorization: a static
 # factor, or a KLU numeric factorization of one BTF block.
 function _has_single_block(cache::KLULinSolveCache{Float64, Ti})::Bool where {Ti}
-    cache.factored || return false
-    cache.numeric == C_NULL && return true
-    head = GC.@preserve cache unsafe_load(Ptr{KluSymbolicHead{Ti}}(cache.symbolic))
-    return isone(head.nblocks) && iszero(head.nzoff)
+    return _with_owner(cache) do
+        cache.factored || return false
+        cache.numeric == C_NULL && return true
+        head = GC.@preserve cache unsafe_load(Ptr{KluSymbolicHead{Ti}}(cache.symbolic))
+        return isone(head.nblocks) && iszero(head.nzoff)
+    end
 end
 
 """

@@ -435,7 +435,7 @@ function selected_tsolve!(
     )
     sel = s.sel
     isempty(sel) && return X
-    if size(ws.block, 2) != n && size(B, 2) >= SELECTED_BLOCK_MIN
+    if size(ws.block) != (HALF_SOLVE_WIDTH, n) && size(B, 2) >= SELECTED_BLOCK_MIN
         ws.block = zeros(Float64, HALF_SOLVE_WIDTH, n)
     end
     for cols in Iterators.partition(1:size(B, 2), HALF_SOLVE_WIDTH)

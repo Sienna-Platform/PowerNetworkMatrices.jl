@@ -47,9 +47,10 @@ rounding can still pass: a caller that needs an accuracy checks the residual.
 
 KLU also tests reused pivots with a probe solve. It rejects each backward error above 1e-6, and
 an error above the larger of 1e-10 and 10 times the error that the present pivots had after an
-earlier rejection, or for the matrix of the held order. It then selects new pivots. The probe
-solve runs only when a pivot is more than 5e5 times smaller than another value of its row or
-column. This rule holds for a held order and for kept KLU pivots.
+earlier rejection, or for the matrix of the held order. It then selects new pivots. With kept
+KLU pivots, the probe solve runs in each call that passes the pivot ratio test. With a held
+order, it runs only when a pivot is more than 5e5 times smaller than another value of its row or
+column.
 
 Throws `DimensionMismatch` or `ArgumentError` for another size or pattern, and the present
 factor stays. Throws `ArgumentError` for a `NaN` or `Inf` in `A`, and `SingularException`
@@ -104,7 +105,8 @@ function worker_cache end
     solve!(F, B) -> B
 
 Solve `A * X = B` in place, with the factor of `A` in `F`. Throws `ErrorException` when `F`
-has no factor.
+has no factor. A matrix `B` needs unit stride down its columns and, with several columns, a
+column stride of at least `size(B, 1)`; another stride throws `ArgumentError`.
 """
 function solve! end
 
@@ -213,12 +215,16 @@ function _check_finite(nzval::AbstractVector{T}) where {T}
 end
 
 # `seen[c]` is true for the columns in `last_columns`.
-function _check_last_columns(n::Int, last_columns::AbstractVector{<:Integer})
+function _check_last_columns(
+    n::Int,
+    last_columns::AbstractVector{<:Integer},
+    name::AbstractString = "last_columns",
+)
     seen = falses(n)
     for c in last_columns
         (1 <= c <= n && !seen[c]) || throw(
             ArgumentError(
-                "last_columns: $c is a duplicate or outside 1:$n.",
+                "$name: $c is a duplicate or outside 1:$n.",
             ),
         )
         seen[c] = true
@@ -233,7 +239,7 @@ function _check_pivot_rows(
 )
     pivot_rows === last_columns && return
     if length(pivot_rows) != length(last_columns) ||
-       _check_last_columns(length(is_last), pivot_rows) != is_last
+       _check_last_columns(length(is_last), pivot_rows, "pivot_rows") != is_last
         throw(ArgumentError("pivot_rows must be a permutation of last_columns."))
     end
     return

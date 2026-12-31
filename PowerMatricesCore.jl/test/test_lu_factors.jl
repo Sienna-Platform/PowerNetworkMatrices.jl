@@ -465,6 +465,17 @@ end
         @test _lu_err(f2, A2) < 1e-12
         @test iszero(_lu_measure_extract_alloc(ex, c))
 
+        # Each factor is checked, not the sum of the two lengths.
+        L, U = f2.L, f2.U
+        saved = copy(SparseArrays.nonzeros(L)), copy(SparseArrays.nonzeros(U))
+        resize!(SparseArrays.nonzeros(L), length(saved[1]) - 1)
+        resize!(SparseArrays.nonzeros(U), length(saved[2]) + 1)
+        @test_throws DimensionMismatch KW.extract_lu_factors!(ex, c)
+        resize!(SparseArrays.nonzeros(L), length(saved[1]))
+        resize!(SparseArrays.nonzeros(U), length(saved[2]))
+        copyto!(SparseArrays.nonzeros(L), saved[1])
+        copyto!(SparseArrays.nonzeros(U), saved[2])
+
         # selected_tsolve! on lean factors matches a dense transposed solve.
         rows = sort(Random.randperm(Random.MersenneTwister(13), n)[1:20])
         B = SparseArrays.sprand(Random.MersenneTwister(12), n, 16, 0.03)

@@ -477,10 +477,9 @@ function _extract_lean!(
     if ex.cache_ref.value === cache && ex.lean_plan === plan
         n = Int(plan.n)
         _check_buffer_len(
-            "ex.factors L and U nonzeros",
-            length(nonzeros(ex.factors.L)) + length(nonzeros(ex.factors.U)),
-            length(vals.l) + length(vals.u) + 2n,
-        )
+            "ex.factors.L.nzval", length(nonzeros(ex.factors.L)), length(vals.l) + n)
+        _check_buffer_len(
+            "ex.factors.U.nzval", length(nonzeros(ex.factors.U)), length(vals.u) + n)
         _check_buffer_len("ex.factors.Rs", length(ex.factors.Rs), n)
         _fill_lean_values!(ex.factors, plan, vals)
         return ex.factors

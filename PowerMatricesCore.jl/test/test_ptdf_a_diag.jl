@@ -125,3 +125,31 @@ end
         @test got ≈ ref atol = 1e-12 rtol = 0
     end
 end
+
+@testset "_get_PTDF_A_diag: a cache without a factor is an error" begin
+    A = SparseArrays.sparse(Int8[1 -1 0; 0 1 -1])
+    BA = SparseArrays.sparse([2.0 0.0; -2.0 3.0; 0.0 -3.0])
+    ABA = (BA * A)[2:3, 2:3]
+    unfactored = PMC.LinearSolverCache(PMC.KLUSolver(), ABA)
+    @test_throws ErrorException PMC._get_PTDF_A_diag(unfactored, BA, A, [2, 3])
+end
+
+@testset "_ptdf_a_diag_blocks: one dense block for all arcs" begin
+    n = 500
+    n_arcs = 40 * PMC.PTDF_A_DIAG_BLOCK_WIDTH
+    from = [mod1(e, n) for e in 1:n_arcs]
+    to = [mod1(e + 1 + 7 * div(e - 1, n), n) for e in 1:n_arcs]
+    A = SparseArrays.sparse(
+        [1:n_arcs; 1:n_arcs], [from; to], [ones(Int8, n_arcs); -ones(Int8, n_arcs)],
+        n_arcs, n,
+    )
+    BA = SparseArrays.sparse(transpose(Float64.(A)))
+    valid = collect(2:n)
+    ABA = (BA * A)[valid, valid]
+    K = PMC.LinearSolverCache(PMC.KLUSolver(), ABA)
+    PMC.factor!(K, ABA)
+    PMC._ptdf_a_diag_blocks(K, BA, A, valid)
+    block = sizeof(Float64) * length(valid) * PMC.PTDF_A_DIAG_BLOCK_WIDTH
+    inputs = Base.summarysize(BA) + Base.summarysize(A)
+    @test (@allocated PMC._ptdf_a_diag_blocks(K, BA, A, valid)) < 3 * block + 3 * inputs
+end

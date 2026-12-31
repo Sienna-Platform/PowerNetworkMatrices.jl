@@ -280,3 +280,38 @@ end
         )
     end
 end
+
+# A grid with one tie to the reference bus. The values have no random part.
+function _grounded_grid(m)
+    rows, cols, values = Int[], Int[], Float64[]
+    function add(i, j, b)
+        append!(rows, (i, j, i, j))
+        append!(cols, (i, j, j, i))
+        return append!(values, (b, b, -b, -b))
+    end
+    for r in 1:m, c in 1:m
+        i = (r - 1) * m + c
+        c < m && add(i, i + 1, 1.0 + mod(7i, 11))
+        r < m && add(i, i + m, 1.0 + mod(5i, 13))
+    end
+    A = SparseArrays.sparse(rows, cols, values, m * m, m * m)
+    A[1, 1] += 10.0
+    return A
+end
+
+@testset "_create_factorization: an island without a reference bus is singular" begin
+    # A ring of three buses at the first indexes, with no tie to the reference bus. A solve
+    # test alone accepts these values.
+    for (m, b) in (
+        (45, [58.45, 77.65, 1.25]),
+        (100, [73.35, 41.99, 5.51]),
+        (100, [70.1, 82.8, 6.13]),
+    )
+        island = SparseArrays.sparse(
+            [b[1]+b[3] -b[1] -b[3]; -b[1] b[1]+b[2] -b[2]; -b[3] -b[2] b[2]+b[3]],
+        )
+        A = SparseArrays.blockdiag(island, _grounded_grid(m))
+        @test_throws LinearAlgebra.SingularException PMC._create_factorization(
+            PMC.KLUSolver(), A)
+    end
+end

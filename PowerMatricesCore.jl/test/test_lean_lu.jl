@@ -177,6 +177,11 @@ end
     held = @atomic F.held
     @test_throws LinearAlgebra.SingularException PMC.remember_order!(F, tiny)
     @test (@atomic F.held) === held
+    # The pivot ratio underflows to zero.
+    identity2 = SparseArrays.sparse([1.0 0.0; 0.0 1.0])
+    plan2 = PMC.KLUWrapper._build_lean_plan(identity2)
+    @test PMC.KLUWrapper.lean_refactor!(
+        PMC.KLUWrapper.LeanLUValues(plan2), plan2, [1e-200, 1e200]) == (0.0, false)
 end
 
 @testset "lean LU: the work vector grows at the first refactor" begin
@@ -221,6 +226,14 @@ end
     for bad in (fill(1, n), 0:(n - 1), [n + 1])
         @test_throws ArgumentError KW._build_lean_plan(A, bad)
     end
+    # The pivot rows go to C as a permutation.
+    for rows in ([1], fill(1, n), [1:(n - 1); n + 1])
+        @test_throws ArgumentError KW._build_lean_plan(A, collect(1:n), rows)
+    end
+    F = PMC.LinearSolverCache(PMC.KLUSolver(), A)
+    @test_throws "pivot_rows" PMC.remember_order!(
+        F, A; last_columns = [1, 2], pivot_rows = [1, 1])
+    @test_throws OverflowError KW._int32_or_error(typemax(Int32), "nnz(A)")
 end
 
 @testset "lean LU: bordered equations with a zero diagonal" begin
@@ -678,4 +691,42 @@ end
         end
         @test isequal(together, apart)
     end
+end
+
+# A limit of 5e5 times a pivot of 1e304 overflows. One case for each place of an infinite U.
+@testset "lean LU: an infinite U with an infinite limit ($label)" for (
+    label,
+    I_,
+    J_,
+    values,
+) in
+                                                                      (
+    (
+        "single column",
+        [1, 2, 2, 1, 3], [1, 1, 2, 3, 3],
+        [1e304, -1e308, 1e304, 1e308, 1e304],
+    ),
+    (
+        "inside a pair",
+        [1, 2, 3, 2, 3, 1, 2, 3, 1, 4], [1, 1, 1, 2, 2, 3, 3, 3, 4, 4],
+        [1e304, 1e304, -1e308, 1e304, 1e304, 1e304, 1e308, 1e304, 1e308, 1e308],
+    ),
+    (
+        "above a pair",
+        [1, 2, 2, 1, 2, 3, 4, 1, 3, 4], [1, 1, 2, 3, 3, 3, 3, 4, 4, 4],
+        [1e304, 1e308, 1e304, 1e308, 1e304, 1e304, -1e304, 1e308, 1e304, 1e304],
+    ),
+)
+    KW = PMC.KLUWrapper
+    n = maximum(J_)
+    moderate = SparseArrays.sparse(I_, J_, [i == j ? 10.0 : 1.0 for (i, j) in zip(I_, J_)])
+    A = SparseArrays.sparse(I_, J_, values)
+    plan = KW._build_lean_plan(moderate, collect(1:n))
+    @test !last(
+        KW.lean_refactor!(KW.LeanLUValues(plan), plan, SparseArrays.nonzeros(A)))
+    F = PMC.LinearSolverCache(PMC.KLUSolver(), moderate)
+    PMC.remember_order!(F, moderate; last_columns = collect(1:n))
+    @test PMC.factor!(F, A) === PMC.Pivoting.REPLACED
+    b = fill(1e304, n)
+    @test PMC.solve!(F, copy(b)) ≈ Float64.(big.(Matrix(A)) \ big.(b)) rtol = 1e-8
 end
