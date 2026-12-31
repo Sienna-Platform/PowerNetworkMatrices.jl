@@ -132,7 +132,9 @@ function _int32_or_error(x::Integer, what::AbstractString)
     return Int32(x)
 end
 
-function amd_order(A::SparseMatrixCSC)
+# The approximate minimum degree order of the pattern of `A + A'`: the default order of
+# `remember_order!`, for a caller that gives no `last_columns`.
+function _amd_column_order(A::SparseMatrixCSC)
     n = size(A, 1)
     n == size(A, 2) || throw(DimensionMismatch("matrix must be square; got $(size(A))"))
     n32 = _int32_or_error(n, "n")
@@ -148,14 +150,16 @@ function amd_order(A::SparseMatrixCSC)
 end
 
 """
-    _build_lean_plan(A::SparseMatrixCSC{Float64}, last_columns = Int[]) -> LeanLUPlan
+    _build_lean_plan(
+        A::SparseMatrixCSC{Float64}, last_columns = Int[], pivot_rows = last_columns,
+    ) -> LeanLUPlan
 
-Factor `A` once with KLU (BTF off, partial pivoting that prefers the diagonal), freeze the
+Factor `A` once with KLU (BTF off, partial pivoting that prefers `pivot_rows`), freeze the
 resulting pivot order and L/U pattern, and free the KLU handles. Throws
 `SingularException` if `A` is singular.
 
 The columns in `last_columns` are eliminated last, in that order. The others come first, in
-the order of [`amd_order`](@ref). The order decides the fill, and the columns that form
+the order of [`_amd_column_order`](@ref). The order decides the fill, and the columns that form
 pairs. A column whose diagonal is zero for some values must come after the columns that
 fill its diagonal. The row of such a column must be zero off its diagonal in `A`. If not,
 KLU can use the row as the pivot of another column, and the plan then rejects other values.
@@ -163,14 +167,16 @@ KLU can use the row as the pivot of another column, and the plan then rejects ot
 function _build_lean_plan(
     A::SparseMatrixCSC{Float64, <:Integer},
     last_columns::AbstractVector{<:Integer} = Int[],
+    pivot_rows::AbstractVector{<:Integer} = last_columns,
 )
-    return first(_build_lean_plan_and_values(A, last_columns))
+    return first(_build_lean_plan_and_values(A, last_columns, pivot_rows))
 end
 
 # The plan and the values of the static factor of `A`. The build computes them to test the plan.
 function _build_lean_plan_and_values(
     A::SparseMatrixCSC{Float64, <:Integer},
-    last_columns::AbstractVector{<:Integer} = Int[],
+    last_columns::AbstractVector{<:Integer},
+    pivot_rows::AbstractVector{<:Integer},
 )
     n = size(A, 1)
     n == size(A, 2) || throw(DimensionMismatch("matrix must be square; got $(size(A))"))
@@ -180,8 +186,10 @@ function _build_lean_plan_and_values(
     # A complete list is the whole order: skip the AMD order that it would replace.
     order = Int32[]
     if length(last_columns) < n
-        append!(order, (c for c in amd_order(A) if !is_last[c]))
+        append!(order, (c for c in _amd_column_order(A) if !is_last[c]))
     end
+    # KLU prefers the pivot `A[row_order[k], order[k]]`.
+    row_order = [order; pivot_rows]
     append!(order, last_columns)
     a_colptr = Vector{Int32}(getcolptr(A))
     a_rowval = Vector{Int32}(rowvals(A))
@@ -192,9 +200,10 @@ function _build_lean_plan_and_values(
     common = Ref(KluCommon())
     klu_defaults!(common)
     common[].btf = Cint(0)
-    pq = Vector{Int32}(order) .- Int32(1)
-    sym = GC.@preserve ap ai pq klu_analyze_given(
-        n32, pointer(ap), pointer(ai), pointer(pq), pointer(pq), common)
+    cols = Vector{Int32}(order) .- Int32(1)
+    rows = Vector{Int32}(row_order) .- Int32(1)
+    sym = GC.@preserve ap ai rows cols klu_analyze_given(
+        n32, pointer(ap), pointer(ai), pointer(rows), pointer(cols), common)
     sym == C_NULL && klu_throw(common[], "klu_analyze_given (lean plan)")
     num = NumericPtr32(C_NULL)
     try
@@ -308,9 +317,8 @@ end
 
 # A pivot is bad only when it is much smaller than its column (a large value of L) or than its row
 # (a large value of U against the pivot of its row). No scaling of the rows and columns can hide
-# both. The pivots of a power flow Jacobian with 20000 unknowns reach 5e3, and those of the Eastern
-# Interconnection (156960 unknowns) reach 2.2e5: with a limit of 1e5, each call ran two probe
-# solves. In tests with 2966 bad factorizations, limits up to 2e6 let none pass and 5e6 let six
+# both. The pivots of good factorizations reach 5e3 with 2e4 unknowns and 2.2e5 with 1.6e5
+# unknowns: with a limit of 1e5, each call ran two probe solves. In tests with 2966 bad factorizations, limits up to 2e6 let none pass and 5e6 let six
 # pass.
 const PIVOT_DOMINANCE_LIMIT = 5e5
 
@@ -849,10 +857,15 @@ end
     return a, b, c, d
 end
 
-# The W target columns minus one column of L.
+# The update kernels subtract sources of L from the target lanes. `s` holds the target values
+# of a source column: two lanes for `W` of 1 or 2, and four lanes for a block.
+
+# One column of L.
 @inline function _single_update!(
-    ::Val{W}, x, lrow, l, a0, b0, o::Int, lo::Int, hi::Int, v::Int, stride::Int,
+    ::Val{W}, x, lrow, l, s::NTuple{2, Float64}, o::Int,
+    lo::Int, hi::Int, v::Int, stride::Int,
 ) where {W}
+    a0, b0 = s
     (iszero(a0) && iszero(b0)) && return
     @inbounds for t in lo:hi
         i = _slot(lrow[t], o)
@@ -866,41 +879,72 @@ end
     return
 end
 
-# The W target columns minus one pair of L.
+@inline function _single_update!(
+    ::Val{4}, x, lrow, l, s::NTuple{4, Float64}, o::Int,
+    lo::Int, hi::Int, v::Int, stride::Int,
+)
+    @inbounds for t in lo:hi
+        i = _slot(lrow[t], o)
+        l0 = l[v]
+        x[i] = muladd(-s[1], l0, x[i])
+        x[i + 1] = muladd(-s[2], l0, x[i + 1])
+        x[i + 2] = muladd(-s[3], l0, x[i + 2])
+        x[i + 3] = muladd(-s[4], l0, x[i + 3])
+        v += stride
+    end
+    return
+end
+
+# One pair of L.
 @inline function _pair_update!(
-    ::Val{W}, x, lrow, l, a0, b0, a1, b1, o::Int, lo::Int, hi::Int, v::Int,
+    ::Val{W}, x, lrow, l, s0::NTuple{2, Float64}, s1::NTuple{2, Float64},
+    o::Int, lo::Int, hi::Int, v::Int,
 ) where {W}
     @inbounds for t in lo:hi
         i = _slot(lrow[t], o)
         l0 = l[v]
         l1 = l[v + 1]
-        x[i] = muladd(-a1, l1, muladd(-a0, l0, x[i]))
+        x[i] = muladd(-s1[1], l1, muladd(-s0[1], l0, x[i]))
         if W == 2
-            x[i + 1] = muladd(-b1, l1, muladd(-b0, l0, x[i + 1]))
+            x[i + 1] = muladd(-s1[2], l1, muladd(-s0[2], l0, x[i + 1]))
         end
         v += 2
     end
     return
 end
 
-# The W target columns minus two nested pairs of L, with values from slots `v` and `w`.
-@inline function _quad_update!(
-    ::Val{W}, x, lrow, l, a::NTuple{4, Float64}, b::NTuple{4, Float64}, o::Int,
-    lo::Int, hi::Int, v::Int, w::Int,
-) where {W}
+@inline function _pair_update!(
+    ::Val{4}, x, lrow, l, s0::NTuple{4, Float64}, s1::NTuple{4, Float64},
+    o::Int, lo::Int, hi::Int, v::Int,
+)
     @inbounds for t in lo:hi
         i = _slot(lrow[t], o)
         l0 = l[v]
         l1 = l[v + 1]
-        l2 = l[w]
-        l3 = l[w + 1]
-        x[i] = muladd(
-            -a[4], l3, muladd(-a[3], l2, muladd(-a[2], l1, muladd(-a[1], l0, x[i]))))
+        x[i] = muladd(-s1[1], l1, muladd(-s0[1], l0, x[i]))
+        x[i + 1] = muladd(-s1[2], l1, muladd(-s0[2], l0, x[i + 1]))
+        x[i + 2] = muladd(-s1[3], l1, muladd(-s0[3], l0, x[i + 2]))
+        x[i + 3] = muladd(-s1[4], l1, muladd(-s0[4], l0, x[i + 3]))
+        v += 2
+    end
+    return
+end
+
+# Lane `c` of a row minus the four sources `s` of two nested pairs of L.
+@inline _quad_lane(s, c::Int, l0, l1, l2, l3, y) = muladd(
+    -s[4][c], l3, muladd(-s[3][c], l2, muladd(-s[2][c], l1, muladd(-s[1][c], l0, y))))
+
+# Two nested pairs of L, with values from slots `v` and `w`.
+@inline function _quad_update!(
+    ::Val{W}, x, lrow, l, s::NTuple{4, NTuple{2, Float64}}, o::Int,
+    lo::Int, hi::Int, v::Int, w::Int,
+) where {W}
+    @inbounds for t in lo:hi
+        i = _slot(lrow[t], o)
+        l0, l1, l2, l3 = l[v], l[v + 1], l[w], l[w + 1]
+        x[i] = _quad_lane(s, 1, l0, l1, l2, l3, x[i])
         if W == 2
-            x[i + 1] = muladd(
-                -b[4], l3,
-                muladd(-b[3], l2, muladd(-b[2], l1, muladd(-b[1], l0, x[i + 1]))),
-            )
+            x[i + 1] = _quad_lane(s, 2, l0, l1, l2, l3, x[i + 1])
         end
         v += 2
         w += 2
@@ -908,108 +952,17 @@ end
     return
 end
 
-# The update kernels take the target values of each source column as a tuple: two lanes for
-# `W` of 1 or 2, and four lanes for a block.
-@inline function _single_update!(
-    ::Val{W}, x, lrow, l, s::Tuple{Float64, Float64}, o::Int,
-    lo::Int, hi::Int, v::Int, stride::Int,
-) where {W}
-    return _single_update!(Val(W), x, lrow, l, s[1], s[2], o, lo, hi, v, stride)
-end
-
-@inline function _single_update!(
-    ::Val{4}, x, lrow, l, s::NTuple{4, Float64}, o::Int,
-    lo::Int, hi::Int, v::Int, stride::Int,
-)
-    return _joint_single_update!(x, lrow, l, s, lo, hi, v, stride)
-end
-
-@inline function _pair_update!(
-    ::Val{W}, x, lrow, l, s0::Tuple{Float64, Float64}, s1::Tuple{Float64, Float64},
-    o::Int, lo::Int, hi::Int, v::Int,
-) where {W}
-    return _pair_update!(Val(W), x, lrow, l, s0[1], s0[2], s1[1], s1[2], o, lo, hi, v)
-end
-
-@inline function _pair_update!(
-    ::Val{4}, x, lrow, l, s0::NTuple{4, Float64}, s1::NTuple{4, Float64},
-    o::Int, lo::Int, hi::Int, v::Int,
-)
-    return _joint_pair_update!(x, lrow, l, s0, s1, lo, hi, v)
-end
-
-@inline function _quad_update!(
-    ::Val{W}, x, lrow, l, s::NTuple{4, Tuple{Float64, Float64}}, o::Int,
-    lo::Int, hi::Int, v::Int, w::Int,
-) where {W}
-    return _quad_update!(
-        Val(W), x, lrow, l, map(first, s), map(t -> t[2], s), o, lo, hi, v, w,
-    )
-end
-
 @inline function _quad_update!(
     ::Val{4}, x, lrow, l, s::NTuple{4, NTuple{4, Float64}}, o::Int,
     lo::Int, hi::Int, v::Int, w::Int,
 )
-    return _joint_quad_update!(
-        x, lrow, l, map(t -> t[1], s), map(t -> t[2], s), map(t -> t[3], s),
-        map(t -> t[4], s), lo, hi, v, w,
-    )
-end
-
-# The four columns of a block minus one column of L.
-@inline function _joint_single_update!(
-    x, lrow, l, a::NTuple{4, Float64}, lo::Int, hi::Int, v::Int, stride::Int,
-)
     @inbounds for t in lo:hi
-        i = _slot(lrow[t], 0)
-        l0 = l[v]
-        x[i] = muladd(-a[1], l0, x[i])
-        x[i + 1] = muladd(-a[2], l0, x[i + 1])
-        x[i + 2] = muladd(-a[3], l0, x[i + 2])
-        x[i + 3] = muladd(-a[4], l0, x[i + 3])
-        v += stride
-    end
-    return
-end
-
-# The four columns of a block minus one pair of L.
-@inline function _joint_pair_update!(
-    x, lrow, l, a::NTuple{4, Float64}, b::NTuple{4, Float64}, lo::Int, hi::Int, v::Int,
-)
-    @inbounds for t in lo:hi
-        i = _slot(lrow[t], 0)
-        l0 = l[v]
-        l1 = l[v + 1]
-        x[i] = muladd(-b[1], l1, muladd(-a[1], l0, x[i]))
-        x[i + 1] = muladd(-b[2], l1, muladd(-a[2], l0, x[i + 1]))
-        x[i + 2] = muladd(-b[3], l1, muladd(-a[3], l0, x[i + 2]))
-        x[i + 3] = muladd(-b[4], l1, muladd(-a[4], l0, x[i + 3]))
-        v += 2
-    end
-    return
-end
-
-# The four columns of a block minus two nested pairs of L, with values from slots `v` and
-# `w`. `a`, `b`, `c`, `d` hold the four sources for the four columns.
-@inline function _joint_quad_update!(
-    x, lrow, l, a::NTuple{4, Float64}, b::NTuple{4, Float64}, c::NTuple{4, Float64},
-    d::NTuple{4, Float64}, lo::Int, hi::Int, v::Int, w::Int,
-)
-    @inbounds for t in lo:hi
-        i = _slot(lrow[t], 0)
-        l0 = l[v]
-        l1 = l[v + 1]
-        l2 = l[w]
-        l3 = l[w + 1]
-        x[i] = muladd(
-            -a[4], l3, muladd(-a[3], l2, muladd(-a[2], l1, muladd(-a[1], l0, x[i]))))
-        x[i + 1] = muladd(
-            -b[4], l3, muladd(-b[3], l2, muladd(-b[2], l1, muladd(-b[1], l0, x[i + 1]))))
-        x[i + 2] = muladd(
-            -c[4], l3, muladd(-c[3], l2, muladd(-c[2], l1, muladd(-c[1], l0, x[i + 2]))))
-        x[i + 3] = muladd(
-            -d[4], l3, muladd(-d[3], l2, muladd(-d[2], l1, muladd(-d[1], l0, x[i + 3]))))
+        i = _slot(lrow[t], o)
+        l0, l1, l2, l3 = l[v], l[v + 1], l[w], l[w + 1]
+        x[i] = _quad_lane(s, 1, l0, l1, l2, l3, x[i])
+        x[i + 1] = _quad_lane(s, 2, l0, l1, l2, l3, x[i + 1])
+        x[i + 2] = _quad_lane(s, 3, l0, l1, l2, l3, x[i + 2])
+        x[i + 3] = _quad_lane(s, 4, l0, l1, l2, l3, x[i + 3])
         v += 2
         w += 2
     end

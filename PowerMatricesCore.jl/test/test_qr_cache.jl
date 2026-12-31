@@ -92,7 +92,7 @@ end
     x = _qr_solve(F, b)
     for start in (
         () -> PMC.remember_order!(F, A; last_columns = [8, 1]),
-        () -> PMC.start_sequence!(F; exchange = ((1, 8),)),
+        () -> PMC.start_sequence!(F; swapped_columns = ((1, 8),)),
         () -> PMC.start_sequence!(F; fresh = true),
     )
         @test start() === F
@@ -102,7 +102,7 @@ end
     end
     # The limit is the number of columns, not of rows.
     @test_throws ArgumentError PMC.remember_order!(F, A; last_columns = [9])
-    @test_throws ArgumentError PMC.start_sequence!(F; exchange = ((1, 9),))
+    @test_throws ArgumentError PMC.start_sequence!(F; swapped_columns = ((1, 9),))
 end
 
 @testset "QR cache: several tasks" begin

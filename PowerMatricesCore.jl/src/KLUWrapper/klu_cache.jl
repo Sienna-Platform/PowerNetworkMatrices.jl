@@ -44,9 +44,9 @@ mutable struct KLULinSolveCache{
     # The held static order, empty when there is none. A plan never changes after it is
     # made; `worker_cache` reads this field from other tasks.
     @atomic held::LeanLUPlan
-    # The order of this sequence: `held` with the column exchanges `exchanged`, or empty.
+    # The order of this sequence: `held` with the column swaps `swapped`, or empty.
     active::LeanLUPlan
-    const exchanged::Vector{Tuple{Int, Int}}
+    const swapped::Vector{Tuple{Int, Int}}
     const column_seen::Vector{Bool}
     # Values of the static factor, allocated at the first static factorization.
     vals::LeanLUValues
@@ -535,55 +535,65 @@ function remember_order!(
     F::KLULinSolveCache{Tv, Ti},
     A::SparseMatrixCSC{Tv, Ti};
     last_columns::AbstractVector{<:Integer} = Int[],
+    pivot_rows::AbstractVector{<:Integer} = last_columns,
 ) where {Tv, Ti}
     return _with_owner(F) do
         _check_matrix(F, A, "remember_order!")
-        _check_last_columns(Int(_dim(F)), last_columns)
-        _make_order!(F, A, last_columns)
+        _check_pivot_rows(
+            _check_last_columns(Int(_dim(F)), last_columns), last_columns, pivot_rows)
+        _make_order!(F, A, last_columns, pivot_rows)
         _begin_sequence!(F, (), false)
         return F
     end
 end
 
 # ComplexF64 has no static order.
-_make_order!(::KLULinSolveCache{ComplexF64}, ::SparseMatrixCSC, last_columns) = nothing
+_make_order!(::KLULinSolveCache{ComplexF64}, ::SparseMatrixCSC, last_columns, pivot_rows) =
+    nothing
 
 # Returns the values of the static factor of `A`, which the build of the plan computed.
 function _make_order!(
-    F::KLULinSolveCache{Float64}, A::SparseMatrixCSC{Float64}, last_columns,
+    F::KLULinSolveCache{Float64}, A::SparseMatrixCSC{Float64}, last_columns, pivot_rows,
 )
     _check_finite(nonzeros(A))
-    plan, vals = _build_lean_plan_and_values(A, last_columns)
+    plan, vals = _build_lean_plan_and_values(A, last_columns, pivot_rows)
     @atomic F.held = plan
     return vals
 end
 
 # `remember_order!` and then `factor!` for the same `A`, with one fill of the values. The
-# build of the plan factors `A` in its order, and the tests of `factor!` hold for that factor.
+# build of the plan factors `A` in its order. When that factor is not certain to pass the
+# tests of `factor!`, `factor!` decides, so a worker cache makes the same decision.
 function remember_order_and_factor!(
     F::KLULinSolveCache{Float64, Ti}, A::SparseMatrixCSC{Float64, Ti},
 ) where {Ti}
-    return _with_owner(F) do
+    kept = _with_owner(F) do
         _check_matrix(F, A, "remember_order!")
-        _check_last_columns(Int(_dim(F)), Int[])
-        vals = _make_order!(F, A, Int[])
+        vals = _make_order!(F, A, Int[], Int[])
         _begin_sequence!(F, (), false)
+        plan = F.active
+        if !_pivots_pass(plan.rcond0, plan.rcond0) ||
+           !_errors_pass(plan.errors0, plan.errors0)
+            return false
+        end
         F.vals = vals
         F.value_epoch += 1
         F.factored = true
-        return F
+        return true
     end
+    kept || factor!(F, A)
+    return F
 end
 
-function start_sequence!(F::KLULinSolveCache; exchange = (), fresh::Bool = false)
+function start_sequence!(F::KLULinSolveCache; swapped_columns = (), fresh::Bool = false)
     return _with_owner(F) do
-        _check_sequence!(F.column_seen, exchange, fresh)
-        _begin_sequence!(F, exchange, fresh)
+        _check_sequence!(F.column_seen, swapped_columns, fresh)
+        _begin_sequence!(F, swapped_columns, fresh)
         return F
     end
 end
 
-function _begin_sequence!(F::KLULinSolveCache, exchange, fresh::Bool)
+function _begin_sequence!(F::KLULinSolveCache, swapped_columns, fresh::Bool)
     F.factored = false
     F.value_epoch += 1
     # The KLU pivots go, so the results do not depend on the earlier sequence.
@@ -593,12 +603,12 @@ function _begin_sequence!(F::KLULinSolveCache, exchange, fresh::Bool)
     if fresh || iszero(held.n)
         F.active = _NO_LEAN_PLAN
     else
-        _install_exchange!(F, held, exchange)
+        _install_swaps!(F, held, swapped_columns)
     end
     return nothing
 end
 
-# The one exchange rule: columns `a` and `b` exchange places only if they have the same
+# The one swap rule: columns `a` and `b` swap places only if they have the same
 # pattern.
 function _same_column_pattern(plan::LeanLUPlan, a::Integer, b::Integer)
     cp = plan.a_colptr
@@ -608,13 +618,13 @@ function _same_column_pattern(plan::LeanLUPlan, a::Integer, b::Integer)
     return view(plan.a_rowval, ra) == view(plan.a_rowval, rb)
 end
 
-# True when `F.active` is `held` with the pairs of `exchange`. `p` is shared by a plan and
-# its exchanged forms, so it identifies the held order.
-function _exchange_installed(F::KLULinSolveCache, held::LeanLUPlan, exchange)
+# True when `F.active` is `held` with the pairs of `swapped_columns`. `p` is shared by a plan and
+# its swapped forms, so it identifies the held order.
+function _swaps_installed(F::KLULinSolveCache, held::LeanLUPlan, swapped_columns)
     F.active.p === held.p || return false
-    applied = F.exchanged
+    applied = F.swapped
     k = 0
-    for (a, b) in exchange
+    for (a, b) in swapped_columns
         _same_column_pattern(held, a, b) || continue
         k += 1
         (k <= length(applied) && applied[k] == (Int(a), Int(b))) || return false
@@ -622,19 +632,19 @@ function _exchange_installed(F::KLULinSolveCache, held::LeanLUPlan, exchange)
     return k == length(applied)
 end
 
-function _install_exchange!(F::KLULinSolveCache, held::LeanLUPlan, exchange)
-    _exchange_installed(F, held, exchange) && return nothing
+function _install_swaps!(F::KLULinSolveCache, held::LeanLUPlan, swapped_columns)
+    _swaps_installed(F, held, swapped_columns) && return nothing
     if F.active.p !== held.p
         F.vals = _NO_LEAN_VALUES
     end
-    empty!(F.exchanged)
-    if isempty(exchange)
+    empty!(F.swapped)
+    if isempty(swapped_columns)
         F.active = held
         return nothing
     end
     q = copy(held.q)
     qinv = copy(held.qinv)
-    for (a, b) in exchange
+    for (a, b) in swapped_columns
         _same_column_pattern(held, a, b) || continue
         ia = qinv[a]
         ib = qinv[b]
@@ -642,9 +652,9 @@ function _install_exchange!(F::KLULinSolveCache, held::LeanLUPlan, exchange)
         q[ib] = a
         qinv[a] = ib
         qinv[b] = ia
-        push!(F.exchanged, (Int(a), Int(b)))
+        push!(F.swapped, (Int(a), Int(b)))
     end
-    if isempty(F.exchanged)
+    if isempty(F.swapped)
         F.active = held
     else
         F.active = _with_column_order(held, q, qinv)
@@ -715,7 +725,7 @@ function _kept_factor!(
         F.symbolic, F.numeric, common,
     )
     if isone(ok) && _pivots_pass(_rcond!(F), F.baseline)
-        if _dominates_or_drop!(F) || _errors_pass(_kept_error!(F, A), F.error0)
+        if _errors_pass(_kept_error!(F, A), F.error0)
             F.factored = true
             return Pivoting.REUSED
         end
@@ -776,109 +786,6 @@ function _kept_error!(F::KLULinSolveCache, A::SparseMatrixCSC)
         F.factored = false
         measured || _drop_numeric!(F)
     end
-end
-
-# `_kept_dominates` for `F`. When it throws, no KLU factor stays.
-function _dominates_or_drop!(F::KLULinSolveCache)
-    try
-        return _kept_dominates(F)
-    catch
-        F.factored = false
-        _drop_numeric!(F)
-        rethrow()
-    end
-end
-
-# True when the KLU factors in `F` need no probe: no value of L is above `l_limit`, and no
-# value of U is above `u_limit` times the pivot of its row.
-# These are the factors of the unscaled matrix. KLU factors `R \ A`, so the value `L(i, k)`
-# becomes `L(i, k) R(i) / R(k)`, with `R(k)` the scale of pivot position `k`. KLU stores `Rs`
-# in pivot order. The ratios of U to its pivot are the same for both matrices.
-# A scale of the rows can hide a bad pivot in the scaled L.
-# A block of one column has no L and no U. A `NaN` is not dominant.
-function _kept_dominates(
-    F::KLULinSolveCache, l_limit::Float64 = PIVOT_DOMINANCE_LIMIT,
-    u_limit::Float64 = PIVOT_DOMINANCE_LIMIT,
-)
-    return _factors_dominate(F, l_limit, u_limit)
-end
-
-function _factors_dominate(
-    F::KLULinSolveCache{Tv, Ti}, l_limit::Float64, u_limit::Float64,
-) where {Tv, Ti}
-    GC.@preserve F begin
-        shead = unsafe_load(Ptr{KluSymbolicHead{Ti}}(F.symbolic))
-        nhead = unsafe_load(Ptr{KluNumericHead{Ti}}(F.numeric))
-        (
-            shead.R != C_NULL && nhead.Llen != C_NULL &&
-            nhead.Ulen != C_NULL && nhead.Lip != C_NULL && nhead.Uip != C_NULL &&
-            nhead.LUbx != C_NULL && nhead.LUsize != C_NULL && nhead.Udiag != C_NULL &&
-            nhead.Rs != C_NULL
-        ) ||
-            error("KLU dominance test: null pointer in klu_symbolic or klu_numeric.")
-        good = true
-        for b in 1:Int(nhead.nblocks)
-            k1 = Int(unsafe_load(shead.R, b))
-            nk = Int(unsafe_load(shead.R, b + 1)) - k1
-            isone(nk) && continue
-            lu = Ptr{UInt8}(unsafe_load(nhead.LUbx, b))
-            lu == C_NULL && error("KLU dominance test: block $b has no LU storage.")
-            lusize = Int(unsafe_load(nhead.LUsize, b))
-            for k in k1:(k1 + nk - 1)
-                good &= _l_column_dominates(Tv, nhead, lu, lusize, k1, k, l_limit)
-                good &= _u_column_dominates(Tv, nhead, lu, lusize, k1, k, u_limit)
-            end
-        end
-        return good
-    end
-end
-
-# The row indices and the values of a column of L or of U. `ip` is the offset of the column in
-# `lu`, in units of `sizeof(Tv)`. The row indices come first.
-@inline function _column_storage(
-    ::Type{Tv}, lu::Ptr{UInt8}, lusize::Int, ip::Ti, len::Ti,
-) where {Tv, Ti}
-    offset = Int(ip)
-    count = Int(len)
-    index_units = cld(sizeof(Ti) * count, sizeof(Tv))
-    (offset >= 0 && count >= 0 && offset + index_units + count <= lusize) ||
-        error("KLU dominance test: column outside the LU storage.")
-    return (
-        Ptr{Ti}(lu + offset * sizeof(Tv)),
-        Ptr{Tv}(lu + (offset + index_units) * sizeof(Tv)),
-        count,
-    )
-end
-
-@inline function _l_column_dominates(
-    ::Type{Tv}, nhead::KluNumericHead{Ti}, lu, lusize, k1, k, limit,
-) where {Tv, Ti}
-    rows, vals, count = _column_storage(
-        Tv, lu, lusize, unsafe_load(nhead.Lip, k + 1), unsafe_load(nhead.Llen, k + 1),
-    )
-    scale_k = unsafe_load(nhead.Rs, k + 1)
-    good = true
-    for t in 1:count
-        i = k1 + Int(unsafe_load(rows, t))
-        scale_i = unsafe_load(nhead.Rs, i + 1)
-        good &= abs(unsafe_load(vals, t)) * scale_i <= limit * scale_k
-    end
-    return good
-end
-
-@inline function _u_column_dominates(
-    ::Type{Tv}, nhead::KluNumericHead{Ti}, lu, lusize, k1, k, limit,
-) where {Tv, Ti}
-    rows, vals, count = _column_storage(
-        Tv, lu, lusize, unsafe_load(nhead.Uip, k + 1), unsafe_load(nhead.Ulen, k + 1),
-    )
-    udiag = Ptr{Tv}(nhead.Udiag)
-    good = true
-    for t in 1:count
-        pivot = abs(unsafe_load(udiag, k1 + Int(unsafe_load(rows, t)) + 1))
-        good &= abs(unsafe_load(vals, t)) <= limit * pivot
-    end
-    return good
 end
 
 # A singular matrix can have a small pivot that is not zero, and so can a regular matrix with a

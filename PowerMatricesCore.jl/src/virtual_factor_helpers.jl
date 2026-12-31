@@ -47,18 +47,42 @@ function _check_factor_solves(
         B[j, 3] = ifelse(isodd(j), -0.7, 1.0) * (1 + mod(j, 5) / 5)
     end
     mul!(view(B, :, 1:2), ABA, known)
-    right_side = copy(view(B, :, 3))
+    # The growth of the scaled matrix: one large column does not hide the scale of the others. The
+    # largest entry of a column is the scale, because a negative susceptance can cancel a diagonal.
+    scale = [
+        sqrt(
+            maximum(abs, view(SparseArrays.nonzeros(ABA), SparseArrays.nzrange(ABA, j));
+                init = 0.0),
+        ) for j in 1:n
+    ]
+    replace!(scale, 0.0 => 1.0)
+    size_b = LinearAlgebra.norm(view(B, :, 3), Inf)
+    view(B, :, 3) .*= scale
     solve!(F, B)
+    view(B, :, 3) .*= scale
     forward = max(
         _relative_difference(view(B, :, 1), view(known, :, 1)),
         _relative_difference(view(B, :, 2), view(known, :, 2)),
     )
     growth =
-        LinearAlgebra.opnorm(ABA, Inf) * LinearAlgebra.norm(view(B, :, 3), Inf) /
-        LinearAlgebra.norm(right_side, Inf)
+        _scaled_row_norm(ABA, scale) *
+        LinearAlgebra.norm(view(B, :, 3), Inf) / size_b
     (forward <= FACTOR_CHECK_FORWARD && growth <= FACTOR_CHECK_GROWTH) ||
         throw(LinearAlgebra.SingularException(0))
     return nothing
+end
+
+# Largest absolute row sum of `ABA[i, j] / (scale[i] * scale[j])`.
+function _scaled_row_norm(
+    ABA::SparseArrays.SparseMatrixCSC{Float64, Int}, scale::Vector{Float64},
+)
+    sums = zeros(size(ABA, 1))
+    rows = SparseArrays.rowvals(ABA)
+    values = SparseArrays.nonzeros(ABA)
+    for j in axes(ABA, 2), p in SparseArrays.nzrange(ABA, j)
+        sums[rows[p]] += abs(values[p]) / (scale[rows[p]] * scale[j])
+    end
+    return maximum(sums)
 end
 
 # A `NaN` fails the comparison with a limit.
@@ -151,7 +175,7 @@ end
 # --- PTDF·A diagonal ---
 
 """
-    _get_PTDF_A_diag(K, BA, A, valid_ix, bus_to_valid_idx) -> Vector{Float64}
+    _get_PTDF_A_diag(K, BA, A, valid_ix) -> Vector{Float64}
 
 Compute `diag(PTDF · A)`. Each row of `A` has exactly two nonzeros (+1 at the
 from-bus, -1 at the to-bus). With a one-block KLU cache the diagonal comes from half
@@ -162,101 +186,39 @@ function _get_PTDF_A_diag(
     BA::SparseArrays.SparseMatrixCSC{Float64, Int},
     A::SparseArrays.SparseMatrixCSC{Int8, Int},
     valid_ix::Vector{Int},
-    bus_to_valid_idx::Vector{Int},
 )
-    n_branches = size(BA, 2)
-    n_valid = length(valid_ix)
-
-    # Per-arc (from_valid, to_valid) via one transpose of A; 0 = ref bus.
-    A_T = SparseArrays.sparse(transpose(A))
-    arc_from_valid = Vector{Int}(undef, n_branches)
-    arc_to_valid = Vector{Int}(undef, n_branches)
-    at_rv = SparseArrays.rowvals(A_T)
-    at_nz = SparseArrays.nonzeros(A_T)
-    for i in 1:n_branches
-        f_valid = 0
-        t_valid = 0
-        @inbounds for k in SparseArrays.nzrange(A_T, i)
-            bus_ix = at_rv[k]
-            v = at_nz[k]
-            valid_i = bus_to_valid_idx[bus_ix]
-            if v > 0
-                f_valid = valid_i
-            elseif v < 0
-                t_valid = valid_i
-            end
-        end
-        arc_from_valid[i] = f_valid
-        arc_to_valid[i] = t_valid
-    end
-
     if supports_half_solves(K)
-        return _ptdf_a_diag_half(
-            K, BA, arc_from_valid, arc_to_valid, bus_to_valid_idx, n_valid,
-        )
+        return _ptdf_a_diag_half(K, BA, A, valid_ix)
     end
-    if _refactors_single_block(K)
-        return _ptdf_a_diag_single_block(
-            BA, A, valid_ix, arc_from_valid, arc_to_valid, bus_to_valid_idx,
-        )
-    end
-    return _ptdf_a_diag_blocks(
-        K, BA, arc_from_valid, arc_to_valid, bus_to_valid_idx, n_valid,
-    )
+    return _ptdf_a_diag_full(K, BA, A, valid_ix)
 end
 
 # A KLU cache with several blocks (a network of islands) cannot do half solves. A second
 # factorization of the same ABA matrix as one block costs less than the solves it saves.
-_refactors_single_block(::LinearSolverCache) = false
-_refactors_single_block(::KLULinSolveCache{Float64}) = true
-
 # The result is a plain vector, so the second cache is freed at once.
-function _ptdf_a_diag_single_block(
+function _ptdf_a_diag_full(
+    ::KLULinSolveCache{Float64},
     BA::SparseArrays.SparseMatrixCSC{Float64, Int},
     A::SparseArrays.SparseMatrixCSC{Int8, Int},
     valid_ix::Vector{Int},
-    arc_from_valid::Vector{Int},
-    arc_to_valid::Vector{Int},
-    bus_to_valid_idx::Vector{Int},
 )
     ABA = (BA * A)[valid_ix, valid_ix]
     K1 = LinearSolverCache(KLUSolver(), ABA; single_block = true)
     try
         factor!(K1, ABA)
-        return _ptdf_a_diag_half(
-            K1, BA, arc_from_valid, arc_to_valid, bus_to_valid_idx, length(valid_ix),
-        )
+        return _ptdf_a_diag_half(K1, BA, A, valid_ix)
     finally
         finalize(K1)
     end
 end
 
-# The columns `cols` of `BA` without the reference-bus rows, the rows renumbered by
-# `bus_to_valid_idx`. That map increases with the bus, so the rows stay sorted.
-function _valid_bus_columns(
+function _ptdf_a_diag_full(
+    K::LinearSolverCache,
     BA::SparseArrays.SparseMatrixCSC{Float64, Int},
-    bus_to_valid_idx::Vector{Int},
-    n_valid::Int,
-    cols::AbstractVector{Int},
+    A::SparseArrays.SparseMatrixCSC{Int8, Int},
+    valid_ix::Vector{Int},
 )
-    ba_rv = SparseArrays.rowvals(BA)
-    ba_nz = SparseArrays.nonzeros(BA)
-    colptr = Vector{Int}(undef, length(cols) + 1)
-    colptr[1] = 1
-    rows = Int[]
-    vals = Float64[]
-    sizehint!(rows, length(ba_nz))
-    sizehint!(vals, length(ba_nz))
-    for (j, e) in enumerate(cols)
-        for k in SparseArrays.nzrange(BA, e)
-            valid_i = bus_to_valid_idx[ba_rv[k]]
-            valid_i > 0 || continue
-            push!(rows, valid_i)
-            push!(vals, ba_nz[k])
-        end
-        colptr[j + 1] = length(rows) + 1
-    end
-    return SparseArrays.SparseMatrixCSC(n_valid, length(cols), colptr, rows, vals)
+    return _ptdf_a_diag_blocks(K, BA, A, valid_ix)
 end
 
 # Row `e` is `a_e' * inv(ABA) * ba_e`: a half solve with two sparse vectors. A column that
@@ -265,30 +227,15 @@ end
 function _ptdf_a_diag_half(
     K,
     BA::SparseArrays.SparseMatrixCSC{Float64, Int},
-    arc_from_valid::Vector{Int},
-    arc_to_valid::Vector{Int},
-    bus_to_valid_idx::Vector{Int},
-    n_valid::Int,
+    A::SparseArrays.SparseMatrixCSC{Int8, Int},
+    valid_ix::Vector{Int},
 )
     n_branches = size(BA, 2)
-    Bv = _valid_bus_columns(BA, bus_to_valid_idx, n_valid, 1:n_branches)
+    Bv = BA[valid_ix, :]
     h = HalfSolves(K)
     order = half_solve_order(h, Bv)
-    a_I, a_J, a_V = Int[], Int[], Float64[]
-    for (j, e) in enumerate(order)
-        if arc_from_valid[e] > 0
-            push!(a_I, arc_from_valid[e])
-            push!(a_J, j)
-            push!(a_V, 1.0)
-        end
-        if arc_to_valid[e] > 0
-            push!(a_I, arc_to_valid[e])
-            push!(a_J, j)
-            push!(a_V, -1.0)
-        end
-    end
-    Ao = SparseArrays.sparse(a_I, a_J, a_V, n_valid, n_branches)
-    Bo = _valid_bus_columns(BA, bus_to_valid_idx, n_valid, order)
+    Ao = SparseArrays.SparseMatrixCSC{Float64, Int}(transpose(A[order, valid_ix]))
+    Bo = Bv[:, order]
     diag_ = zeros(n_branches)
     for cols in half_solve_blocks(n_branches)
         l = left_solve!(h, Ao, cols)
@@ -303,41 +250,18 @@ end
 function _ptdf_a_diag_blocks(
     K,
     BA::SparseArrays.SparseMatrixCSC{Float64, Int},
-    arc_from_valid::Vector{Int},
-    arc_to_valid::Vector{Int},
-    bus_to_valid_idx::Vector{Int},
-    n_valid::Int,
+    A::SparseArrays.SparseMatrixCSC{Int8, Int},
+    valid_ix::Vector{Int},
 )
     n_branches = size(BA, 2)
     diag_ = zeros(n_branches)
-    ba_rv = SparseArrays.rowvals(BA)
-    ba_nz = SparseArrays.nonzeros(BA)
-    full = zeros(n_valid, min(PTDF_A_DIAG_BLOCK_WIDTH, n_branches))
+    Bv = BA[valid_ix, :]
+    At = SparseArrays.sparse(transpose(A[:, valid_ix]))
     for cols in Iterators.partition(1:n_branches, PTDF_A_DIAG_BLOCK_WIDTH)
-        X = if length(cols) == size(full, 2)
-            fill!(full, 0.0)
-        else
-            zeros(n_valid, length(cols))
-        end
-        @inbounds for (c, e) in enumerate(cols), k in SparseArrays.nzrange(BA, e)
-            valid_i = bus_to_valid_idx[ba_rv[k]]
-            valid_i > 0 || continue
-            X[valid_i, c] = ba_nz[k]
-        end
+        X = Matrix(Bv[:, cols])
         _solve_factorization(K, X)
-        @inbounds for (c, e) in enumerate(cols)
-            # H[e,e] = ptdf[from] - ptdf[to]; ref-bus entries are 0.
-            f = arc_from_valid[e]
-            t = arc_to_valid[e]
-            v_f = 0.0
-            if f > 0
-                v_f = X[f, c]
-            end
-            v_t = 0.0
-            if t > 0
-                v_t = X[t, c]
-            end
-            diag_[e] = v_f - v_t
+        for (c, e) in enumerate(cols), k in SparseArrays.nzrange(At, e)
+            diag_[e] += SparseArrays.nonzeros(At)[k] * X[SparseArrays.rowvals(At)[k], c]
         end
     end
     return diag_

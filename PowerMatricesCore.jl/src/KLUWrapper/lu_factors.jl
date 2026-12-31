@@ -512,7 +512,7 @@ with zero allocations. A warm hit needs an unchanged factor pattern and
 permutations:
 - KLU source: the same `cache`, the same `factor_epoch`, and the previous
   extraction also used KLU.
-- Static source: the same `cache`, the same held order and the same `exchange`.
+- Static source: the same `cache`, the same held order and the same `swapped_columns`.
 
 Any other call is a cold miss: it allocates new buffers and replaces
 `ex.factors`. A cold miss empties `Rs` of the replaced factors, so a

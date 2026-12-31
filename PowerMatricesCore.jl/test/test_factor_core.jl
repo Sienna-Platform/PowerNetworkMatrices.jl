@@ -257,6 +257,14 @@ end
 
 # `I - z z'` with `z` orthogonal to `ones` is singular, and `ones` is in its range: a solve
 # for `ones` has a small residual and a solution of normal size.
+@testset "_create_factorization: a cancelled diagonal does not reject a regular matrix" begin
+    # The condition number is about 2.6.
+    ABA = SparseArrays.sparse([1.0e-30 1.0 0.0; 1.0 1.0 0.0; 0.0 0.0 1.0])
+    K = PMC._create_factorization(PMC.KLUSolver(), ABA)
+    b = [1.0, 2.0, 3.0]
+    @test ABA * PMC.solve!(K, copy(b)) ≈ b
+end
+
 @testset "_create_factorization: a singular matrix whose range holds ones" begin
     for n in (8, 50), seed in 1:20
         rng = Random.MersenneTwister(seed)

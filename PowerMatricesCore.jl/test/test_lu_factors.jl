@@ -475,7 +475,7 @@ end
         Xref = (transpose(Matrix(A2)) \ Matrix(B))[rows, :]
         @test maximum(abs, X - Xref) <= 1e-10 * maximum(abs, Xref)
 
-        # An exchange changes the pivot order: cold miss, old solve throws.
+        # A swap changes the pivot order: cold miss, old solve throws.
         D = SparseArrays.SparseMatrixCSC{Float64, Ti}(
             SparseArrays.sparse([4.0 1 0.5 0.2; 1 5 0.3 0.1; 0.5 0.3 6 1; 0.2 0.1 1 7]),
         )
@@ -487,7 +487,7 @@ end
         Bd = SparseArrays.sparse(Float64[1 0; 0 1; 0 0; 0 0])
         Xd = zeros(2, 2)
         plan = cd.active
-        PMC.start_sequence!(cd; exchange = [(1, 2)])
+        PMC.start_sequence!(cd; swapped_columns = [(1, 2)])
         @test cd.active.q != plan.q
         @test PMC.factor!(cd, D) == PMC.Pivoting.REUSED
         fd2 = KW.extract_lu_factors!(exd, cd)

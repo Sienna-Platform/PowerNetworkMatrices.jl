@@ -455,6 +455,37 @@ function selected_tsolve!(
     return X
 end
 
+# The `Uᵀ` phase for column `j` of `B`. The result is in `ws.w` at the positions
+# `ws.post_f[1:nf]`, and the caller clears them. Returns `nf`.
+@inline function _ut_solve_column!(
+    ws::SelectedRowsWorkspace,
+    s::SelectedRowsSolve,
+    B::SparseMatrixCSC{Float64, <:Integer},
+    j::Int,
+)
+    U, qinv = s.f.U, s.qinv
+    Urow, Uvals = rowvals(U), nonzeros(U)
+    Brow, Bvals = rowvals(B), nonzeros(B)
+    w, post_f = ws.w, ws.post_f
+    nf = _reach!(ws, s.ut_colptr, s.ut_rowval, B, j, qinv)
+    @inbounds begin
+        for idx in nzrange(B, j)
+            w[qinv[Brow[idx]]] += Bvals[idx]
+        end
+        for t in nf:-1:1
+            k = post_f[t]
+            acc = 0.0
+            r = nzrange(U, k)
+            diag = Uvals[last(r)]
+            for idx in first(r):(last(r) - 1)
+                acc += Uvals[idx] * w[Urow[idx]]
+            end
+            w[k] = (w[k] - acc) / diag
+        end
+    end
+    return nf
+end
+
 # One pass over `norder` solves the columns `cols` of `B`, at most `HALF_SOLVE_WIDTH`. Each
 # column does its own `Uᵀ` phase; the `Lᵀ` phase then reads each column of `L` once for all of
 # them. `ws.block` is zero outside the pass: a pass clears the rows it wrote.
@@ -466,29 +497,13 @@ function _tsolve_block!(
     cols::AbstractUnitRange{Int},
 )
     f = s.f
-    Urow, Uvals = rowvals(f.U), nonzeros(f.U)
     Lrow, Lvals = rowvals(f.L), nonzeros(f.L)
-    Brow, Bvals = rowvals(B), nonzeros(B)
     w, V, post_f = ws.w, ws.block, ws.post_f
-    qinv, inclosure = s.qinv, s.inclosure
+    inclosure = s.inclosure
     nc = length(cols)
     @inbounds for (c, j) in enumerate(cols)
-        rb = nzrange(B, j)
-        isempty(rb) && continue
-        nf = _reach!(ws, s.ut_colptr, s.ut_rowval, B, j, qinv)
-        for idx in rb
-            w[qinv[Brow[idx]]] += Bvals[idx]
-        end
-        for t in nf:-1:1
-            k = post_f[t]
-            acc = 0.0
-            r = nzrange(f.U, k)
-            diag = Uvals[last(r)]
-            for idx in first(r):(last(r) - 1)
-                acc += Uvals[idx] * w[Urow[idx]]
-            end
-            w[k] = (w[k] - acc) / diag
-        end
+        isempty(nzrange(B, j)) && continue
+        nf = _ut_solve_column!(ws, s, B, j)
         for t in 1:nf
             k = post_f[t]
             if inclosure[k]
@@ -529,33 +544,17 @@ function _tsolve_column!(
     j::Int,
 )
     f = s.f
-    Urow, Uvals = rowvals(f.U), nonzeros(f.U)
     Lrow, Lvals = rowvals(f.L), nonzeros(f.L)
-    Brow, Bvals = rowvals(B), nonzeros(B)
     w, v, post_f = ws.w, ws.v, ws.post_f
-    sel, qinv, norder = s.sel, s.qinv, s.norder
-    rb = nzrange(B, j)
-    if isempty(rb)
+    sel, norder = s.sel, s.norder
+    if isempty(nzrange(B, j))
         @inbounds for i in eachindex(sel)
             X[i, j] = 0.0
         end
         return X
     end
     @inbounds begin
-        nf = _reach!(ws, s.ut_colptr, s.ut_rowval, B, j, qinv)
-        for idx in rb
-            w[qinv[Brow[idx]]] += Bvals[idx]
-        end
-        for t in nf:-1:1
-            k = post_f[t]
-            acc = 0.0
-            r = nzrange(f.U, k)
-            diag = Uvals[last(r)]
-            for idx in first(r):(last(r) - 1)
-                acc += Uvals[idx] * w[Urow[idx]]
-            end
-            w[k] = (w[k] - acc) / diag
-        end
+        nf = _ut_solve_column!(ws, s, B, j)
         for k in norder
             acc = w[k]
             r = nzrange(f.L, k)

@@ -6,7 +6,6 @@ const EXPORTED_SOLVER_NAMES = [
     :linear_solver_backend,
     :factor!,
     :remember_order!,
-    :amd_order,
     :start_sequence!,
     :worker_cache,
     :Pivoting,

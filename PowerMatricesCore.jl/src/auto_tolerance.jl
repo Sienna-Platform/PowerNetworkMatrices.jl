@@ -212,25 +212,12 @@ end
 # no KLU numeric object. The annotation restores inference, since the untyped libklu cache
 # pointers make a KLU `solve!` infer as Any.
 function _condition_estimate(
-    cache::KLULinSolveCache{Float64, Int},
+    cache::Union{KLULinSolveCache{Float64, Int}, AAFactorCache},
     aba::SparseArrays.SparseMatrixCSC{Float64, Int},
 )::Float64
-    return _condition_estimate_by_solves(Base.Fix1(solve!, cache), aba)
-end
-
-function _condition_estimate(
-    cache::AAFactorCache,
-    aba::SparseArrays.SparseMatrixCSC{Float64, Int},
-)
-    # AccelerateWrapper.solve! overwrites its vector argument with ABA⁻¹·v.
-    return _condition_estimate_by_solves(Base.Fix1(AccelerateWrapper.solve!, cache), aba)
-end
-
-function _condition_estimate_by_solves(
-    applyB!::F,
-    aba::SparseArrays.SparseMatrixCSC{Float64, Int},
-) where {F}
-    return LinearAlgebra.opnorm(aba, 1) * _hager_invnorm1(applyB!, size(aba, 2))
+    # `solve!` overwrites its vector argument with ABA⁻¹·v.
+    return LinearAlgebra.opnorm(aba, 1) *
+           _hager_invnorm1(Base.Fix1(solve!, cache), size(aba, 2))
 end
 
 # Compute and log the ABA condition estimate as a diagnostic. The estimate is

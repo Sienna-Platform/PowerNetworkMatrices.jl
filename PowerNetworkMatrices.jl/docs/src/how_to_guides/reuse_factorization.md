@@ -41,16 +41,16 @@ old matrix.
 Only KLU reuses pivots. The other backends always return `FRESH`. Apple Accelerate and MKL Pardiso
 test each factor with one solve.
 
-| Case                                                   | What happens                                                  |
-|:------------------------------------------------------ |:------------------------------------------------------------- |
-| The matrix is singular (not for `"SparseQR"`)          | `SingularException`. `F` then has no factor.                  |
-| A `NaN` or `Inf` in the matrix                         | `ArgumentError`. `F` then has no factor.                      |
-| Another size or another pattern                        | `DimensionMismatch` or `ArgumentError`. `F` keeps its factor. |
-| `PNM.solve!` without a factor                          | `ErrorException`. It never returns an old result.             |
-| A second task uses `F` while a first one does          | `ErrorException`.                                             |
-| An index out of range or a duplicate in `last_columns` | `ArgumentError`.                                              |
-| A column in two pairs of `exchange`, or out of range   | `ArgumentError`.                                              |
-| `fresh = true` with a non-empty `exchange`             | `ArgumentError`.                                              |
+| Case                                                        | What happens                                                  |
+|:----------------------------------------------------------- |:------------------------------------------------------------- |
+| The matrix is singular (not for `"SparseQR"`)               | `SingularException`. `F` then has no factor.                  |
+| A `NaN` or `Inf` in the matrix                              | `ArgumentError`. `F` then has no factor.                      |
+| Another size or another pattern                             | `DimensionMismatch` or `ArgumentError`. `F` keeps its factor. |
+| `PNM.solve!` without a factor                               | `ErrorException`. It never returns an old result.             |
+| A second task uses `F` while a first one does               | `ErrorException`.                                             |
+| An index out of range or a duplicate in `last_columns`      | `ArgumentError`.                                              |
+| A column in two pairs of `swapped_columns`, or out of range | `ArgumentError`.                                              |
+| `fresh = true` with a non-empty `swapped_columns`           | `ArgumentError`.                                              |
 
 After a `SingularException`, `F` has no KLU pivots. The next `factor!` tests the held order
 again, and returns `REUSED` or `REPLACED`. Without a held order for the sequence, it returns
@@ -98,13 +98,17 @@ PNM accepts orderings, and the caller owns them. A list with each column once is
 order. Many columns at the end of a partial list add much fill, so a caller with many delayed
 columns gives a complete list.
 
-[`amd_order`](@ref) returns the AMD order of the pattern of a square matrix. A model with two
-unknowns for each node orders the node graph, then expands each node to its two columns. Give
-the complete list to `remember_order!`.
+A model with two unknowns for each node can order the node graph with its own method, then
+expand each node to its two columns. Give the complete list to `remember_order!`. Without
+`last_columns`, `remember_order!` makes the order itself.
+
+A pivot comes from the diagonal when that entry is not too small. If the strong entries of a
+model are off the diagonal, name the row to prefer for each column with `pivot_rows`, a
+permutation of `last_columns`.
 
 ```@example reuse
 G = sparse([0 1 0 0; 1 0 1 0; 0 1 0 1; 0 0 1 0])
-nodes = amd_order(G)
+nodes = [1, 4, 2, 3]
 columns = [2node - k for node in nodes for k in (1, 0)]
 M = kron(G + spdiagm(0 => ones(4)), ones(2, 2)) + spdiagm(0 => fill(8.0, 8))
 F2 = LinearSolverCache(linear_solver_backend("KLU"), M)
@@ -121,7 +125,7 @@ start_sequence!(F)
 factor!(F, A)
 ```
 
-If two columns exchange their roles for one solve, give the pairs as `exchange`. The next
+If two columns swap their roles for one solve, give the pairs as `swapped_columns`. The next
 `start_sequence!` returns to the held order. The pairs only save work. Without them the pivot
 test decides, and a call that rejects the held order returns `REPLACED`. `fresh = true` ignores
 the held order for one whole sequence.

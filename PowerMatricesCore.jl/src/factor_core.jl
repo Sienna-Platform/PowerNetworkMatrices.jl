@@ -163,7 +163,7 @@ function get_PTDF_A_diag(c::FactorCore)
         n_arcs = length(c.axes[1])
         @info "Computing PTDF_A_diag on first access ($n_arcs arcs)."
         t0 = time_ns()
-        new_diag = _get_PTDF_A_diag(c.K, c.BA, c.A, c.valid_ix, c.bus_to_valid_idx)
+        new_diag = _get_PTDF_A_diag(c.K, c.BA, c.A, c.valid_ix)
         elapsed = (time_ns() - t0) / 1e9
         @info "Computed PTDF_A_diag in $(round(elapsed; digits = 2)) s (cached)."
         new_diag

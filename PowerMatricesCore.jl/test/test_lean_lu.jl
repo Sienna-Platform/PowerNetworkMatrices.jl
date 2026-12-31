@@ -208,7 +208,7 @@ end
     rng = Random.MersenneTwister(11)
     A = _block_matrix(rng, Float64, Int, 150)
     n = size(A, 1)
-    @test KW._build_lean_plan(A).q == PMC.amd_order(A)
+    @test KW._build_lean_plan(A).q == KW._amd_column_order(A)
     order = Random.randperm(rng, n)
     plan = KW._build_lean_plan(A, order)
     @test plan.q == plan.p == order
@@ -232,7 +232,7 @@ end
     free = _bordered_matrix(A, states, true)
     @test fixed.colptr == free.colptr && fixed.rowval == free.rowval
     m, n = size(A, 1), size(fixed, 1)
-    bordered_last = [PMC.amd_order(A); (m + 1):n]
+    bordered_last = [KW._amd_column_order(A); (m + 1):n]
     @test KW._build_lean_plan(fixed, bordered_last).p[(m + 1):n] == (m + 1):n
 
     # With the default order, the cache rejects the free values and selects new pivots.
@@ -260,33 +260,33 @@ end
 end
 
 # The cache adds nothing to the numeric kernels: equal bit for bit, with and without an
-# exchange of the two columns of some nodes.
+# swap of the two columns of some nodes.
 @testset "lean LU: the cache gives the solutions of the kernels" begin
     KW = PMC.KLUWrapper
     rng = Random.MersenneTwister(5)
     A = _block_matrix(rng, Float64, Int, 150)
     plan = KW._build_lean_plan(A)
-    exchange = [(2i - 1, 2i) for i in 1:7:150]
+    swapped_columns = [(2i - 1, 2i) for i in 1:7:150]
     swapped = collect(1:size(A, 1))
-    for (a, b) in exchange
+    for (a, b) in swapped_columns
         swapped[a], swapped[b] = b, a
     end
     q_swapped = Int32.(swapped[plan.q])
-    exchanged_plan = KW._with_column_order(plan, q_swapped, Int32.(invperm(q_swapped)))
+    swapped_plan = KW._with_column_order(plan, q_swapped, Int32.(invperm(q_swapped)))
     F = PMC.LinearSolverCache(PMC.KLUSolver(), A)
     PMC.remember_order!(F, A)
     b = randn(rng, size(A, 1))
     for (M, pairs, reference) in
-        ((A, (), plan), (A[:, swapped], exchange, exchanged_plan), (A, (), plan))
+        ((A, (), plan), (A[:, swapped], swapped_columns, swapped_plan), (A, (), plan))
         vals = KW.LeanLUValues(reference)
         KW.lean_refactor!(vals, reference, SparseArrays.nonzeros(M))
-        PMC.start_sequence!(F; exchange = pairs)
+        PMC.start_sequence!(F; swapped_columns = pairs)
         @test PMC.factor!(F, M) == PMC.Pivoting.REUSED
         @test PMC.solve!(F, copy(b)) == KW.lean_solve!(copy(b), reference, vals)
     end
 end
 
-@testset "lean LU: qinv is the inverse of q, also after exchanges" begin
+@testset "lean LU: qinv is the inverse of q, also after swaps" begin
     KW = PMC.KLUWrapper
     rng = Random.MersenneTwister(5)
     A = _block_matrix(rng, Float64, Int, 150)
@@ -296,8 +296,8 @@ end
     PMC.remember_order!(F, A)
     held = F.held
     @test held.qinv == invperm(held.q)
-    for exchange in ([(1, 2)], [(1, 2), (5, 6), (13, 14)], [(5, 6)])
-        PMC.start_sequence!(F; exchange = exchange)
+    for swapped_columns in ([(1, 2)], [(1, 2), (5, 6), (13, 14)], [(5, 6)])
+        PMC.start_sequence!(F; swapped_columns = swapped_columns)
         active = F.active
         @test active.qinv == invperm(active.q)
         @test active.q != held.q
@@ -306,11 +306,11 @@ end
     # A pair of columns with different patterns is skipped. The next sequence returns to the
     # held order.
     other = findfirst(c -> !KW._same_column_pattern(held, 1, c), 2:size(A, 2)) + 1
-    PMC.start_sequence!(F; exchange = [(5, 6), (1, other)])
-    @test F.exchanged == [(5, 6)]
+    PMC.start_sequence!(F; swapped_columns = [(5, 6), (1, other)])
+    @test F.swapped == [(5, 6)]
     @test F.active.qinv == invperm(F.active.q)
     PMC.start_sequence!(F)
-    @test isempty(F.exchanged)
+    @test isempty(F.swapped)
     @test F.active.q == held.q && F.active.qinv == held.qinv
 end
 
@@ -320,7 +320,7 @@ end
     A = _block_matrix(rng, Float64, Int, 150)
     n = size(A, 1)
     complete = Random.randperm(rng, n)
-    @test complete != PMC.amd_order(A)
+    @test complete != KW._amd_column_order(A)
     plan = KW._build_lean_plan(A, complete)
     @test plan.q == complete
     F = PMC.LinearSolverCache(PMC.KLUSolver(), A)
@@ -431,10 +431,10 @@ function _dense_tail_matrix(rng, n, tail)
     return SparseArrays.sparse(M)
 end
 
-@testset "lean LU: blocks solve correctly after exchanges" begin
+@testset "lean LU: blocks solve correctly after swaps" begin
     KW = PMC.KLUWrapper
     rng = Random.MersenneTwister(22)
-    for (A, exchanges) in (
+    for (A, swaps) in (
         (_block_matrix(rng, Float64, Int, 150), ([(1, 2)], [(1, 2), (5, 6), (13, 14)])),
         # Columns of two different pairs with one pattern.
         (_dense_tail_matrix(rng, 80, 40), ([(61, 65)], [(61, 65), (62, 70)])),
@@ -443,10 +443,10 @@ end
         PMC.remember_order!(F, A)
         @test any(!iszero, F.held.block_tail)
         b = randn(rng, size(A, 1))
-        for exchange in exchanges
-            @test all(e -> KW._same_column_pattern(F.held, e...), exchange)
-            PMC.start_sequence!(F; exchange = exchange)
-            @test !isempty(F.exchanged)
+        for swapped_columns in swaps
+            @test all(e -> KW._same_column_pattern(F.held, e...), swapped_columns)
+            PMC.start_sequence!(F; swapped_columns = swapped_columns)
+            @test !isempty(F.swapped)
             @test any(!iszero, F.active.block_tail)
             PMC.factor!(F, A)
             @test Matrix(A) \ b ≈ PMC.solve!(F, copy(b)) rtol = 1e-8
@@ -468,7 +468,8 @@ end
     @test length(empty_plan.block_ptr) == 1
 end
 
-@testset "amd_order" begin
+@testset "default column order" begin
+    KW = PMC.KLUWrapper
     rng = Random.MersenneTwister(31)
     A = _block_matrix(rng, Float64, Int, 40)
     n = size(A, 1)
@@ -476,22 +477,23 @@ end
     SparseArrays.nonzeros(ones_pattern) .= 1.0
     for Ti in (Int32, Int64), Tv in (Float64, ComplexF64, Bool)
         M = SparseArrays.SparseMatrixCSC{Tv, Ti}(ones_pattern)
-        order = PMC.amd_order(M)
+        order = KW._amd_column_order(M)
         @test eltype(order) == Int
         @test sort(order) == 1:n
-        @test order == PMC.amd_order(A)
+        @test order == KW._amd_column_order(A)
     end
     # A pattern that is not symmetric: the order is that of A + A'.
     U = SparseArrays.sparse(LinearAlgebra.triu(A))
-    @test sort(PMC.amd_order(U)) == 1:n
-    @test PMC.amd_order(U) == PMC.amd_order(U + SparseArrays.sparse(transpose(U)))
-    @test_throws DimensionMismatch PMC.amd_order(SparseArrays.sprand(rng, 5, 6, 0.5))
-    @test_throws DimensionMismatch PMC.amd_order(SparseArrays.sprand(rng, 6, 5, 0.5))
-    @test PMC.amd_order(SparseArrays.spzeros(0, 0)) == Int[]
+    @test sort(KW._amd_column_order(U)) == 1:n
+    @test KW._amd_column_order(U) ==
+          KW._amd_column_order(U + SparseArrays.sparse(transpose(U)))
+    @test_throws DimensionMismatch KW._amd_column_order(SparseArrays.sprand(rng, 5, 6, 0.5))
+    @test_throws DimensionMismatch KW._amd_column_order(SparseArrays.sprand(rng, 6, 5, 0.5))
+    @test KW._amd_column_order(SparseArrays.spzeros(0, 0)) == Int[]
     # The default order of `remember_order!`.
     F = PMC.LinearSolverCache(PMC.KLUSolver(), A)
     PMC.remember_order!(F, A)
-    @test F.held.q == PMC.amd_order(A)
+    @test F.held.q == KW._amd_column_order(A)
 end
 
 @testset "lean LU: a matrix solve equals the solves of its columns" begin
@@ -569,12 +571,12 @@ end
     @test iszero(@allocated PMC.solve!(F, view(work, :, 1:2:37)))
     @test iszero(@allocated PMC.solve!(F, view(work, :, 1:3)))
     # Exchanged columns.
-    exchange = [(1, 2), (5, 6)]
+    swapped_columns = [(1, 2), (5, 6)]
     swapped = collect(1:n)
-    for (a, b) in exchange
+    for (a, b) in swapped_columns
         swapped[a], swapped[b] = b, a
     end
-    PMC.start_sequence!(F; exchange = exchange)
+    PMC.start_sequence!(F; swapped_columns = swapped_columns)
     @test PMC.factor!(F, A[:, swapped]) == PMC.Pivoting.REUSED
     X = PMC.solve!(F, copy(B))
     @test X == hcat([PMC.solve!(F, B[:, j]) for j in 1:37]...)
@@ -611,4 +613,69 @@ end
         @test fetch(t) == expected
     end
     @test all(K -> !isempty(K.vals.block), workers)
+end
+
+@testset "preferred pivot rows" begin
+    KW = PMC.KLUWrapper
+    rng = Random.MersenneTwister(41)
+    n = 12
+    # The strong entries of each 2x2 block are off the diagonal, and a neighbor block has a
+    # larger entry in the same column.
+    D = 0.01 .* randn(rng, 2n, 2n)
+    for i in 1:n
+        D[2i - 1, 2i] = 4.0
+        D[2i, 2i - 1] = 4.0
+        j = mod1(i + 1, n)
+        D[2j, 2i - 1] = 5.0
+    end
+    A = SparseArrays.sparse(D)
+    columns = collect(1:(2n))
+    rows = [c + ifelse(isodd(c), 1, -1) for c in columns]
+    plan = KW._build_lean_plan(A, columns, rows)
+    @test plan.q == columns
+    @test plan.p == rows
+    @test KW._build_lean_plan(A, columns).p != rows
+    F = PMC.LinearSolverCache(PMC.KLUSolver(), A)
+    PMC.remember_order!(F, A; last_columns = columns, pivot_rows = rows)
+    @test PMC.factor!(F, A) == PMC.Pivoting.REUSED
+    b = randn(rng, 2n)
+    @test A * PMC.solve!(F, copy(b)) ≈ b
+    # The other columns keep the diagonal. A preferred entry of zero loses.
+    last_two = [2n - 1, 2n]
+    partial = KW._build_lean_plan(A + 100.0 * LinearAlgebra.I, last_two, reverse(last_two))
+    @test partial.q[(end - 1):end] == last_two
+    Z = copy(A)
+    Z[2, 1] = 0.0
+    @test KW._build_lean_plan(Z, columns, rows).p[1] != rows[1]
+    for bad in ([1], [1, 1], [1, 3])
+        @test_throws ArgumentError PMC.remember_order!(
+            F, A; last_columns = [1, 2], pivot_rows = bad)
+    end
+end
+
+@testset "remember_order_and_factor! takes the decision of factor!" begin
+    KW = PMC.KLUWrapper
+    rng = Random.MersenneTwister(3)
+    for seed in 1:20
+        B = randn(rng, 6, 5)
+        A = SparseArrays.sparse(B * B')
+        outcome(f) =
+            try
+                f()
+            catch e
+                typeof(e)
+            end
+        together = outcome() do
+            F = PMC.LinearSolverCache(PMC.KLUSolver(), A)
+            KW.remember_order_and_factor!(F, A)
+            PMC.solve!(F, ones(6))
+        end
+        apart = outcome() do
+            F = PMC.LinearSolverCache(PMC.KLUSolver(), A)
+            PMC.remember_order!(F, A)
+            PMC.factor!(F, A)
+            PMC.solve!(F, ones(6))
+        end
+        @test isequal(together, apart)
+    end
 end

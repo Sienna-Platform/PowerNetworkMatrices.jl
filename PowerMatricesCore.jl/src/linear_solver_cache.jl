@@ -60,41 +60,35 @@ there is no held order for the sequence.
 function factor! end
 
 """
-    remember_order!(F, A; last_columns = Int[]) -> F
+    remember_order!(F, A; last_columns = Int[], pivot_rows = last_columns) -> F
 
 Make an elimination order from `A` and hold it in `F`. It replaces the held order. The
 columns in `last_columns` are eliminated last, in that order; the other columns come first.
 A list with each column once is the exact order, and the caller owns it. `F` is not factored
 after the call, and a new sequence starts.
 
+`pivot_rows[k]` is the row to prefer as the pivot of `last_columns[k]`: a permutation of
+`last_columns`. The default is the diagonal, also for the other columns. The values of `A` decide:
+a preferred entry below 0.001 times the largest entry of its column loses to that entry.
+
 Only a `Float64` KLU cache holds an order. The others only check the arguments. Throws
-`ArgumentError` for an index out of range or a duplicate in `last_columns`, and
+`ArgumentError` for an index out of range or a duplicate in `last_columns`, for `pivot_rows` that
+are not a permutation of it, and
 `SingularException` when a pivot of `A` is exactly zero, or when the reciprocal of a pivot is not
 finite; the earlier held order then stays.
 """
 function remember_order! end
 
 """
-    amd_order(A::SparseMatrixCSC) -> Vector{Int}
-
-The approximate minimum degree (AMD) order of the pattern of `A + A'`. A `Float64` KLU cache
-uses this order when `remember_order!` has no `last_columns`. Only the pattern of `A` counts,
-so the element type is free. The pattern does not need to be symmetric.
-
-Throws `DimensionMismatch` when `A` is not square.
-"""
-function amd_order end
-
-"""
-    start_sequence!(F; exchange = (), fresh = false) -> F
+    start_sequence!(F; swapped_columns = (), fresh = false) -> F
 
 Start the matrices of one solve on the held order. The results then depend only on this order,
 the arguments and the matrices that follow. `F` is not factored after the call. On Accelerate, two
 factorizations of one matrix can differ in the last bits, because the library uses several threads.
 
-`exchange` lists pairs of columns that exchange their roles until the next sequence. A pair
+`swapped_columns` lists pairs of columns that swap their roles until the next sequence. A pair
 whose columns differ in pattern stays in place; the pivot test judges the result.
-`fresh = true` ignores the held order for this sequence, and takes no `exchange`.
+`fresh = true` ignores the held order for this sequence, and takes no `swapped_columns`.
 """
 function start_sequence! end
 
@@ -232,13 +226,26 @@ function _check_last_columns(n::Int, last_columns::AbstractVector{<:Integer})
     return seen
 end
 
+function _check_pivot_rows(
+    is_last::BitVector,
+    last_columns::AbstractVector{<:Integer},
+    pivot_rows::AbstractVector{<:Integer},
+)
+    pivot_rows === last_columns && return
+    if length(pivot_rows) != length(last_columns) ||
+       _check_last_columns(length(is_last), pivot_rows) != is_last
+        throw(ArgumentError("pivot_rows must be a permutation of last_columns."))
+    end
+    return
+end
+
 # `seen` is scratch with one entry for each column.
-function _check_sequence!(seen::Vector{Bool}, exchange, fresh::Bool)
-    fresh && !isempty(exchange) &&
-        throw(ArgumentError("start_sequence!: fresh = true takes no exchange."))
+function _check_sequence!(seen::Vector{Bool}, swapped_columns, fresh::Bool)
+    fresh && !isempty(swapped_columns) &&
+        throw(ArgumentError("start_sequence!: fresh = true takes no swapped_columns."))
     n = length(seen)
     fill!(seen, false)
-    for (a, b) in exchange
+    for (a, b) in swapped_columns
         (1 <= a <= n && 1 <= b <= n) || throw(
             ArgumentError("start_sequence!: the pair ($a, $b) is outside 1:$n."),
         )
@@ -373,18 +380,20 @@ function remember_order!(
     F::PivotingCache{T},
     A::SparseArrays.SparseMatrixCSC{T};
     last_columns::AbstractVector{<:Integer} = Int[],
+    pivot_rows::AbstractVector{<:Integer} = last_columns,
 ) where {T}
     return _in_library(F) do
         _check_matrix(F, A, "remember_order!")
-        _check_last_columns(size(A, 2), last_columns)
+        _check_pivot_rows(
+            _check_last_columns(size(A, 2), last_columns), last_columns, pivot_rows)
         _drop_analysis!(F)
         return F
     end
 end
 
-function start_sequence!(F::PivotingCache; exchange = (), fresh::Bool = false)
+function start_sequence!(F::PivotingCache; swapped_columns = (), fresh::Bool = false)
     return _in_library(F) do
-        _check_sequence!(F.column_seen, exchange, fresh)
+        _check_sequence!(F.column_seen, swapped_columns, fresh)
         _drop_analysis!(F)
         return F
     end

@@ -40,9 +40,9 @@ function _ct_perturbed(rng, A, scale = 0.1)
     return B
 end
 
-# Columns 1 and 2 exchange their roles between `pv` and `ref`. The static order of `pv` puts an
+# Columns 1 and 2 swap their roles between `pv` and `ref`. The static order of `pv` puts an
 # exact zero of `ref` on a pivot. All entries are stored, so the columns have the same pattern.
-function _ct_exchange_matrices(::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
+function _ct_swap_matrices(::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
     pv = [0.0 10.0 1.0 -10.0; -1.0 2.0 -3.0 1.0; 0.0 -10.0 2.0 12.0; 0.0 -2.0 9.0 -1.0]
     ref = copy(pv)
     ref[:, 1] = [-1.0, 0.0, 0.0, 0.0]
@@ -74,7 +74,8 @@ end
 _ct_tsolve_alloc(F, x) = @allocated PMC.tsolve!(F, x)
 _ct_factor_alloc(F, A) = @allocated PMC.factor!(F, A)
 _ct_solve_alloc(F, x) = @allocated PMC.solve!(F, x)
-_ct_start_alloc(F, exchange) = @allocated PMC.start_sequence!(F; exchange = exchange)
+_ct_start_alloc(F, swapped_columns) =
+    @allocated PMC.start_sequence!(F; swapped_columns = swapped_columns)
 
 # Only a backend that reuses pivots needs many random matrices.
 _ct_trials(::PMC.LinearSolverType) = 20
@@ -92,7 +93,7 @@ function _ct_factors(F, A)
 end
 
 # One sequence for each matrix, so the result of a matrix does not depend on its task.
-function _ct_run(workers, matrices, exchanges, b; delay_seed)
+function _ct_run(workers, matrices, swaps, b; delay_seed)
     n_task = length(workers)
     out = Vector{typeof(b)}(undef, length(matrices))
     used = Vector{PMC.Pivoting.Value}(undef, length(matrices))
@@ -102,7 +103,7 @@ function _ct_run(workers, matrices, exchanges, b; delay_seed)
             F = workers[t]
             for i in t:n_task:length(matrices)
                 sleep(rand(rng) / 1000)
-                PMC.start_sequence!(F; exchange = exchanges[i])
+                PMC.start_sequence!(F; swapped_columns = swaps[i])
                 used[i] = PMC.factor!(F, matrices[i])
                 out[i] = PMC.solve!(F, copy(b))
             end
@@ -421,7 +422,7 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         F = new_cache(A)
         PMC.remember_order!(F, A)
         PMC.factor!(F, A)
-        PMC.start_sequence!(F; exchange = ((1, 2),))
+        PMC.start_sequence!(F; swapped_columns = ((1, 2),))
         PMC.factor!(F, _ct_perturbed(rng, A, 1.0))
         zeroed = copy(A)
         nonzeros(zeroed) .= 0
@@ -460,9 +461,9 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         end
     end
 
-    # Brief test 7: two periods, in which two columns exchange their roles and back.
-    @testset "exchange" begin
-        A0, A1 = _ct_exchange_matrices(Tv, Ti)
+    # Brief test 7: two periods, in which two columns swap their roles and back.
+    @testset "swapped columns" begin
+        A0, A1 = _ct_swap_matrices(Tv, Ti)
         b = Tv[1, 2, 3, 4]
         F = new_cache(A0)
         PMC.remember_order!(F, A0)
@@ -472,7 +473,7 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
             return used, _ct_solve(F, b)
         end
         _, x0 = period(A0)
-        used, x1 = period(A1; exchange = ((1, 2),))
+        used, x1 = period(A1; swapped_columns = ((1, 2),))
         without, y1 = period(A1)
         _, x0_again = period(A0)
         @test _ct_residual(A1, x1, b) < 1e-12
@@ -485,10 +486,10 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         @test x1 ≈ y1 rtol = 1e-12
 
         for bad in (((1, 2), (2, 3)), ((1, 1),), ((0, 1),), ((1, 5),))
-            @test_throws ArgumentError PMC.start_sequence!(F; exchange = bad)
+            @test_throws ArgumentError PMC.start_sequence!(F; swapped_columns = bad)
         end
         @test_throws ArgumentError PMC.start_sequence!(
-            F; exchange = ((1, 2),), fresh = true,
+            F; swapped_columns = ((1, 2),), fresh = true,
         )
         # A pair whose columns differ in pattern stays in place.
         sparse_pv = SparseArrays.dropzeros(A0)
@@ -496,7 +497,7 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         PMC.remember_order!(G, sparse_pv)
         PMC.factor!(G, sparse_pv)
         kept = _ct_solve(G, b)
-        PMC.start_sequence!(G; exchange = ((1, 2),))
+        PMC.start_sequence!(G; swapped_columns = ((1, 2),))
         PMC.factor!(G, sparse_pv)
         @test _ct_same(backend, _ct_solve(G, b), kept)
     end
@@ -573,20 +574,20 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
             end
             return M
         end
-        exchanges = [[(2i - 1, 2i)] for i in 1:64]
+        swaps = [[(2i - 1, 2i)] for i in 1:64]
         for i in 1:2:64
-            empty!(exchanges[i])
+            empty!(swaps[i])
         end
         F = new_cache(A)
         PMC.remember_order!(F, A)
         workers = fetch.([Threads.@spawn PMC.worker_cache(F) for _ in 1:8])
         @test all(w -> w isa typeof(F) && !PMC.is_factored(w), workers)
-        one_task, one_used = _ct_run(workers[1:1], matrices, exchanges, b; delay_seed = 1)
+        one_task, one_used = _ct_run(workers[1:1], matrices, swaps, b; delay_seed = 1)
         other = Threads.@spawn PMC.remember_order!(
             F, A; last_columns = 1:size(A, 1),
         )
         for n_task in (2, 8)
-            out, used = _ct_run(workers[1:n_task], matrices, exchanges, b; delay_seed = 2)
+            out, used = _ct_run(workers[1:n_task], matrices, swaps, b; delay_seed = 2)
             @test all(_ct_same.(Ref(backend), out, one_task))
             @test used == one_used
         end
@@ -656,7 +657,7 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
         end
         nonzeros(A)[SparseArrays.nzrange(A, 1)] .*= scale
         x = randn(rng, Tv, size(A, 1))
-        exchange = [(1, 2), (5, 6)]
+        swapped_columns = [(1, 2), (5, 6)]
         for hold in (false, true)
             F = new_cache(A)
             if hold
@@ -679,9 +680,9 @@ function contract_tests(backend, ::Type{Tv}, ::Type{Ti}) where {Tv, Ti}
                 _ct_solve_alloc(F, x)
                 @test iszero(_ct_solve_alloc(F, x))
             end
-            PMC.start_sequence!(F; exchange = exchange)
-            _ct_start_alloc(F, exchange)
-            @test iszero(_ct_start_alloc(F, exchange))
+            PMC.start_sequence!(F; swapped_columns = swapped_columns)
+            _ct_start_alloc(F, swapped_columns)
+            @test iszero(_ct_start_alloc(F, swapped_columns))
         end
     end
 

@@ -40,10 +40,8 @@ function _pad_network(rng, n, n_islands; negative_arc = 0, extra_ref = false)
     )
     SparseArrays.dropzeros!(BA)
     valid = setdiff(1:nb, refs)
-    b2v = zeros(Int, nb)
-    b2v[valid] .= 1:length(valid)
     ABA = (BA * SparseArrays.sparse(Float64.(A)))[valid, valid]
-    return (; A, BA, valid, b2v, ABA)
+    return (; A, BA, valid, ABA)
 end
 
 function _pad_reference(net)
@@ -93,7 +91,7 @@ end
     @test PMC.supports_half_solves(K) ==
           (kind == :created || (kind != :aa && n_islands == 1))
     ref = _pad_reference(net)
-    got = PMC._get_PTDF_A_diag(K, net.BA, net.A, net.valid, net.b2v)
+    got = PMC._get_PTDF_A_diag(K, net.BA, net.A, net.valid)
     @test got ≈ ref atol = 1e-12 rtol = 0
     # An arc with a zero susceptance has an empty column of BA, and the arc between the two
     # reference buses has no entry in A.
@@ -101,27 +99,13 @@ end
     n_islands == 2 && @test iszero(got[end])
 end
 
-# Position of the +1 and the -1 of each row of `A` among the valid buses, 0 for a reference bus.
-function _pad_arc_ends(net)
-    ends = zeros(Int, size(net.A, 1), 2)
-    for e in axes(ends, 1)
-        for (j, v) in zip(SparseArrays.findnz(net.A[e, :])...)
-            ends[e, ifelse(v > 0, 1, 2)] = net.b2v[j]
-        end
-    end
-    return ends
-end
-
 @testset "_get_PTDF_A_diag: the dense-block path and the cache stay unchanged" begin
     net = _pad_network(Random.MersenneTwister(12), 70, 2)
     K = _pad_cache(Val(:plain), net.ABA)
-    ends = _pad_arc_ends(net)
-    blocks = PMC._ptdf_a_diag_blocks(
-        K, net.BA, ends[:, 1], ends[:, 2], net.b2v, length(net.valid),
-    )
+    blocks = PMC._ptdf_a_diag_blocks(K, net.BA, net.A, net.valid)
     @test blocks ≈ _pad_reference(net) atol = 1e-12 rtol = 0
     epoch = K.value_epoch
-    PMC._get_PTDF_A_diag(K, net.BA, net.A, net.valid, net.b2v)
+    PMC._get_PTDF_A_diag(K, net.BA, net.A, net.valid)
     @test K.value_epoch == epoch
     b = ones(size(net.ABA, 1))
     @test net.ABA * PMC.solve!(K, copy(b)) ≈ b
@@ -137,7 +121,7 @@ end
     ref = _pad_reference(net)
     for kind in (:plain, :lean, :created)
         K = _pad_cache(Val(kind), net.ABA)
-        got = PMC._get_PTDF_A_diag(K, net.BA, net.A, net.valid, net.b2v)
+        got = PMC._get_PTDF_A_diag(K, net.BA, net.A, net.valid)
         @test got ≈ ref atol = 1e-12 rtol = 0
     end
 end

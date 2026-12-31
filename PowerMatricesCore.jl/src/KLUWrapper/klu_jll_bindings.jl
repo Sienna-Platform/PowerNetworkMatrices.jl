@@ -772,18 +772,6 @@ struct KluNumericHead{Ti}
     nblocks::Ti
     lnz::Ti
     unz::Ti
-    max_lnz_block::Ti
-    max_unz_block::Ti
-    Pnum::Ptr{Ti}
-    Pinv::Ptr{Ti}
-    Lip::Ptr{Ti}
-    Uip::Ptr{Ti}
-    Llen::Ptr{Ti}
-    Ulen::Ptr{Ti}
-    LUbx::Ptr{Ptr{Cvoid}}
-    LUsize::Ptr{Csize_t}
-    Udiag::Ptr{Cvoid}
-    Rs::Ptr{Cdouble}
 end
 
 # ---------------------------------------------------------------------------
