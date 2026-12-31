@@ -161,7 +161,7 @@ resulting pivot order and L/U pattern, and free the KLU handles. Throws
 `SingularException` if `A` is singular.
 
 The columns in `last_columns` are eliminated last, in that order. The others come first, in
-the order of [`_amd_column_order`](@ref). The order decides the fill, and the columns that form
+the order of `_amd_column_order`. The order decides the fill, and the columns that form
 pairs. A column whose diagonal is zero for some values must come after the columns that
 fill its diagonal. The row of such a column must be zero off its diagonal in `A`. If not,
 KLU can use the row as the pivot of another column, and the plan then rejects other values.
