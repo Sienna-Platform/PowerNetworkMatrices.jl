@@ -1,17 +1,18 @@
 """
-    PardisoLinSolveCache{T}
+    PardisoLinSolveCache{T, S}
 
 The MKL Pardiso [`LinearSolverCache`](@ref), with element type `T` (`Float64` or
-`ComplexF64`). The `MKLPardisoExt` extension implements it. Load `Pardiso` to use it. MKL
-Pardiso runs on x86_64 Linux and Windows only.
+`ComplexF64`). `S` is the type of the solver object, `Pardiso.MKLPardisoSolver`. The
+`MKLPardisoExt` extension implements it. Load `Pardiso` to use it. MKL Pardiso runs on x86_64
+Linux and Windows only.
 
 The cache keeps a copy of the factored matrix, because Pardiso reads the matrix again in the
 solve phase for iterative refinement. The analysis of Pardiso depends on the values, so the
 cache makes it again after `remember_order!` and `start_sequence!`.
 """
-mutable struct PardisoLinSolveCache{T <: Union{Float64, ComplexF64}} <: PivotingCache{T}
-    # A `Pardiso.MKLPardisoSolver`. Its type is not available without the extension.
-    const ps::Any
+mutable struct PardisoLinSolveCache{T <: Union{Float64, ComplexF64}, S} <: PivotingCache{T}
+    # A `Pardiso.MKLPardisoSolver`. Its type exists only in the extension, so `S` holds it.
+    const ps::S
     # The pattern is never written after construction, so workers share it.
     const A::SparseArrays.SparseMatrixCSC{T, Int32}
     analyzed::Bool
@@ -30,7 +31,7 @@ const _PARDISO_LOCK = ReentrantLock()
 _library_lock(::PardisoLinSolveCache) = _PARDISO_LOCK
 
 Base.size(cache::PardisoLinSolveCache) = size(cache.A)
-Base.eltype(::Type{PardisoLinSolveCache{T}}) where {T} = T
+Base.eltype(::Type{<:PardisoLinSolveCache{T}}) where {T} = T
 
 function _check_matrix(
     cache::PardisoLinSolveCache,
@@ -46,7 +47,7 @@ function _check_matrix(
 end
 
 """
-    PardisoLinSolveCache(A::SparseMatrixCSC{T}) -> PardisoLinSolveCache{T}
+    PardisoLinSolveCache(A::SparseMatrixCSC{T}) -> PardisoLinSolveCache
 
 A cache for the pattern of the square sparse matrix `A`, without a factorization. Throws when
 the `Pardiso` package is not loaded or when MKL is not available on this platform.

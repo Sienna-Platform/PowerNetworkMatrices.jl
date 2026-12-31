@@ -225,7 +225,7 @@ end
             @test plan.rcond0 > 0
             for A1 in seq
                 b = randn(rng, size(A0, 1))
-                ratio = KW.lean_refactor!(vals, plan, nonzeros(A1))
+                ratio, _ = KW.lean_refactor!(vals, plan, nonzeros(A1))
                 @test ratio >= KW.LEAN_REJECT_RATIO * plan.rcond0
                 @test all(iszero, vals.work)
                 ref = _klu_static_reference(A0, A1, b)
@@ -252,15 +252,15 @@ end
     A = _lean_convection_diffusion(8)
     plan = KW._build_lean_plan(A)
     vals = KW.LeanLUValues(plan)
-    @test iszero(KW.lean_refactor!(vals, plan, zeros(nnz(A))))
+    @test KW.lean_refactor!(vals, plan, zeros(nnz(A))) == (0.0, false)
     @test all(iszero, vals.work)
     bad = copy(nonzeros(A))
     bad[1] = NaN
-    @test iszero(KW.lean_refactor!(vals, plan, bad))
+    @test KW.lean_refactor!(vals, plan, bad) == (0.0, false)
     @test all(iszero, vals.work)
     bad[1] = Inf
-    @test iszero(KW.lean_refactor!(vals, plan, bad))
-    @test KW.lean_refactor!(vals, plan, nonzeros(A)) ≈ plan.rcond0
+    @test KW.lean_refactor!(vals, plan, bad) == (0.0, false)
+    @test first(KW.lean_refactor!(vals, plan, nonzeros(A))) ≈ plan.rcond0
     @test_throws DimensionMismatch KW.lean_refactor!(vals, plan, zeros(3))
     @test_throws PNM.LinearAlgebra.SingularException KW._build_lean_plan(
         SparseArrays.spzeros(3, 3),
@@ -288,7 +288,7 @@ end
     for _ in 1:5
         A2 = copy(A)
         nonzeros(A2) .*= 1 .+ 0.2 .* randn(rng, nnz(A2))
-        @test KW.lean_refactor!(vals, plan, nonzeros(A2)) >= 1e-3
+        @test first(KW.lean_refactor!(vals, plan, nonzeros(A2))) >= 1e-3
         x = KW.lean_solve!(copy(b), plan, vals)
         PNM.factor!(cache, A2)
         @test x ≈ PNM.solve!(cache, copy(b)) rtol = 1e-10

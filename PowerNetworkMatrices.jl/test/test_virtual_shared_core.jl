@@ -73,7 +73,6 @@ end
         core.BA,
         core.A,
         core.valid_ix,
-        core.bus_to_valid_idx,
     )
 
     n_tasks = 8

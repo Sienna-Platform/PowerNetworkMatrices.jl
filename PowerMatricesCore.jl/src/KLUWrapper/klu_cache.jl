@@ -44,9 +44,9 @@ mutable struct KLULinSolveCache{
     # The held static order, empty when there is none. A plan never changes after it is
     # made; `worker_cache` reads this field from other tasks.
     @atomic held::LeanLUPlan
-    # The order of this sequence: `held` with the column exchanges `exchanged`, or empty.
+    # The order of this sequence: `held` with the column swaps `swapped`, or empty.
     active::LeanLUPlan
-    const exchanged::Vector{Tuple{Int, Int}}
+    const swapped::Vector{Tuple{Int, Int}}
     const column_seen::Vector{Bool}
     # Values of the static factor, allocated at the first static factorization.
     vals::LeanLUValues
@@ -60,7 +60,8 @@ mutable struct KLULinSolveCache{
     # Counts each change of the current factors. A reader of a copy of the factors compares
     # it to find out that the copy is stale.
     value_epoch::Int
-    # The backward error of the KLU pivots of this sequence, for the matrix that selected them.
+    # The backward error of the present KLU pivots after a probe rejection, for the matrix of that
+    # rejection. It is 0.0 after each other selection of new pivots and at each new sequence.
     error0::Float64
     const probe::ProbeBuffers{Tv}
 end
@@ -534,51 +535,80 @@ function remember_order!(
     F::KLULinSolveCache{Tv, Ti},
     A::SparseMatrixCSC{Tv, Ti};
     last_columns::AbstractVector{<:Integer} = Int[],
+    pivot_rows::AbstractVector{<:Integer} = last_columns,
 ) where {Tv, Ti}
     return _with_owner(F) do
         _check_matrix(F, A, "remember_order!")
-        _check_last_columns(Int(_dim(F)), last_columns)
-        _make_order!(F, A, last_columns)
+        _check_pivot_rows(
+            _check_last_columns(Int(_dim(F)), last_columns), last_columns, pivot_rows)
+        _make_order!(F, A, last_columns, pivot_rows)
         _begin_sequence!(F, (), false)
         return F
     end
 end
 
 # ComplexF64 has no static order.
-_make_order!(::KLULinSolveCache{ComplexF64}, ::SparseMatrixCSC, last_columns) = nothing
+_make_order!(::KLULinSolveCache{ComplexF64}, ::SparseMatrixCSC, last_columns, pivot_rows) =
+    nothing
 
+# Returns the values of the static factor of `A`, which the build of the plan computed.
 function _make_order!(
-    F::KLULinSolveCache{Float64}, A::SparseMatrixCSC{Float64}, last_columns,
+    F::KLULinSolveCache{Float64}, A::SparseMatrixCSC{Float64}, last_columns, pivot_rows,
 )
     _check_finite(nonzeros(A))
-    plan = _build_lean_plan(A, last_columns)
+    plan, vals = _build_lean_plan_and_values(A, last_columns, pivot_rows)
     @atomic F.held = plan
-    return nothing
+    return vals
 end
 
-function start_sequence!(F::KLULinSolveCache; exchange = (), fresh::Bool = false)
+# `remember_order!` and then `factor!` for the same `A`, with one fill of the values. The
+# build of the plan factors `A` in its order. When that factor is not certain to pass the
+# tests of `factor!`, `factor!` decides, so a worker cache makes the same decision.
+function remember_order_and_factor!(
+    F::KLULinSolveCache{Float64, Ti}, A::SparseMatrixCSC{Float64, Ti},
+) where {Ti}
+    kept = _with_owner(F) do
+        _check_matrix(F, A, "remember_order!")
+        vals = _make_order!(F, A, Int[], Int[])
+        _begin_sequence!(F, (), false)
+        plan = F.active
+        if !_pivots_pass(plan.rcond0, plan.rcond0) ||
+           !_errors_pass(plan.errors0, plan.errors0)
+            return false
+        end
+        F.vals = vals
+        F.value_epoch += 1
+        F.factored = true
+        return true
+    end
+    kept || factor!(F, A)
+    return F
+end
+
+function start_sequence!(F::KLULinSolveCache; swapped_columns = (), fresh::Bool = false)
     return _with_owner(F) do
-        _check_sequence!(F.column_seen, exchange, fresh)
-        _begin_sequence!(F, exchange, fresh)
+        _check_sequence!(F.column_seen, swapped_columns, fresh)
+        _begin_sequence!(F, swapped_columns, fresh)
         return F
     end
 end
 
-function _begin_sequence!(F::KLULinSolveCache, exchange, fresh::Bool)
+function _begin_sequence!(F::KLULinSolveCache, swapped_columns, fresh::Bool)
     F.factored = false
     F.value_epoch += 1
     # The KLU pivots go, so the results do not depend on the earlier sequence.
     _drop_numeric!(F)
+    F.error0 = 0.0
     held = @atomic F.held
     if fresh || iszero(held.n)
         F.active = _NO_LEAN_PLAN
     else
-        _install_exchange!(F, held, exchange)
+        _install_swaps!(F, held, swapped_columns)
     end
     return nothing
 end
 
-# The one exchange rule: columns `a` and `b` exchange places only if they have the same
+# The one swap rule: columns `a` and `b` swap places only if they have the same
 # pattern.
 function _same_column_pattern(plan::LeanLUPlan, a::Integer, b::Integer)
     cp = plan.a_colptr
@@ -588,13 +618,13 @@ function _same_column_pattern(plan::LeanLUPlan, a::Integer, b::Integer)
     return view(plan.a_rowval, ra) == view(plan.a_rowval, rb)
 end
 
-# True when `F.active` is `held` with the pairs of `exchange`. `p` is shared by a plan and
-# its exchanged forms, so it identifies the held order.
-function _exchange_installed(F::KLULinSolveCache, held::LeanLUPlan, exchange)
+# True when `F.active` is `held` with the pairs of `swapped_columns`. `p` is shared by a plan and
+# its swapped forms, so it identifies the held order.
+function _swaps_installed(F::KLULinSolveCache, held::LeanLUPlan, swapped_columns)
     F.active.p === held.p || return false
-    applied = F.exchanged
+    applied = F.swapped
     k = 0
-    for (a, b) in exchange
+    for (a, b) in swapped_columns
         _same_column_pattern(held, a, b) || continue
         k += 1
         (k <= length(applied) && applied[k] == (Int(a), Int(b))) || return false
@@ -602,29 +632,32 @@ function _exchange_installed(F::KLULinSolveCache, held::LeanLUPlan, exchange)
     return k == length(applied)
 end
 
-function _install_exchange!(F::KLULinSolveCache, held::LeanLUPlan, exchange)
-    _exchange_installed(F, held, exchange) && return nothing
+function _install_swaps!(F::KLULinSolveCache, held::LeanLUPlan, swapped_columns)
+    _swaps_installed(F, held, swapped_columns) && return nothing
     if F.active.p !== held.p
         F.vals = _NO_LEAN_VALUES
     end
-    empty!(F.exchanged)
-    if isempty(exchange)
+    empty!(F.swapped)
+    if isempty(swapped_columns)
         F.active = held
         return nothing
     end
     q = copy(held.q)
-    for (a, b) in exchange
+    qinv = copy(held.qinv)
+    for (a, b) in swapped_columns
         _same_column_pattern(held, a, b) || continue
-        ia = findfirst(==(a), q)
-        ib = findfirst(==(b), q)
+        ia = qinv[a]
+        ib = qinv[b]
         q[ia] = b
         q[ib] = a
-        push!(F.exchanged, (Int(a), Int(b)))
+        qinv[a] = ib
+        qinv[b] = ia
+        push!(F.swapped, (Int(a), Int(b)))
     end
-    if isempty(F.exchanged)
+    if isempty(F.swapped)
         F.active = held
     else
-        F.active = _with_column_order(held, q)
+        F.active = _with_column_order(held, q, qinv)
     end
     return nothing
 end
@@ -645,7 +678,7 @@ function factor!(
         # A `NaN` that reaches no pivot passes the pivot test.
         _check_finite(nzval)
         if F.numeric != C_NULL
-            _kept_factor!(F, A) && return Pivoting.REUSED
+            return _kept_factor!(F, A)
         elseif !iszero(F.active.n)
             _static_factor!(F, A) && return Pivoting.REUSED
         else
@@ -672,14 +705,16 @@ function _static_factor!(F::KLULinSolveCache{Float64}, A::SparseMatrixCSC{Float6
     if F.vals === _NO_LEAN_VALUES
         F.vals = LeanLUValues(plan)
     end
-    ratio = lean_refactor!(F.vals, plan, nonzeros(A))
+    ratio, dominant = lean_refactor!(F.vals, plan, nonzeros(A))
     _pivots_pass(ratio, plan.rcond0) || return false
     F.factored =
-        _pivots_dominate(F.vals, plan) ||
+        dominant ||
         _errors_pass(_static_errors!(F.probe, F.vals, plan, A), plan.errors0)
     return F.factored
 end
 
+# A probe rejection measures `error0` of the new pivots: the matrix can have a larger error
+# with each choice of pivots.
 function _kept_factor!(
     F::KLULinSolveCache{Tv, Ti}, A::SparseMatrixCSC{Tv, Ti},
 ) where {Tv, Ti}
@@ -689,11 +724,18 @@ function _kept_factor!(
         Tv, Ti, pointer(F.colptr), pointer(F.rowval), pointer(nzval),
         F.symbolic, F.numeric, common,
     )
-    isone(ok) || return false
-    r = _rcond!(F)
-    _pivots_pass(r, F.baseline) || return false
-    F.factored = _errors_pass(_kept_error!(F, A), F.error0)
-    return F.factored
+    if isone(ok) && _pivots_pass(_rcond!(F), F.baseline)
+        if _errors_pass(_kept_error!(F, A), F.error0)
+            F.factored = true
+            return Pivoting.REUSED
+        end
+        _new_pivots!(F, A)
+        F.error0 = _kept_error!(F, A)
+        F.factored = true
+        return Pivoting.REPLACED
+    end
+    _new_pivots!(F, A)
+    return Pivoting.REPLACED
 end
 
 function _analyze!(cache::KLULinSolveCache{Tv, Ti}) where {Tv, Ti}
@@ -728,19 +770,21 @@ function _new_pivots!(
     F.factored = true
     r < eps(Float64) && _probe_new_pivots!(F, A)
     F.error0 = 0.0
-    F.error0 = _kept_error!(F, A)
-    F.factored = true
     return nothing
 end
 
-# The backward error of the KLU factors in `F`. `F` is not factored after the call, also when the
-# solve throws.
+# The backward error of the KLU factors in `F`. `F` is not factored after the call. When the
+# probe throws, no KLU factor stays.
 function _kept_error!(F::KLULinSolveCache, A::SparseMatrixCSC)
     F.factored = true
+    measured = false
     try
-        return backward_error!(Base.Fix1(solve!, F), F.probe, A, Returns(1.0))
+        error = backward_error!(Base.Fix1(solve!, F), F.probe, A, Returns(1.0))
+        measured = true
+        return error
     finally
         F.factored = false
+        measured || _drop_numeric!(F)
     end
 end
 
@@ -825,10 +869,12 @@ end
 # True when `L`, `U`, `p`, `q` and `Rs` describe the whole current factorization: a static
 # factor, or a KLU numeric factorization of one BTF block.
 function _has_single_block(cache::KLULinSolveCache{Float64, Ti})::Bool where {Ti}
-    cache.factored || return false
-    cache.numeric == C_NULL && return true
-    head = GC.@preserve cache unsafe_load(Ptr{KluSymbolicHead{Ti}}(cache.symbolic))
-    return isone(head.nblocks) && iszero(head.nzoff)
+    return _with_owner(cache) do
+        cache.factored || return false
+        cache.numeric == C_NULL && return true
+        head = GC.@preserve cache unsafe_load(Ptr{KluSymbolicHead{Ti}}(cache.symbolic))
+        return isone(head.nblocks) && iszero(head.nzoff)
+    end
 end
 
 """

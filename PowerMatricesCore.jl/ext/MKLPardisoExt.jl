@@ -116,7 +116,7 @@ function _new_cache(
     # real and complex A.
     Pardiso.fix_iparm!(ps, :N)
     matrix = SparseMatrixCSC(n, n, colptr, rowval, zeros(T, length(rowval)))
-    return PMC.PardisoLinSolveCache{T}(
+    return PMC.PardisoLinSolveCache{T, typeof(ps)}(
         ps, matrix, false, false, T[], Matrix{T}(undef, 0, 0), zeros(Bool, n),
         PMC._probe_buffers(T, n)..., Threads.Atomic{UInt}(0),
     )

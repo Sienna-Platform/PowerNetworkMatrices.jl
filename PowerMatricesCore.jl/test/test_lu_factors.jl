@@ -465,6 +465,17 @@ end
         @test _lu_err(f2, A2) < 1e-12
         @test iszero(_lu_measure_extract_alloc(ex, c))
 
+        # Each factor is checked, not the sum of the two lengths.
+        L, U = f2.L, f2.U
+        saved = copy(SparseArrays.nonzeros(L)), copy(SparseArrays.nonzeros(U))
+        resize!(SparseArrays.nonzeros(L), length(saved[1]) - 1)
+        resize!(SparseArrays.nonzeros(U), length(saved[2]) + 1)
+        @test_throws DimensionMismatch KW.extract_lu_factors!(ex, c)
+        resize!(SparseArrays.nonzeros(L), length(saved[1]))
+        resize!(SparseArrays.nonzeros(U), length(saved[2]))
+        copyto!(SparseArrays.nonzeros(L), saved[1])
+        copyto!(SparseArrays.nonzeros(U), saved[2])
+
         # selected_tsolve! on lean factors matches a dense transposed solve.
         rows = sort(Random.randperm(Random.MersenneTwister(13), n)[1:20])
         B = SparseArrays.sprand(Random.MersenneTwister(12), n, 16, 0.03)
@@ -475,7 +486,7 @@ end
         Xref = (transpose(Matrix(A2)) \ Matrix(B))[rows, :]
         @test maximum(abs, X - Xref) <= 1e-10 * maximum(abs, Xref)
 
-        # An exchange changes the pivot order: cold miss, old solve throws.
+        # A swap changes the pivot order: cold miss, old solve throws.
         D = SparseArrays.SparseMatrixCSC{Float64, Ti}(
             SparseArrays.sparse([4.0 1 0.5 0.2; 1 5 0.3 0.1; 0.5 0.3 6 1; 0.2 0.1 1 7]),
         )
@@ -487,7 +498,7 @@ end
         Bd = SparseArrays.sparse(Float64[1 0; 0 1; 0 0; 0 0])
         Xd = zeros(2, 2)
         plan = cd.active
-        PMC.start_sequence!(cd; exchange = [(1, 2)])
+        PMC.start_sequence!(cd; swapped_columns = [(1, 2)])
         @test cd.active.q != plan.q
         @test PMC.factor!(cd, D) == PMC.Pivoting.REUSED
         fd2 = KW.extract_lu_factors!(exd, cd)

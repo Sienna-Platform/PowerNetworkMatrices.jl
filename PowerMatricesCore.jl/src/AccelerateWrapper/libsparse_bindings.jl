@@ -367,6 +367,15 @@ function _sparse_cleanup_symbolic!(symbolic::SparseOpaqueSymbolicFactorization)
     return nothing
 end
 
+# Increment the reference count of a valid symbolic handle so a worker cache can share it.
+function _sparse_retain_symbolic(
+    symbolic::SparseOpaqueSymbolicFactorization,
+)::SparseOpaqueSymbolicFactorization
+    return @ccall LIBSPARSE._Z12SparseRetain33SparseOpaqueSymbolicFactorization(
+        symbolic::SparseOpaqueSymbolicFactorization,
+    )::SparseOpaqueSymbolicFactorization
+end
+
 # Translate libSparse status codes into Julia exceptions. Singular and
 # parameter-error are the most common; the rest fall through to a generic
 # `error`.

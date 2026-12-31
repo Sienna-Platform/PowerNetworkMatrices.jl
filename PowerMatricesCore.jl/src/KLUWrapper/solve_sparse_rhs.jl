@@ -5,7 +5,8 @@ const SPARSE_RHS_DEFAULT_BLOCK = 64
 
 Solve `A · X = B` for a `SparseMatrixCSC` right-hand side, writing the result
 into `out`. Empty columns of `B` are not solved — `out`'s corresponding
-columns are filled with zeros. Non-empty columns within each chunk of `block`
+columns get zeros; every other column gets its solution, so `out` needs no
+initial values. Non-empty columns within each chunk of `block`
 consecutive RHS columns are packed into a dense scratch and solved
 together. `out` may be any `AbstractMatrix{Tv}` with shape
 `(cache.n, size(B,2))`, including a view into a larger matrix. For an
@@ -39,29 +40,34 @@ function solve_sparse!(
                 ),
             )
 
+        Base.require_one_based_indexing(out)
         nb = size(B, 2)
         nb == 0 && return out
-        fill!(out, zero(Tv))
+        # A new name: an assignment to `block` would box it in this closure.
+        width = min(block, nb)
 
         Browval = rowvals(B)
         Bnzval = nonzeros(B)
 
-        _ensure_scratch!(cache, block)
+        _ensure_scratch!(cache, width)
         scratch = cache.scratch
         col_map = cache.col_map
 
         j_start = 1
         @inbounds while j_start <= nb
-            j_end = min(j_start + block - 1, nb)
+            j_end = min(j_start + width - 1, nb)
 
             # Expand non-empty columns of `B[:, j_start:j_end]` into dense columns
             # of `scratch`, recording the original column index of each packed
-            # column in `col_map`. Structurally empty columns are skipped (their
-            # solve output is already zero from the `fill!(out, ...)` above).
+            # column in `col_map`. A structurally empty column is not solved; its
+            # column of `out` gets zeros. Every other column of `out` gets its solution.
             npack = 0
             for j in j_start:j_end
                 rng = nzrange(B, j)
-                isempty(rng) && continue
+                if isempty(rng)
+                    fill!(view(out, :, j), zero(Tv))
+                    continue
+                end
                 npack += 1
                 col_map[npack] = j
                 fill!(view(scratch, :, npack), zero(Tv))

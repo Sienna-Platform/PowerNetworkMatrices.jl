@@ -477,10 +477,9 @@ function _extract_lean!(
     if ex.cache_ref.value === cache && ex.lean_plan === plan
         n = Int(plan.n)
         _check_buffer_len(
-            "ex.factors L and U nonzeros",
-            length(nonzeros(ex.factors.L)) + length(nonzeros(ex.factors.U)),
-            length(vals.l) + length(vals.u) + 2n,
-        )
+            "ex.factors.L.nzval", length(nonzeros(ex.factors.L)), length(vals.l) + n)
+        _check_buffer_len(
+            "ex.factors.U.nzval", length(nonzeros(ex.factors.U)), length(vals.u) + n)
         _check_buffer_len("ex.factors.Rs", length(ex.factors.Rs), n)
         _fill_lean_values!(ex.factors, plan, vals)
         return ex.factors
@@ -512,7 +511,7 @@ with zero allocations. A warm hit needs an unchanged factor pattern and
 permutations:
 - KLU source: the same `cache`, the same `factor_epoch`, and the previous
   extraction also used KLU.
-- Static source: the same `cache`, the same held order and the same `exchange`.
+- Static source: the same `cache`, the same held order and the same `swapped_columns`.
 
 Any other call is a cold miss: it allocates new buffers and replaces
 `ex.factors`. A cold miss empties `Rs` of the replaced factors, so a

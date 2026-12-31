@@ -1902,3 +1902,7 @@ function fresh_factor!(F, A)
     PNM.factor!(F, A)
     return F
 end
+
+# The second type parameter of the cache exists only when `Pardiso` is loaded.
+_is_pardiso_cache(::Any, ::Type) = false
+_is_pardiso_cache(::PNM.PardisoLinSolveCache{T}, ::Type{T}) where {T} = true

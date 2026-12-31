@@ -15,8 +15,6 @@ mutable struct AAFactorCache{T <: Union{Float64, ComplexF64}} <: PivotingCache{T
     # so workers share it.
     const columnStarts::Vector{Clong}
     const rowIndices::Vector{Cint}
-    # A copy of the values of the last factored matrix.
-    const nzval::Vector{T}
     const n::Int
     symbolic::SparseOpaqueSymbolicFactorization
     numeric::SparseOpaqueFactorization_t
@@ -61,21 +59,20 @@ function AAFactorCache(
 ) where {T <: Union{Float64, ComplexF64}}
     n = size(A, 1)
     n == size(A, 2) || throw(DimensionMismatch("matrix must be square; got $(size(A))"))
-    columnStarts = Clong.(getcolptr(A) .- 1)
-    rowIndices = Cint.(rowvals(A) .- 1)
-    return _new_aa_cache(T, columnStarts, rowIndices, n, scaling)
+    columnStarts = Clong[c - 1 for c in getcolptr(A)]
+    rowIndices = Cint[r - 1 for r in rowvals(A)]
+    return _new_aa_cache(T, columnStarts, rowIndices, n, scaling, _null_symbolic())
 end
 
 function _new_aa_cache(
     ::Type{T}, columnStarts::Vector{Clong}, rowIndices::Vector{Cint}, n::Int,
-    scaling::SparseScaling_t,
+    scaling::SparseScaling_t, symbolic::SparseOpaqueSymbolicFactorization,
 ) where {T}
     cache = AAFactorCache{T}(
         columnStarts,
         rowIndices,
-        Vector{T}(undef, length(rowIndices)),
         n,
-        _null_symbolic(),
+        symbolic,
         _null_factorization(),
         Matrix{T}(undef, 0, 0),
         Int[],
@@ -90,7 +87,16 @@ function _new_aa_cache(
 end
 
 function worker_cache(F::AAFactorCache{T}) where {T}
-    return _new_aa_cache(T, F.columnStarts, F.rowIndices, F.n, F.scaling)
+    # Lock the library (not `F.owner`) so a second task can call `worker_cache(F)` while another
+    # task owns `F`, without racing against `_analyze!` or `_free_handles!`.
+    symbolic = @lock _ACCELERATE_LOCK begin
+        if F.symbolic.status == SparseStatusOk
+            _sparse_retain_symbolic(F.symbolic)
+        else
+            _null_symbolic()
+        end
+    end
+    return _new_aa_cache(T, F.columnStarts, F.rowIndices, F.n, F.scaling, symbolic)
 end
 
 function _check_matrix(cache::AAFactorCache, A::SparseMatrixCSC, op::AbstractString)
@@ -129,7 +135,7 @@ end
 
 # Build the libSparse `SparseMatrixStructure` view that points into the
 # cache's owned arrays. Always marked `ATT_ORDINARY` — the LU path treats
-# `cache.nzval` as the full matrix with no symmetry assumed.
+# `nzval` as the full matrix with no symmetry assumed.
 function _structure_view(cache::AAFactorCache)
     return SparseMatrixStructure(
         Cint(cache.n),
@@ -141,8 +147,8 @@ function _structure_view(cache::AAFactorCache)
     )
 end
 
-function _matrix_view(cache::AAFactorCache{T}) where {T}
-    return SparseMatrix_t{T}(_structure_view(cache), pointer(cache.nzval))
+function _matrix_view(cache::AAFactorCache{T}, nzval::Vector{T}) where {T}
+    return SparseMatrix_t{T}(_structure_view(cache), pointer(nzval))
 end
 
 # --- factorization ----------------------------------------------------------
@@ -158,7 +164,7 @@ end
 _drop_analysis!(cache::AAFactorCache) = _drop_factor!(cache)
 
 function _analyze!(cache::AAFactorCache{T}) where {T}
-    sym = _sparse_symbolic_factor(
+    sym = GC.@preserve cache _sparse_symbolic_factor(
         T,
         SparseFactorizationLU,
         _structure_view(cache),
@@ -176,10 +182,10 @@ end
 
 function _numeric_factor!(cache::AAFactorCache{T}, A::SparseMatrixCSC{T}) where {T}
     cache.symbolic.status == SparseStatusOk || _analyze!(cache)
-    copyto!(cache.nzval, nonzeros(A))
-    num = _sparse_numeric_factor(
+    nzval = nonzeros(A)
+    num = GC.@preserve cache nzval _sparse_numeric_factor(
         cache.symbolic,
-        _matrix_view(cache),
+        _matrix_view(cache, nzval),
         SparseNumericFactorOptions(cache.scaling),
     )
     if num.status != SparseStatusOk

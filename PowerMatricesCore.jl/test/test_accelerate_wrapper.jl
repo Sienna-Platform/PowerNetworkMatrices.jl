@@ -263,3 +263,147 @@ end
     end
     @test detected
 end
+
+@testset "AccelerateWrapper: solve! validates column stride on StridedMatrix views" begin
+    PMC._has_apple_accelerate_backend() || return
+    Random.seed!(_AA_TEST_SEED + 3)
+    n = 30
+    A = _random_unsymmetric(n)
+    cache = aa_factored(A)
+    B = randn(n, 3)
+    ref = Matrix(A) \ B
+
+    # Padded rows (stride(view, 2) > n): valid and exact.
+    pad = fill(NaN, n + 4, 3)
+    pad[2:(n + 1), :] .= B
+    V_pad = view(pad, 2:(n + 1), :)
+    PMC.AccelerateWrapper.solve!(cache, V_pad)
+    @test V_pad ≈ ref atol = 1e-10
+    @test all(isnan, pad[1, :]) && all(isnan, pad[(n + 2):end, :])
+
+    # Strided columns (stride(view, 2) == 2n): valid and exact.
+    wide = fill(NaN, n, 6)
+    wide[:, 1:2:5] .= B
+    V_stride = view(wide, :, 1:2:5)
+    PMC.AccelerateWrapper.solve!(cache, V_stride)
+    @test V_stride ≈ ref atol = 1e-10
+    @test all(isnan, wide[:, 2:2:6])
+
+    # Reversed columns (stride(view, 2) == -n < n): rejected before libSparse.
+    rev = copy(B)
+    V_rev = view(rev, :, 3:-1:1)
+    @test_throws ArgumentError PMC.AccelerateWrapper.solve!(cache, V_rev)
+end
+
+@testset "AccelerateWrapper: worker_cache retains symbolic analysis safely" begin
+    PMC._has_apple_accelerate_backend() || return
+    Random.seed!(_AA_TEST_SEED + 4)
+    n = 120
+    A1 = _random_unsymmetric(n)
+    A2 = SparseArrays.SparseMatrixCSC(
+        n, n, copy(SparseArrays.getcolptr(A1)), copy(SparseArrays.rowvals(A1)),
+        SparseArrays.nonzeros(A1) .* 1.1,
+    )
+
+    parent = aa_factored(A1)
+    worker = PMC.worker_cache(parent)
+    @test worker.symbolic.status == PMC.AccelerateWrapper.SparseStatusOk
+    @test worker.symbolic.factorization == parent.symbolic.factorization
+    @test !PMC.is_factored(worker)
+
+    # Finalizing parent must not invalidate worker's retained symbolic handle.
+    finalize(parent)
+    PMC.factor!(worker, A2)
+    b = randn(n)
+    x = copy(b)
+    PMC.solve!(worker, x)
+    @test isapprox(A2 * x, b; rtol = 1e-9)
+
+    # Finalizing worker must not invalidate parent's symbolic handle either.
+    parent2 = aa_factored(A1)
+    worker2 = PMC.worker_cache(parent2)
+    finalize(worker2)
+    PMC.factor!(parent2, A2)
+    x2 = copy(b)
+    PMC.solve!(parent2, x2)
+    @test isapprox(A2 * x2, b; rtol = 1e-9)
+    finalize(parent2)
+end
+
+@testset "AccelerateWrapper: factor! does not retain A's nzval after return" begin
+    PMC._has_apple_accelerate_backend() || return
+    Random.seed!(_AA_TEST_SEED + 5)
+    n = 100
+    A = _random_unsymmetric(n)
+    A_ref = copy(A)
+    cache = aa_factored(A)
+    fill!(SparseArrays.nonzeros(A), NaN)
+
+    b = randn(n)
+    x = copy(b)
+    PMC.solve!(cache, x)
+    @test isapprox(A_ref * x, b; rtol = 1e-9)
+end
+
+@testset "AccelerateWrapper: solve_sparse! bounds workspace, skips scratch, supports ComplexF64" begin
+    PMC._has_apple_accelerate_backend() || return
+    Random.seed!(_AA_TEST_SEED + 6)
+    n = 200
+    A = _random_unsymmetric(n)
+    cache = aa_factored(A)
+
+    # 1-column RHS must not size workspace or scratch to default block = 64.
+    B1 = SparseArrays.sprandn(n, 1, 0.05)
+    B1[1, 1] = 1.0
+    out1 = fill(NaN, n, 1)
+    PMC.solve_sparse!(cache, B1, out1)
+    @test out1 ≈ Matrix(A) \ Matrix(B1) atol = 1e-10
+    @test size(cache.scratch, 2) == 0
+    ws_for_1 = cld(PMC.AccelerateWrapper._solve_workspace_bytes(cache.numeric, 1), 8)
+    ws_for_64 = cld(PMC.AccelerateWrapper._solve_workspace_bytes(cache.numeric, 64), 8)
+    @test length(cache.solve_workspace) == max(ws_for_1, 1)
+    @test length(cache.solve_workspace) < ws_for_64
+
+    # Warm in-place solve (no empty columns) allocates 0 bytes and leaves scratch empty.
+    B_full = SparseArrays.sprandn(n, 10, 0.05)
+    for j in 1:10
+        B_full[j, j] = 1.0
+    end
+    out_full = Matrix{Float64}(undef, n, 10)
+    PMC.solve_sparse!(cache, B_full, out_full; block = 4)
+    @test out_full ≈ Matrix(A) \ Matrix(B_full) atol = 1e-10
+    @test size(cache.scratch, 2) == 0
+    @test (@allocated PMC.solve_sparse!(cache, B_full, out_full; block = 4)) == 0
+
+    # Warm solve with empty columns uses bounded scratch and allocates 0 bytes.
+    B_mixed = copy(B_full)
+    B_mixed[:, 3] .= 0.0
+    SparseArrays.dropzeros!(B_mixed)
+    out_mixed = fill(NaN, n, 10)
+    PMC.solve_sparse!(cache, B_mixed, out_mixed; block = 4)
+    @test out_mixed ≈ Matrix(A) \ Matrix(B_mixed) atol = 1e-10
+    @test all(iszero, out_mixed[:, 3])
+    @test size(cache.scratch, 2) == 4
+    @test (@allocated PMC.solve_sparse!(cache, B_mixed, out_mixed; block = 4)) == 0
+
+    # Reversed-column view on solve_sparse! falls back safely to packed scratch.
+    rev_out = fill(NaN, n, 10)
+    rev_view = view(rev_out, :, 10:-1:1)
+    PMC.solve_sparse!(cache, B_full, rev_view; block = 4)
+    @test rev_view ≈ Matrix(A) \ Matrix(B_full) atol = 1e-10
+
+    # ComplexF64 sparse RHS solve (including an empty column) works via AccelerateWrapper.
+    Ac = SparseArrays.sparse(A + 0.5im * LinearAlgebra.I)
+    cache_c = aa_factored(Ac)
+    Bc = SparseArrays.sprandn(ComplexF64, n, 6, 0.05)
+    for j in 1:6
+        Bc[j, j] = 1.0 + 0.5im
+    end
+    Bc[:, 2] .= 0.0
+    SparseArrays.dropzeros!(Bc)
+    out_c = fill(NaN + NaN * im, n, 6)
+    PMC.solve_sparse!(cache_c, Bc, out_c; block = 4)
+    @test out_c ≈ Matrix(Ac) \ Matrix(Bc) atol = 1e-10
+    @test all(iszero, out_c[:, 2])
+    @test (@allocated PMC.solve_sparse!(cache_c, Bc, out_c; block = 4)) == 0
+end

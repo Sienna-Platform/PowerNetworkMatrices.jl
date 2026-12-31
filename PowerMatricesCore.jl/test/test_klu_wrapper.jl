@@ -530,3 +530,32 @@ end
     finalize(F)
     @test !PMC.is_factored(F)
 end
+
+@testset "KLU wrapper: column stride of a right side ($Tv, $label)" for (Tv, label, hold) in
+                                                                        (
+    (Float64, "KLU factor", false),
+    (Float64, "held order", true),
+    (ComplexF64, "KLU factor", false),
+)
+    n = 20
+    rng = Random.MersenneTwister(5)
+    A = SparseArrays.sparse(
+        SparseArrays.sprand(rng, Tv, n, n, 0.15) + 10.0 * LinearAlgebra.I)
+    F = PMC.LinearSolverCache(PMC.KLUSolver(), A)
+    hold && PMC.remember_order!(F, A)
+    PMC.factor!(F, A)
+    B = rand(rng, Tv, n, 3)
+    for (op!, M) in ((PMC.solve!, Matrix(A)), (PMC.tsolve!, Matrix(transpose(A))))
+        for (rows, cols) in ((n + 2, 1:3), (n, 1:2:5), (n, 4:-1:4))
+            parent = rand(rng, Tv, rows, 5)
+            X = view(parent, 1:n, cols)
+            X .= view(B, :, 1:length(cols))
+            expected = copy(parent)
+            view(expected, 1:n, cols) .= M \ view(B, :, 1:length(cols))
+            op!(F, X)
+            @test parent ≈ expected rtol = 1e-10
+        end
+        parent = rand(rng, Tv, n, 3)
+        @test_throws ArgumentError op!(F, view(parent, :, 3:-1:1))
+    end
+end

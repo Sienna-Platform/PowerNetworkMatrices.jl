@@ -33,8 +33,10 @@ Factor `A`, which has the pattern of `F`:
 
 Only KLU reuses pivots. The other backends always return `FRESH`.
 
-A sparse QR cache accepts a singular matrix: `solve!` then gives a least-squares solution. For the
-other backends, these rules apply.
+A sparse QR cache accepts a singular matrix: `solve!` then gives a basic solution, where the
+unknowns of the dropped columns are zero. It is not the solution with the smallest norm.
+`LinearAlgebra.rank(F)` returns the number of columns that the factorization kept. For the other
+backends, these rules apply.
 
 `A` is singular when a pivot is exactly zero, or when a probe solve fails: `A x = A v` for a
 known `v` must return `v`. KLU probes new pivots only with a ratio below `eps(Float64)`, so it
@@ -43,10 +45,12 @@ can reject a regular matrix whose rows and columns both have scales that differ 
 matrix with a condition number above about 1e11 to 1e12. A matrix that is singular within
 rounding can still pass: a caller that needs an accuracy checks the residual.
 
-KLU also tests reused pivots with a probe solve. It compares the backward error of each row with
-the error of the factorization that selected the pivots, and selects new pivots when the error is
-larger. A held order needs the probe solve only when a pivot is much smaller than another value
-of its row or column.
+KLU also tests reused pivots with a probe solve. It rejects each backward error above 1e-6, and
+an error above the larger of 1e-10 and 10 times the error that the present pivots had after an
+earlier rejection, or for the matrix of the held order. It then selects new pivots. With kept
+KLU pivots, the probe solve runs in each call that passes the pivot ratio test. With a held
+order, it runs only when a pivot is more than 5e5 times smaller than another value of its row or
+column.
 
 Throws `DimensionMismatch` or `ArgumentError` for another size or pattern, and the present
 factor stays. Throws `ArgumentError` for a `NaN` or `Inf` in `A`, and `SingularException`
@@ -57,28 +61,35 @@ there is no held order for the sequence.
 function factor! end
 
 """
-    remember_order!(F, A; last_columns = Int[]) -> F
+    remember_order!(F, A; last_columns = Int[], pivot_rows = last_columns) -> F
 
 Make an elimination order from `A` and hold it in `F`. It replaces the held order. The
 columns in `last_columns` are eliminated last, in that order; the other columns come first.
-`F` is not factored after the call, and a new sequence starts.
+A list with each column once is the exact order, and the caller owns it. `F` is not factored
+after the call, and a new sequence starts.
+
+`pivot_rows[k]` is the row to prefer as the pivot of `last_columns[k]`: a permutation of
+`last_columns`. The default is the diagonal, also for the other columns. The values of `A` decide:
+a preferred entry below 0.001 times the largest entry of its column loses to that entry.
 
 Only a `Float64` KLU cache holds an order. The others only check the arguments. Throws
-`ArgumentError` for an index out of range or a duplicate in `last_columns`, and
-`SingularException` when a pivot of `A` is exactly zero; the earlier held order then stays.
+`ArgumentError` for an index out of range or a duplicate in `last_columns`, for `pivot_rows` that
+are not a permutation of it, and
+`SingularException` when a pivot of `A` is exactly zero, or when the reciprocal of a pivot is not
+finite; the earlier held order then stays.
 """
 function remember_order! end
 
 """
-    start_sequence!(F; exchange = (), fresh = false) -> F
+    start_sequence!(F; swapped_columns = (), fresh = false) -> F
 
 Start the matrices of one solve on the held order. The results then depend only on this order,
 the arguments and the matrices that follow. `F` is not factored after the call. On Accelerate, two
 factorizations of one matrix can differ in the last bits, because the library uses several threads.
 
-`exchange` lists pairs of columns that exchange their roles until the next sequence. A pair
+`swapped_columns` lists pairs of columns that swap their roles until the next sequence. A pair
 whose columns differ in pattern stays in place; the pivot test judges the result.
-`fresh = true` ignores the held order for this sequence, and takes no `exchange`.
+`fresh = true` ignores the held order for this sequence, and takes no `swapped_columns`.
 """
 function start_sequence! end
 
@@ -94,7 +105,8 @@ function worker_cache end
     solve!(F, B) -> B
 
 Solve `A * X = B` in place, with the factor of `A` in `F`. Throws `ErrorException` when `F`
-has no factor.
+has no factor. A matrix `B` needs unit stride down its columns and, with several columns, a
+column stride of at least `size(B, 1)`; another stride throws `ArgumentError`.
 """
 function solve! end
 
@@ -133,7 +145,9 @@ end
 """
     solve_sparse!(F, B, out) -> out
 
-Solve `A * X = B` for a sparse `B` into the dense `out`.
+Solve `A * X = B` for a sparse `B` into the dense `out`. A sparse QR cache can have more rows
+than columns. Then `out` has the size `(size(F, 2), size(B, 2))`, and the result is the
+least-squares solution. That method allocates the dense right side.
 """
 function solve_sparse! end
 
@@ -201,12 +215,16 @@ function _check_finite(nzval::AbstractVector{T}) where {T}
 end
 
 # `seen[c]` is true for the columns in `last_columns`.
-function _check_last_columns(n::Int, last_columns::AbstractVector{<:Integer})
+function _check_last_columns(
+    n::Int,
+    last_columns::AbstractVector{<:Integer},
+    name::AbstractString = "last_columns",
+)
     seen = falses(n)
     for c in last_columns
         (1 <= c <= n && !seen[c]) || throw(
             ArgumentError(
-                "last_columns: $c is a duplicate or outside 1:$n.",
+                "$name: $c is a duplicate or outside 1:$n.",
             ),
         )
         seen[c] = true
@@ -214,13 +232,26 @@ function _check_last_columns(n::Int, last_columns::AbstractVector{<:Integer})
     return seen
 end
 
+function _check_pivot_rows(
+    is_last::BitVector,
+    last_columns::AbstractVector{<:Integer},
+    pivot_rows::AbstractVector{<:Integer},
+)
+    pivot_rows === last_columns && return
+    if length(pivot_rows) != length(last_columns) ||
+       _check_last_columns(length(is_last), pivot_rows, "pivot_rows") != is_last
+        throw(ArgumentError("pivot_rows must be a permutation of last_columns."))
+    end
+    return
+end
+
 # `seen` is scratch with one entry for each column.
-function _check_sequence!(seen::Vector{Bool}, exchange, fresh::Bool)
-    fresh && !isempty(exchange) &&
-        throw(ArgumentError("start_sequence!: fresh = true takes no exchange."))
+function _check_sequence!(seen::Vector{Bool}, swapped_columns, fresh::Bool)
+    fresh && !isempty(swapped_columns) &&
+        throw(ArgumentError("start_sequence!: fresh = true takes no swapped_columns."))
     n = length(seen)
     fill!(seen, false)
-    for (a, b) in exchange
+    for (a, b) in swapped_columns
         (1 <= a <= n && 1 <= b <= n) || throw(
             ArgumentError("start_sequence!: the pair ($a, $b) is outside 1:$n."),
         )
@@ -355,18 +386,20 @@ function remember_order!(
     F::PivotingCache{T},
     A::SparseArrays.SparseMatrixCSC{T};
     last_columns::AbstractVector{<:Integer} = Int[],
+    pivot_rows::AbstractVector{<:Integer} = last_columns,
 ) where {T}
     return _in_library(F) do
         _check_matrix(F, A, "remember_order!")
-        _check_last_columns(size(A, 2), last_columns)
+        _check_pivot_rows(
+            _check_last_columns(size(A, 2), last_columns), last_columns, pivot_rows)
         _drop_analysis!(F)
         return F
     end
 end
 
-function start_sequence!(F::PivotingCache; exchange = (), fresh::Bool = false)
+function start_sequence!(F::PivotingCache; swapped_columns = (), fresh::Bool = false)
     return _in_library(F) do
-        _check_sequence!(F.column_seen, exchange, fresh)
+        _check_sequence!(F.column_seen, swapped_columns, fresh)
         _drop_analysis!(F)
         return F
     end

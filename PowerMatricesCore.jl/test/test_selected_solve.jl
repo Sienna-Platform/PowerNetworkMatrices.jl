@@ -176,6 +176,33 @@ end
     @test all(iszero, X[:, 3])
 end
 
+@testset "selected_tsolve!: blocks of columns equal one column at a time" begin
+    n = 200
+    A = _ss_matrix(n)
+    f = PMC.KLUWrapper.extract_lu_factors(A)
+    rows = _ss_rows(n)
+    s = PMC.KLUWrapper.SelectedRowsSolve(f, rows)
+    ws = PMC.KLUWrapper.SelectedRowsWorkspace(s)
+    # 1 to 3 columns use the column kernel; 16 is one full block; 17, 33 and 40 leave a tail.
+    for m in (1, 3, 4, 5, 16, 17, 33, 40)
+        Bd = Matrix(_ss_rhs(n, m))
+        Bd[:, 1] .= 0.0
+        Bd[:, m] .= 0.0
+        Bd[:, div(m, 2) + 1] .= 0.0
+        B = SparseArrays.sparse(Bd)
+        X = fill(NaN, length(rows), m)
+        PMC.KLUWrapper.selected_tsolve!(X, s, B, ws)
+        @test _matches_dense_reference(X, A, B, rows)
+        for j in 1:m
+            xj = fill(NaN, length(rows), 1)
+            PMC.KLUWrapper.selected_tsolve!(xj, s, B[:, j:j], ws)
+            @test X[:, j] == xj[:, 1]
+        end
+        @test all(iszero, ws.w) && all(iszero, ws.v) && all(iszero, ws.block)
+        @test iszero(_measure_tsolve_alloc(X, s, B, ws))
+    end
+end
+
 @testset "selected_tsolve!: Int32 RHS, SubArray X, @inferred, and 0 B allocs" begin
     fx = _ss_fixture()
     s = Test.@inferred PMC.KLUWrapper.SelectedRowsSolve(fx.f, fx.rows)
@@ -591,4 +618,18 @@ end
     X_1, ws_1 = _selected_solve(A1, B1, [1])
     @test X_1 == [0.5;;]
     @test all(iszero, ws_1.w) && all(iszero, ws_1.v)
+end
+
+@testset "selected_tsolve!: a block of the wrong height is replaced" begin
+    n = 60
+    A = _ss_matrix(n)
+    s = PMC.KLUWrapper.SelectedRowsSolve(
+        PMC.KLUWrapper.extract_lu_factors(A), _ss_rows(n))
+    ws = PMC.KLUWrapper.SelectedRowsWorkspace(s)
+    ws.block = zeros(8, n)
+    B = _ss_rhs(n, 16)
+    X = zeros(length(_ss_rows(n)), 16)
+    PMC.KLUWrapper.selected_tsolve!(X, s, B, ws)
+    @test _matches_dense_reference(X, A, B, _ss_rows(n))
+    @test size(ws.block) == (PMC.KLUWrapper.HALF_SOLVE_WIDTH, n)
 end

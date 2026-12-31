@@ -23,7 +23,7 @@ end
         for M in (_pardiso_real_block(), _complex_ybus_block())
             T = eltype(M)
             cache = PNM.PardisoLinSolveCache(M)
-            @test typeof(cache) == PNM.PardisoLinSolveCache{T}
+            @test _is_pardiso_cache(cache, T)
             @test !PNM.is_factored(cache)
             PNM.factor!(cache, M)
             @test PNM.is_factored(cache)

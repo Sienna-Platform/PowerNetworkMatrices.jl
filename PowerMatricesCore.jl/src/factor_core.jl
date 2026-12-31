@@ -153,16 +153,17 @@ end
 """
     get_PTDF_A_diag(c::FactorCore) -> Vector{Float64}
 
-Return the raw diagonal `H[e, e]` of `PTDF · A`, computing it (one solve per
-arc) on first access and caching it on the core. Subsequent calls — including
-from other wrappers sharing this core — return the cached vector.
+Return the raw diagonal `H[e, e]` of `PTDF · A`, computing it on first access and caching
+it on the core. A one-block KLU factorization gives each entry from two half solves with
+sparse vectors. Other factorizations solve dense blocks of BA columns. Subsequent calls,
+including from other wrappers sharing this core, return the cached vector.
 """
 function get_PTDF_A_diag(c::FactorCore)
     return _publish_once!(c.PTDF_A_diag, c.PTDF_A_diag_ready, c.solver_lock) do
         n_arcs = length(c.axes[1])
         @info "Computing PTDF_A_diag on first access ($n_arcs arcs)."
         t0 = time_ns()
-        new_diag = _get_PTDF_A_diag(c.K, c.BA, c.A, c.valid_ix, c.bus_to_valid_idx)
+        new_diag = _get_PTDF_A_diag(c.K, c.BA, c.A, c.valid_ix)
         elapsed = (time_ns() - t0) / 1e9
         @info "Computed PTDF_A_diag in $(round(elapsed; digits = 2)) s (cached)."
         new_diag

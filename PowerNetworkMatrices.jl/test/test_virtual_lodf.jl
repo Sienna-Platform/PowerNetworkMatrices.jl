@@ -223,8 +223,7 @@ end
             solver = PNM.resolve_linear_solver(solver_name)
             K = PNM._create_factorization(solver, ABA)
             valid_ix = setdiff(1:size(BA.data, 1), ref_pos)
-            b2v = PNM._build_bus_to_valid_idx(size(BA.data, 1), valid_ix)
-            fast = PNM._get_PTDF_A_diag(K, BA.data, A.data, valid_ix, b2v)
+            fast = PNM._get_PTDF_A_diag(K, BA.data, A.data, valid_ix)
             ref = _reference_ptdf_a_diag(K, BA.data, A.data, ref_pos)
             @test fast ≈ ref atol = 1e-12 rtol = 0
         end
